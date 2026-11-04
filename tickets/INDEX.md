@@ -5,6 +5,7 @@ protocol; `DONE.md` for the archive.
 
 | Ticket | Title | Owner |
 | :---: | :--- | :---: |
+| [T-110](open/T-110-po250-engine-review-fixes.md) | Fix the code-review findings in the PO-250 protocol-B engine | Cloud |
 
 ## Backlog
 

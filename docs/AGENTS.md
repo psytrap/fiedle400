@@ -61,9 +61,13 @@ FIEDLE400_LIVE=1 python3 -m unittest tests.test_device_live   # real-device test
 - Work in the cloud copy; deliver `git`-applicable patches named `NNNN-short-name.patch`
   (next free number; the cloud keeps them in its own `changes/` folder). Locally a patch is
   a plain file, usually in the repo root, where `*.patch` is gitignored.
-- Local applies with `python3 scripts/sync_patch.py apply <patch>`: dry-run, `git am` (keeps
-  the patch's author and trailers), full suite, automatic rollback on a red suite, and a copy
-  of the patch kept in the repo root. The other direction (local commit for the cloud) is
+- **The cloud applies its patches to the local repo itself, but only after psytrap says yes to
+  that patch** (psytrap, 2026-11-04; this replaces the earlier "local is read-only, psytrap
+  applies" rule). Ask before every patch, naming it; a yes covers that one patch only. The apply
+  runs on psytrap's computer (a Remote Control session in this folder) with
+  `python3 scripts/sync_patch.py apply <patch>`: dry-run, `git am` (keeps the patch's author and
+  trailers), full suite, automatic rollback on a red suite, and a copy of the patch kept in the
+  repo root. Report the commit and the suite result afterwards. The other direction (local commit for the cloud) is
   `python3 scripts/sync_patch.py generate [REF] --name SLUG`, numbered from the patch files on
   disk; pass `--number N` when the cloud's latest patches are not in this repo's root.
 - Delete an applied `*.patch` file (`rm`) once its apply is committed and the suite is green --
@@ -110,9 +114,9 @@ FIEDLE400_LIVE=1 python3 -m unittest tests.test_device_live   # real-device test
 Work on this project is split between two environments. The split is not a
 preference; it follows from where the hardware is.
 
-- **Cloud** has read-only access to this folder via a synced snapshot, not a git
-  remote -- it has no git history of this repo and no access to `origin`
-  (`T-014`'s Execution Notes). Committing locally is what the sync picks up;
+- **Cloud** works on a synced snapshot of this folder, not a git remote -- it has no git
+  history of this repo and no access to `origin` (`T-014`'s Execution Notes). It writes to this
+  folder only to apply its own patches, each after psytrap's yes (see "Delivery"). Committing locally is what the sync picks up;
   `git push` to `origin` is unrelated and not needed for the cloud to see
   anything. The Pulsox PO-400 is physically attached to the local machine
   only, so the cloud can neither run the hardware tests nor observe device
@@ -120,7 +124,7 @@ preference; it follows from where the hardware is.
 - **Local** has the device attached and is the only place hardware work can
   happen. The sync is one-way: local sees none of the cloud's state. The only
   path from cloud back to local is a delivered patch (see "Delivery" below),
-  applied by hand with `scripts/sync_patch.py apply`.
+  applied with `scripts/sync_patch.py apply` -- by the cloud, after psytrap's yes.
 
 Therefore:
 
@@ -128,7 +132,7 @@ Therefore:
 |---|---|---|
 | Product/test code fixes | Cloud | Develops the fix, delivers a numbered patch |
 | Hardware layer | Local | Diagnoses **and** fixes directly |
-| Applying patches | Local | Inspect, dry-run, apply, verify, commit, report |
+| Applying patches | Cloud, after psytrap's yes | Ask, dry-run, apply, verify, commit, report |
 
 "Hardware layer" means device access and permissions (udev rules), running the
 hardware suite, driver/backend behaviour, and test-harness problems caused by
