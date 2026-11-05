@@ -8,6 +8,19 @@ keeps a short, live summary and points here for the full story.
 
 ---
 
+## 0.5.13 (2026-11-05)
+
+Long-recording pre-flight tests (T-117):
+- The 22 test recordings (two 12 h ones and 20 small ones) and the 12 h Manual recording now
+  also download through the simulated HID backends, with reports framed as the PO-400's HID
+  side can frame them (0xFF fill, packets at random offsets and across reports). The same 22
+  recordings download from a simulated PO-250 over USB serial. All of them came through
+  complete; no code change was needed.
+- These runs are opt-in: `FIEDLE400_PREFLIGHT=1 python3 -m unittest tests.test_preflight_long_t117`
+  (release gate G12). Short versions run in the normal suite.
+- New tickets: T-118 (record a real long PO-400 download and check the simulator against it),
+  T-119 (hardware emulator over Bluetooth and USB HID).
+
 ## 0.5.12 (2026-11-05)
 
 Arduino emulator erase (T-116, on psytrap's erase quirk):

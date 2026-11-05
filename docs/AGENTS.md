@@ -22,6 +22,7 @@ python3 -m pyflakes fiedle400 tests          # no new warnings (pip install pyfl
 python3 scripts/bump_version.py show         # versions in all manifests
 fiedle400 selftest                           # read-only check on a real device (local only)
 FIEDLE400_LIVE=1 python3 -m unittest tests.test_device_live   # real-device tests (local only)
+FIEDLE400_PREFLIGHT=1 python3 -m unittest tests.test_preflight_long_t117   # long simulated downloads (pre-flight, G12)
 ```
 
 ## Invariants (do not break)

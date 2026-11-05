@@ -44,6 +44,7 @@ import collections
 import errno
 import json
 import os
+import random
 import shutil
 import socket
 import tempfile
@@ -318,6 +319,10 @@ class HidrawSim:
         # which is what a non-blocking hidraw read does.
         self._host, self._device = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         self._host.setblocking(False)
+        # The device end does not block either: a reply larger than the socket buffer (a 12 h
+        # Manual series is 533 reports) waits in _backlog and is fed as the host reads (T-117).
+        self._device.setblocking(False)
+        self._backlog = collections.deque()
         host_file_descriptor = self._host.fileno()
         real_open, real_read, real_write = os.open, os.read, os.write
         simulator = self
@@ -342,7 +347,8 @@ class HidrawSim:
                     report = simulator.fake.poll()
                     if report is None:
                         break
-                    simulator._device.send(report)
+                    simulator._backlog.append(report)
+                simulator._feed()
                 return len(data)
             return real_write(file_descriptor, data)
 
@@ -350,6 +356,7 @@ class HidrawSim:
             if file_descriptor == host_file_descriptor:
                 if simulator.fake.unplugged:
                     raise OSError(errno.ENODEV, "No such device")
+                simulator._feed()
             return real_read(file_descriptor, size)
 
         from fiedle400.engine import device as device_module
@@ -377,6 +384,15 @@ class HidrawSim:
             except OSError:
                 pass
         shutil.rmtree(self._temporary, ignore_errors=True)
+
+    def _feed(self) -> None:
+        """Moves waiting reports into the socket until it is full."""
+        while self._backlog:
+            try:
+                self._device.send(self._backlog[0])
+            except BlockingIOError:
+                return
+            self._backlog.popleft()
 
     # -- events -----------------------------------------------------------
     def unplug(self) -> None:
@@ -613,18 +629,87 @@ def to_reports(stream: bytes) -> List[bytes]:
     return [report + bytes(REPORT_LENGTH - len(report)) for report in reports]
 
 
-class SyntheticOximeter:
+class HidFramer:
+    """Packs reply packets into 64-byte reports the way the PO-400's USB HID side can (T-117).
+
+    psytrap, 2026-11-05: the reports carry 0xFF fill bytes out of step with the packets; a
+    packet does not start at offset 0, runs on into the next report, and one report can hold
+    two packets. So each reply starts after 0..63 fill bytes, fill runs of 1..`max_gap` bytes
+    sit between some packets (they can run across a report boundary too), and the last report
+    is filled up with 0xFF. Packets are never split by fill. Seeded, so a failure repeats."""
+
+    FILL = 0xFF
+
+    def __init__(self, seed: int = 117, gap_chance: float = 0.25, max_gap: int = 80):
+        self.random = random.Random(seed)
+        self.gap_chance = gap_chance
+        self.max_gap = max_gap
+        self.lead_offsets: List[int] = []   # fill bytes before the first packet, per reply
+        self.shared_reports = 0             # reports holding the start of two or more packets
+
+    def reports(self, packets: List[bytes]) -> List[bytes]:
+        lead = self.random.randint(0, REPORT_LENGTH - 1)
+        self.lead_offsets.append(lead)
+        stream, starts = bytearray([self.FILL] * lead), []
+        for index, packet in enumerate(packets):
+            starts.append(len(stream))
+            stream += packet
+            if index < len(packets) - 1 and self.random.random() < self.gap_chance:
+                stream += bytes([self.FILL] * self.random.randint(1, self.max_gap))
+        stream += bytes([self.FILL] * (-len(stream) % REPORT_LENGTH))
+        per_report = collections.Counter(start // REPORT_LENGTH for start in starts)
+        self.shared_reports += sum(1 for count in per_report.values() if count >= 2)
+        return [bytes(stream[start:start + REPORT_LENGTH]) for start in range(0, len(stream), REPORT_LENGTH)]
+
+
+class _SyntheticDevice:
+    """What the synthetic devices share: an inbox of reports, the engine-level interface
+    (`write_report` / `read_report`) and the FakeOximeter one (`handle_output` / `poll`), so
+    the same device also sits behind HidrawSim and FakeHidDevice (T-117).
+
+    Without a framer a reply's packets are packed from offset 0 and the last report is zero
+    padded (`pad`); with a HidFramer they are packed as the real HID side can."""
+
+    def __init__(self, framer: Optional[HidFramer] = None):
+        self.framer = framer
+        self.sent: List[bytes] = []
+        self.unmatched: List[bytes] = []     # FakeOximeter's interface; nothing is logged here
+        self.destructive: List[bytes] = []
+        self.unplugged = False
+        self._inbox = collections.deque()
+
+    def _emit(self, packets: List[bytes], pad=None) -> None:
+        if self.framer is not None:
+            self._inbox.extend(self.framer.reports(packets))
+        elif pad is not None:
+            self._inbox.extend(pad(packets))
+        else:
+            self._inbox.extend(to_reports(b"".join(packets)))
+
+    def handle_output(self, report: bytes) -> None:
+        self.write_report(report)
+
+    def read_report(self, size: int = REPORT_LENGTH) -> Optional[bytes]:
+        return self._inbox.popleft() if self._inbox else None
+
+    poll = read_report
+
+    def close(self) -> None:
+        pass
+
+
+class SyntheticOximeter(_SyntheticDevice):
     """An engine-level device (`write_report` / `read_report`) holding LONG_SESSIONS.
 
     Answers the session index (9C 80, 9C 01) and the series reads (9D 04) from generated data;
     everything else gets no reply. Sends nothing on its own. `sent` logs every report written."""
 
-    def __init__(self, sessions=LONG_SESSIONS, reply_samples: int = LONG_REPLY_SAMPLES):
+    def __init__(self, sessions=LONG_SESSIONS, reply_samples: int = LONG_REPLY_SAMPLES,
+                 framer: Optional[HidFramer] = None):
+        super().__init__(framer)
         self.sessions = sessions
         self.reply_samples = reply_samples
-        self.sent: List[bytes] = []
         self.offsets_read: List[Tuple[int, int, int]] = []  # (entry, series, offset)
-        self._inbox = collections.deque()
         self._slot = 0
 
     def write_report(self, report: bytes) -> int:
@@ -633,13 +718,13 @@ class SyntheticOximeter:
         data = report[2:] if report[:2] == b"\x7d\x81" else report
         if data[:2] == b"\x9c\x80":
             self._slot = 0
-            self._inbox.append(bytes([0xF0, 0x70]) + bytes(62))
+            self._emit([bytes([0xF0, 0x70])])
         elif data[:2] == b"\x9c\x01":
             if self._slot < len(self.sessions):
                 user, entry, start, samples = self.sessions[self._slot]
                 self._slot += 1
                 header = session_header(user, entry, start, samples, last=self._slot == len(self.sessions))
-                self._inbox.extend(to_reports(header))
+                self._emit([header])
         elif data[:2] == b"\x9d\x04":
             self._answer_series_read(data)
         return len(report)
@@ -658,13 +743,7 @@ class SyntheticOximeter:
         value = long_spo2 if series == 1 else long_pulse
         end = min(samples, offset + self.reply_samples)
         values = [value(recording, second) for second in range(offset, end)]
-        self._inbox.extend(to_reports(b"".join(ed_frames(series, encode_series(values)))))
-
-    def read_report(self, size: int = REPORT_LENGTH) -> Optional[bytes]:
-        return self._inbox.popleft() if self._inbox else None
-
-    def close(self) -> None:
-        pass
+        self._emit(ed_frames(series, encode_series(values)))
 
 
 # --- Long Manual-mode recording (psytrap, 2026-11-05) ------------------------------------------
@@ -728,7 +807,16 @@ def manual_data_subframe(opcode: int, sequence: int, values: List[Optional[int]]
     return bytes(body + [sum(body) & 0x7F])
 
 
-class SyntheticManualOximeter:
+def _three_per_report(subframes: List[bytes]) -> List[bytes]:
+    """Manual subframes as the reference capture packs them: three per report, zero padded."""
+    reports = []
+    for index in range(0, len(subframes), 3):
+        report = b"".join(subframes[index:index + 3])
+        reports.append(report + bytes(REPORT_LENGTH - len(report)))
+    return reports
+
+
+class SyntheticManualOximeter(_SyntheticDevice):
     """An engine-level device in Manual mode holding the 12 h Manual recording.
 
     No Auto recordings (9C 01 gets no reply). Answers `A0` with the header, `A3`/`A2 00 lo hi`
@@ -736,19 +824,18 @@ class SyntheticManualOximeter:
     dropping what is not read yet, and `A7 01`/`A7 00` with `D8`. `requests` logs each series
     request as (opcode, start subframe)."""
 
-    def __init__(self):
-        self.sent: List[bytes] = []
+    def __init__(self, framer: Optional[HidFramer] = None):
+        super().__init__(framer)
         self.requests: List[Tuple[int, int]] = []
-        self._inbox = collections.deque()
 
     def write_report(self, report: bytes) -> int:
         report = bytes(report)
         self.sent.append(report)
         data = report[2:] if report[:2] == b"\x7d\x81" else report
         if data[:2] == b"\x9c\x80":
-            self._inbox.append(bytes([0xF0, 0x70]) + bytes(62))
+            self._emit([bytes([0xF0, 0x70])])
         elif data[:2] == b"\xa0\x00":
-            self._inbox.append(manual_header_frame() + bytes(50))
+            self._emit([manual_header_frame()])
         elif data[0] in (0xA2, 0xA3) and len(data) > 3 and data[1] == 0x7F:
             self._inbox.clear()
         elif data[0] in (0xA2, 0xA3) and len(data) > 3 and data[1] == 0x00:
@@ -757,7 +844,7 @@ class SyntheticManualOximeter:
             self._send_series(data[0], start)
         elif data[0] == 0xA7 and len(data) > 1 and data[1] in (0x00, 0x01):
             ack = [0xD8, data[1], 0x00]
-            self._inbox.append(bytes(ack + [sum(ack) & 0x7F]) + bytes(60))
+            self._emit([bytes(ack + [sum(ack) & 0x7F])])
         return len(report)
 
     def _send_series(self, opcode: int, start: int) -> None:
@@ -767,12 +854,133 @@ class SyntheticManualOximeter:
         subframes = [manual_data_subframe(reply, sequence,
                                           [value(second) for second in range(sequence * 27, sequence * 27 + 27)])
                      for sequence in range(start, count)]
-        for index in range(0, len(subframes), 3):
-            report = b"".join(subframes[index:index + 3])
-            self._inbox.append(report + bytes(REPORT_LENGTH - len(report)))
+        self._emit(subframes, pad=_three_per_report)
 
-    def read_report(self, size: int = REPORT_LENGTH) -> Optional[bytes]:
-        return self._inbox.popleft() if self._inbox else None
+
+# --- Long recordings on a PO-250 (protocol B over USB serial, T-117) ---------------------------
+# psytrap, 2026-11-05: "Do such big test with po-250 on HWsim without the frame chunking." The
+# PO-250 is a USB-serial device: no 64-byte reports, just a byte stream, so the port hands out
+# whatever has arrived, a random number of bytes per read, and now and then nothing (the line
+# pauses). Same 22 recordings as LONG_SESSIONS, plus 10 minutes without a reading in the first
+# 12 h one. What is assumed: a last data frame with fewer than 3 samples left is filled with
+# samples without a reading (the PO-250's own behaviour there is unknown; fiedle400 cuts the
+# download at the announced length), and the A8 model answer (unknown on a real PO-250; None
+# sends no answer, which fiedle400 takes as a PO-250).
+
+PO250_NO_READING = (0, 30000, 30600)   # (recording, first second, end): finger out for 10 min
+
+
+def po250_sample(recording: int, second: int) -> Tuple[Optional[int], Optional[int]]:
+    """(SpO2, pulse) of a PO-250 recording at `second`; (None, None) without a reading."""
+    index, first, end = PO250_NO_READING
+    if recording == index and first <= second < end:
+        return None, None
+    return long_spo2(recording, second), long_pulse(recording, second)
+
+
+def protocol_b_frame(code: int, data: List[int]) -> bytes:
+    """A protocol-B reply frame: code, the high bits of the data, then the data with bit 7 set."""
+    high = 0x80
+    for index, byte in enumerate(data):
+        if byte & 0x80:
+            high |= 1 << index
+    return bytes([code, high] + [0x80 | (byte & 0x7F) for byte in data])
+
+
+class SyntheticPo250Port:
+    """A serial port (`write` / `read` / `close`, what `serial_port.open_port` returns) with a
+    PO-250 behind it holding `sessions` (LONG_SESSIONS).
+
+    Answers the protocol-B requests fiedle400 sends: `A7`/`A2` hello (`A7` also stops a running
+    stream), `AD` users, `A8` model, `A3` count, `A4` length, `A5` start, `A6` data. Ignores the
+    PO-x00 probe, as a protocol-B device does. `asked` logs (opcode, session) per request;
+    `destructive` logs any `AA`/`AE`. Each read returns 1..`max_read` bytes, or with
+    `pause_chance` none at all; seeded."""
+
+    def __init__(self, sessions=LONG_SESSIONS, model: Optional[str] = None, seed: int = 250,
+                 max_read: int = 256, pause_chance: float = 0.05):
+        self.sessions = sessions
+        self.model = model
+        self.random = random.Random(seed)
+        self.max_read = max_read
+        self.pause_chance = pause_chance
+        self.written: List[bytes] = []
+        self.asked: List[Tuple[int, int]] = []
+        self.destructive: List[bytes] = []
+        self.read_sizes = collections.Counter()
+        self.closed = False
+        self._output = bytearray()
+        self._stream_start = None   # where an A6 stream begins in _output, while it runs
+        self._partial = b""
+
+    def write(self, data: bytes) -> int:
+        self.written.append(bytes(data))
+        self._partial += bytes(data)
+        while True:
+            start = self._partial.find(b"\x7d\x81")
+            if start < 0 or len(self._partial) - start < 9:
+                break
+            command, self._partial = self._partial[start:start + 9], self._partial[start + 9:]
+            self._answer(command[2], command[4] & 0x7F, command)
+        self._partial = self._partial[-8:]
+        return len(data)
+
+    def _answer(self, opcode: int, session: int, command: bytes) -> None:
+        self.asked.append((opcode, session))
+        if opcode in (0xAA, 0xAE):
+            self.destructive.append(command)
+            return
+        if opcode == 0xA7 and self._stream_start is not None:
+            del self._output[self._stream_start:]   # stop the stored-data stream
+            self._stream_start = None
+        out = b""
+        if opcode in (0xA7, 0xA2):
+            out = protocol_b_frame(0x0C, [])
+        elif opcode == 0xAD:
+            out = protocol_b_frame(0x10, [1])
+        elif opcode == 0xA8 and self.model is not None:
+            name = self.model.encode("ascii").ljust(12, b" ")
+            out = protocol_b_frame(0x02, [0] + list(name[:6])) + protocol_b_frame(0x02, [1] + list(name[6:12]))
+        elif opcode == 0xA3:
+            out = protocol_b_frame(0x0A, [0, len(self.sessions)])
+        elif opcode in (0xA4, 0xA5, 0xA6) and session < len(self.sessions):
+            _, _, start, samples = self.sessions[session]
+            if opcode == 0xA4:
+                length = samples * 2
+                out = protocol_b_frame(0x08, [0, 0] + [(length >> shift) & 0xFF for shift in (0, 8, 16, 24)])
+            elif opcode == 0xA5:
+                year, month, day, hour, minute, second = start
+                out = (protocol_b_frame(0x07, [0, 0, 20, year, month, day])
+                       + protocol_b_frame(0x12, [0, 0, hour, minute, second, 0]))
+            else:
+                self._stream_start = len(self._output)
+                out = self._stream(session, samples)
+        self._output += out
+
+    @staticmethod
+    def _stream(recording: int, samples: int) -> bytes:
+        stream = bytearray()
+        for first in range(0, samples, 3):
+            data = []
+            for second in range(first, first + 3):
+                spo2, pulse = po250_sample(recording, second) if second < samples else (None, None)
+                data += [0x7F, 0xFF] if spo2 is None else [spo2, pulse]
+            stream += protocol_b_frame(0x0F, data)
+        return bytes(stream)
+
+    def read(self, size: int) -> bytes:
+        if not self._output or self.random.random() < self.pause_chance:
+            return b""
+        count = self.random.randint(1, min(size, self.max_read))
+        out = bytes(self._output[:count])
+        del self._output[:count]
+        if self._stream_start is not None:
+            self._stream_start = max(0, self._stream_start - count)
+        self.read_sizes[len(out)] += 1
+        return out
+
+    def opcodes(self) -> List[int]:
+        return [opcode for opcode, _ in self.asked]
 
     def close(self) -> None:
-        pass
+        self.closed = True

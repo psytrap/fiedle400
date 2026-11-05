@@ -5,6 +5,8 @@ protocol; `DONE.md` for the archive.
 
 | Ticket | Title | Owner |
 | :---: | :--- | :---: |
+| [T-118](open/T-118-capture-long-po400-download.md) | Record the traffic of a real PO-400 download of a recording longer than 4 h, and check the simulator against it | Either |
+| [T-119](open/T-119-hardware-emulator-bluetooth-hid.md) | Hardware emulator over Bluetooth and over USB HID | Either |
 | [T-110](open/T-110-po250-engine-review-fixes.md) | Fix the code-review findings in the PO-250 protocol-B engine | Cloud |
 | [T-074](open/T-074-auto-mode-single-session-erase-does-not-work.md) | `clear -s N` (single Auto-mode session) does not erase anything on real hardware | Either |
 
