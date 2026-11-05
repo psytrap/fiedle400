@@ -60,7 +60,24 @@ Fault jumpers (to GND, read before every command, so they can be changed while i
 
 The LED (D13) toggles on every command and stays lit once a destructive command (erase)
 arrived. The emulator never erases anything and never answers one; fiedle400 refuses `clear`
-on serial ports anyway (T-104).
+on serial ports anyway (T-104) -- this is only reachable by sending the raw command yourself,
+bypassing fiedle400 entirely.
+
+**Test quirk, not real device behavior (psytrap, 2026-11-05): an erase makes the emulator
+report no sessions until the model string is asked again.** `9D 7F...` (protocol C) or `AE`
+(protocol B) sets an internal `erased` flag; while it is set, the session-list query (`9C 01`
+or `A3`) and, in Manual mode, the recording header (`A0 00`) go unanswered, same as if there
+were nothing stored. A model-string query (`81 01` or `A8`) clears the flag and the recording(s)
+are reported normally again. No real PO-250/PO-300/CMS50F has ever been observed doing this --
+it exists to let `fiedle400`'s session-list code be tested against a device whose answer
+changes between reads, a case the fixed/long-recording trace data can't otherwise produce.
+Verified against a real Arduino Uno (protocol C and B) before being added as
+`tests/test_serial_emulator.py::test_po300_erase_hides_sessions_until_the_model_is_asked_again`
+and `::test_po250_erase_hides_sessions_until_the_model_is_asked_again`. One pitfall hit while
+building this: the model-string query's own request bytes are `0x80`-padded (both
+`build_hid_command` for protocol C and protocol B's 9-byte frames), which
+`SerialBackend.write_report()`'s `unpad_report()` strips before sending -- use `write_raw()` to
+send it intact, or the frame arrives truncated and the device never sees it at all.
 
 ## Flash
 

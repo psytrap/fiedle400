@@ -131,6 +131,8 @@ class Emulator {
   const char *model_override = nullptr;  // replaces the model's string when set
   uint8_t faults = 0;
   uint16_t commands = 0, unanswered = 0, destructive = 0;
+  bool erased = false;  // test quirk (psytrap, 2026-11-05): a real erase "forgets" sessions until
+                         // the model string is asked again, which resets it
 
   void feed(uint8_t b, uint32_t now_ms) {
     if (len_ == sizeof(buf_)) process();
@@ -240,11 +242,22 @@ class Emulator {
     if (is_destructive(c, n)) {
       destructive++;  // never erases anything, never answers
       emu_activity(true);
+      if (c[0] == 0x9D && n > 1 && c[1] == 0x7F) erased = true;  // test quirk: see `erased` above
       return;
     }
     emu_activity(false);
     if (c[0] == 0x81) {
+      erased = false;
+      long_slot_ = 0;
       send_model();
+      return;
+    }
+    if (erased && c[0] == 0x9C && n >= 2 && c[1] == 0x01) {  // session list: nothing while "erased"
+      unanswered++;
+      return;
+    }
+    if (erased && c[0] == 0xA0 && n >= 2 && c[1] == 0x00) {  // Manual header: nothing while "erased"
+      unanswered++;
       return;
     }
     if (EMU_MODELS[model].long_storage == LONG_AUTO && handle_long(c, n)) return;
@@ -293,6 +306,7 @@ class Emulator {
     if (op == 0xAE || op == 0xAA) {  // erase / device id: never answered, never performed
       destructive++;
       emu_activity(true);
+      if (op == 0xAE) erased = true;  // test quirk: see `erased` above
       return;
     }
     emu_activity(false);
@@ -303,6 +317,7 @@ class Emulator {
       return;
     }
     if (op == 0xA8) {  // model query -> two 0x02 frames of 6 characters, as the CMS50F sends
+      erased = false;
       const char *s = model_override ? model_override : EMU_MODELS[model].model_string;
       for (uint8_t part = 0; part < 2; part++) {
         out_[0] = 0x02;
@@ -311,6 +326,10 @@ class Emulator {
         for (uint8_t i = 0; i < 6; i++) out_[3 + i] = (*s ? (uint8_t)*s++ : ' ') | 0x80;
         send_b(9);
       }
+      return;
+    }
+    if (erased && op == 0xA3) {  // session segment amount: nothing while "erased"
+      unanswered++;
       return;
     }
     if (op == 0xA6) {

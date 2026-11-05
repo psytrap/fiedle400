@@ -102,4 +102,38 @@ is unknown. The serial emulator serves the same data in models `po300long` and
 build and compiled for the Uno with avr-gcc, not flashed. Gate G12 in `docs/RELEASE_PLAN.md`
 adds the mock, the Uno and a real PO-400 recording longer than 4 h 33 min to the release check.
 
+**2026-11-05, local: flashed and verified both sketches against a genuine Arduino Uno R3.**
+`serial-emulator-po300-long`: all 22 sessions listed and downloaded correctly (112,471 records,
+0 sequence gaps), both "longer than 16,383 s" warnings fired exactly on sessions #1 and #2, and
+session #1's timestamps run cleanly through the full 12 h with no repeat at the offset-wrap
+boundary -- confirms finding #1's fix works in practice, not just against the mock. Whole
+download took 45.6 s real time (`time python3 -m fiedle400 download`), far faster than
+estimated. `serial-emulator-po300-long-manual`: 43,200 records, 3,600 flagged probe-out from
+10h33m27s to 11h33m26s into the recording -- matches the requested "finger out for an hour
+towards the end" almost to the second -- and the CLI's T1 loud-alert fired correctly. This does
+not close T1 itself (still hand-built synthetic data, just over a real USB/serial wire instead
+of a pseudo-terminal; T1 needs a real device's own finger-out moment). `docs/RELEASE_PLAN.md`
+Gate G12 updated: (b) now passes on real hardware, (c) (a real PO-400 past 16,383 s) still open.
+
+**Erase, tested at the firmware level, not just fiedle400's own refusal.** `fiedle400 clear`
+against these devices never reaches the wire (refused in software before any command is sent),
+so that alone doesn't test what the emulator itself does with an erase command. Built the raw
+`9D 7F 7F 7F 7F 00 00 19` frame with `fiedle400.protocol.commands.build_delete_all_command()`
+and sent it directly via `SerialBackend.write_report()`, bypassing the CLI entirely, against
+both sketches. Neither replied (matches "`AE`/erase never answered" in the README), and a
+follow-up `sessions`/`info` on each confirmed every recording and the model string were
+untouched -- the emulator's own firmware correctly ignores erase, not just fiedle400's CLI guard.
+
+**Specific sequence checked (psytrap, 2026-11-05): read sessions, send raw erase, read sessions
+again (expected empty), request the model string, read sessions again (expected back).** Run in
+one persistent connection (`PulsoxHidDevice` + `make_engine`, not separate CLI invocations, which
+would reconnect fresh and hide a desync) against all three sketches, including the protocol-B
+PO-250 (`Cms50F37Engine`, raw `7D 81 AE...` via `protocol/cms50f37.py::build_command`, no helper
+exists for it since erase is intentionally unimplemented there). Did not reproduce: all three
+sketches returned the correct, unchanged session count on every read -- before the erase, right
+after it, and after the model query. No empty-then-recovers behavior seen on any sketch or
+engine. Logged as a clean negative result; if this was recalling a specific prior incident (a
+particular fault jumper, firmware version, or real-device behavior), it needs to be named to
+reproduce rather than guessed at.
+
 Suite: 556 tests, 13 skipped, OK (573 with T-113 in the same patch).
