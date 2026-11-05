@@ -485,3 +485,294 @@ def make_fake_hid_module(fake: FakeOximeter, style: str = "cython", present: boo
     else:
         raise ValueError(f"unknown style: {style!r}")
     return module
+
+
+# --- Long recordings (T-112) -------------------------------------------------------------------
+#
+# The recorded traces hold one 214 s recording, so nothing above can show what happens to a
+# night-long download: offsets past 16383 (the 14 bits of the 9D 04 offset), dozens of replies
+# per series, many recordings in the index. ``SyntheticOximeter`` answers the Auto-mode storage
+# commands from generated data instead. The data is a cheap integer formula of (recording,
+# second) that the Arduino emulator computes the same way (hardware/serial-emulator/emulator.h,
+# `long_spo2` / `long_pulse`), so both can be checked against ``long_recording_values``.
+#
+# What is modelled on real behaviour (PROTOCOL.md 3.2, 3.5, tests/fixtures/probe.trace.json): a
+# 9D 04 read from offset k returns the series from sample k; one reply ends after
+# LONG_REPLY_SAMPLES samples or at the end of the data with the FF FF terminator; offset == stored
+# samples returns one frame of FF filler; beyond it nothing. What is assumed: the 7-bit third
+# offset byte (bits 14..20, never on the wire) and the reply length (no recording shows the
+# device's limit).
+
+LONG_REPLY_SAMPLES = 600
+
+# (user, entry, start, samples), psytrap 2026-11-05: "two 12 hour consecutive recordings,
+# additionally 20 small sessions, all Auto mode". The second 12 h recording starts the second the
+# first ends. The small ones sit on frame and reply edges: 1 and 2 samples, 26..28 (one byte
+# pair per 2 samples, 21-byte frames), 59..61, 599..601 (LONG_REPLY_SAMPLES), 3599..3601, 2 h.
+LONG_SESSIONS = (
+    (1, 1, (26, 10, 30, 20, 0, 0), 43200),
+    (1, 2, (26, 10, 31, 8, 0, 0), 43200),
+    (1, 3, (26, 11, 1, 7, 5, 0), 1),
+    (1, 4, (26, 11, 1, 13, 40, 12), 2),
+    (1, 5, (26, 11, 1, 22, 15, 30), 7),
+    (1, 6, (26, 11, 2, 7, 5, 0), 26),
+    (1, 7, (26, 11, 2, 13, 40, 12), 27),
+    (1, 8, (26, 11, 2, 22, 15, 30), 28),
+    (1, 9, (26, 11, 3, 7, 5, 0), 59),
+    (1, 10, (26, 11, 3, 13, 40, 12), 60),
+    (1, 11, (26, 11, 3, 22, 15, 30), 61),
+    (1, 12, (26, 11, 4, 7, 5, 0), 300),
+    (1, 13, (26, 11, 4, 13, 40, 12), 599),
+    (1, 14, (26, 11, 4, 22, 15, 30), 600),
+    (1, 15, (26, 11, 5, 7, 5, 0), 601),
+    (1, 16, (26, 11, 5, 13, 40, 12), 1200),
+    (1, 17, (26, 11, 5, 22, 15, 30), 1800),
+    (1, 18, (26, 11, 6, 7, 5, 0), 2700),
+    (1, 19, (26, 11, 6, 13, 40, 12), 3599),
+    (1, 20, (26, 11, 6, 22, 15, 30), 3600),
+    (1, 21, (26, 11, 7, 7, 5, 0), 3601),
+    (1, 22, (26, 11, 7, 13, 40, 12), 7200),
+)
+
+
+def _triangle(step: int, top: int) -> int:
+    """0, 1, ..., top, top - 1, ..., 1, 0, 1, ...: values that move by one step at a time."""
+    step %= 2 * top
+    return step if step <= top else 2 * top - step
+
+
+def long_spo2(recording: int, second: int) -> int:
+    """SpO2 of recording `recording` (0-based) at `second`: 93..98 in steps of 1 every 41 s, with
+    a 60 s dip of 7 points every 40 minutes. The steady stretches give whole frames of zero
+    deltas. Neighbouring values differ by at most 7, so every pair fits one base (deltas 0..14)."""
+    value = 93 + _triangle(second // 41 + recording * 3, 5)
+    if (second + recording * 700) % 2400 < 60:
+        value -= 7
+    return value
+
+
+def long_pulse(recording: int, second: int) -> int:
+    """Pulse of recording `recording` (0-based) at `second`: 55..79 bpm in steps of 1 every 29 s."""
+    return 55 + _triangle(second // 29 + recording * 5, 24)
+
+
+def long_recording_values(recording: int):
+    """(spo2 list, pulse list) of one LONG_SESSIONS recording."""
+    samples = LONG_SESSIONS[recording][3]
+    return ([long_spo2(recording, second) for second in range(samples)],
+            [long_pulse(recording, second) for second in range(samples)])
+
+
+def encode_series(values: List[int]) -> bytes:
+    """The reassembled (8-bit) payload of one 9D 04 reply: base escapes `F_ F_`, two delta nibbles
+    per byte (base minus value, 0..14), `F` filler after an odd last value, the FF FF terminator,
+    then FF padding to whole 21-byte frames (PROTOCOL.md 3.5, the inverse of the detector)."""
+    payload, base = bytearray(), None
+    for index in range(0, len(values), 2):
+        pair = values[index:index + 2]
+        if max(pair) - min(pair) > 14:
+            raise ValueError(f"values {pair} cannot share one base (deltas are 0..14)")
+        if base is None or max(pair) > base or base - min(pair) > 14:
+            base = max(pair)
+            payload += bytes([0xF0 | (base >> 4), 0xF0 | (base & 0x0F)])
+        low = (base - pair[1]) if len(pair) == 2 else 0x0F
+        payload.append(((base - pair[0]) << 4) | low)
+    payload += b"\xff\xff"
+    payload += b"\xff" * (-len(payload) % 21)
+    return bytes(payload)
+
+
+def ed_frames(series: int, payload: bytes) -> List[bytes]:
+    """Cuts a reassembled payload into 30-byte `ED 04` frames: 7-bit data, MSB masks m0..m2,
+    sequence from 0, 7-bit checksum."""
+    out = []
+    for sequence, start in enumerate(range(0, len(payload), 21)):
+        chunk = payload[start:start + 21]
+        masks = [0, 0, 0]
+        for position, byte in enumerate(chunk):
+            if byte & 0x80:
+                masks[position // 7] |= 1 << (position % 7)
+        frame = [0xED, 0x04, series, sequence & 0x7F, (sequence >> 7) & 0x7F] + masks + [b & 0x7F for b in chunk]
+        frame.append(sum(frame) & 0x7F)
+        out.append(bytes(frame))
+    return out
+
+
+def session_header(user: int, entry: int, start, samples: int, last: bool) -> bytes:
+    """A 0xEC index entry as the reference capture shows it (PROTOCOL.md 3.2); byte 1 bit 6
+    marks the last entry."""
+    packed = [samples & 0x7F, (samples >> 7) & 0x7F, (samples >> 14) & 0x7F, (samples >> 21) & 0x7F]
+    frame = [0xEC, 0x40 if last else 0x00, user, entry] + list(start) + packed + list(b"user") + [0, 0]
+    frame.append(sum(frame) & 0x7F)
+    return bytes(frame)
+
+
+def to_reports(stream: bytes) -> List[bytes]:
+    """64-byte reports, frames running across report boundaries, the last one zero padded."""
+    reports = [stream[start:start + REPORT_LENGTH] for start in range(0, len(stream), REPORT_LENGTH)]
+    return [report + bytes(REPORT_LENGTH - len(report)) for report in reports]
+
+
+class SyntheticOximeter:
+    """An engine-level device (`write_report` / `read_report`) holding LONG_SESSIONS.
+
+    Answers the session index (9C 80, 9C 01) and the series reads (9D 04) from generated data;
+    everything else gets no reply. Sends nothing on its own. `sent` logs every report written."""
+
+    def __init__(self, sessions=LONG_SESSIONS, reply_samples: int = LONG_REPLY_SAMPLES):
+        self.sessions = sessions
+        self.reply_samples = reply_samples
+        self.sent: List[bytes] = []
+        self.offsets_read: List[Tuple[int, int, int]] = []  # (entry, series, offset)
+        self._inbox = collections.deque()
+        self._slot = 0
+
+    def write_report(self, report: bytes) -> int:
+        report = bytes(report)
+        self.sent.append(report)
+        data = report[2:] if report[:2] == b"\x7d\x81" else report
+        if data[:2] == b"\x9c\x80":
+            self._slot = 0
+            self._inbox.append(bytes([0xF0, 0x70]) + bytes(62))
+        elif data[:2] == b"\x9c\x01":
+            if self._slot < len(self.sessions):
+                user, entry, start, samples = self.sessions[self._slot]
+                self._slot += 1
+                header = session_header(user, entry, start, samples, last=self._slot == len(self.sessions))
+                self._inbox.extend(to_reports(header))
+        elif data[:2] == b"\x9d\x04":
+            self._answer_series_read(data)
+        return len(report)
+
+    def _answer_series_read(self, data: bytes) -> None:
+        series, user, entry = data[2], data[3], data[4]
+        offset = data[5] | (data[6] << 7) | (data[7] << 14)
+        recording = next((index for index, session in enumerate(self.sessions)
+                          if session[0] == user and session[1] == entry), None)
+        if recording is None or series not in (1, 2):
+            return
+        self.offsets_read.append((entry, series, offset))
+        samples = self.sessions[recording][3]
+        if offset > samples:
+            return  # past the end marker the device sends nothing
+        value = long_spo2 if series == 1 else long_pulse
+        end = min(samples, offset + self.reply_samples)
+        values = [value(recording, second) for second in range(offset, end)]
+        self._inbox.extend(to_reports(b"".join(ed_frames(series, encode_series(values)))))
+
+    def read_report(self, size: int = REPORT_LENGTH) -> Optional[bytes]:
+        return self._inbox.popleft() if self._inbox else None
+
+    def close(self) -> None:
+        pass
+
+
+# --- Long Manual-mode recording (psytrap, 2026-11-05) ------------------------------------------
+# "Manual recording just one 12 hour recording with finger out for an hour towards the end."
+# A device in Manual mode lists no Auto recordings, so this is a second synthetic device. The
+# finger is out for 3600 s from MANUAL_FINGER_OUT on; it comes back at a subframe boundary,
+# because a subframe cannot become valid again after an invalid sample (PROTOCOL.md 3.14 F; what
+# a real device does in the subframe where the finger comes back is unknown). It goes out in the
+# middle of one. The Arduino emulator has the same data (emulator.h, `manual_spo2`).
+
+MANUAL_START = (26, 11, 8, 21, 0, 0)
+MANUAL_SAMPLES = 43200                      # 1600 subframes of 27
+MANUAL_FINGER_BACK = 1541 * 27              # 41607: 26 min 33 s before the end
+MANUAL_FINGER_OUT = MANUAL_FINGER_BACK - 3600   # 38007, inside subframe 1407
+
+
+def manual_finger_out(second: int) -> bool:
+    return MANUAL_FINGER_OUT <= second < MANUAL_FINGER_BACK
+
+
+def manual_spo2(second: int) -> Optional[int]:
+    """92..98 in steps of 1 every 37 s; None while the finger is out."""
+    return None if manual_finger_out(second) else 92 + _triangle(second // 37, 6)
+
+
+def manual_pulse(second: int) -> Optional[int]:
+    """60..90 bpm in steps of 1 every 23 s; None while the finger is out."""
+    return None if manual_finger_out(second) else 60 + _triangle(second // 23, 30)
+
+
+def manual_records() -> List[Tuple[Optional[int], Optional[int]]]:
+    """(spo2, heart_rate) per second, as a download should return them."""
+    return [(manual_spo2(second), manual_pulse(second)) for second in range(MANUAL_SAMPLES)]
+
+
+def manual_header_frame(start=MANUAL_START, samples: int = MANUAL_SAMPLES) -> bytes:
+    """`D0 kind YY MM DD hh mm ss 00 00 n0 n1 n2 chk` (PROTOCOL.md 3.14 A)."""
+    frame = [0xD0, 0x00] + list(start) + [0, 0, samples & 0x7F, (samples >> 7) & 0x7F, (samples >> 14) & 0x7F]
+    return bytes(frame + [sum(frame) & 0x7F])
+
+
+def manual_data_subframe(opcode: int, sequence: int, values: List[Optional[int]]) -> bytes:
+    """One `D3` (SpO2) / `D2` (pulse) subframe of 27 values (None = invalid): first value, then
+    sign/magnitude delta nibbles; an invalid value is the nibble F, and every nibble after it is
+    F too (the inverse of manual.decode_subframe). A first value that is invalid makes the whole
+    subframe invalid (0x7F SpO2, 0xFF pulse)."""
+    bad = 0x7F if opcode == 0xD3 else 0xFF
+    nibbles, previous = [], values[0]
+    for value in values[1:]:
+        if previous is None or value is None:
+            nibbles.append(0xF)
+            previous = None
+            continue
+        delta = value - previous
+        if not -6 <= delta <= 7:
+            raise ValueError(f"delta {delta} does not fit a nibble")
+        nibbles.append(delta if delta >= 0 else 0x8 | -delta)
+        previous = value
+    body = [opcode, sequence & 0x7F, (sequence >> 7) & 0x7F, 0, 0, bad if values[0] is None else values[0]]
+    body += [(nibbles[i] << 4) | nibbles[i + 1] for i in range(0, 26, 2)]
+    return bytes(body + [sum(body) & 0x7F])
+
+
+class SyntheticManualOximeter:
+    """An engine-level device in Manual mode holding the 12 h Manual recording.
+
+    No Auto recordings (9C 01 gets no reply). Answers `A0` with the header, `A3`/`A2 00 lo hi`
+    by sending the series from that subframe on, three subframes per report, `A3`/`A2 7F` by
+    dropping what is not read yet, and `A7 01`/`A7 00` with `D8`. `requests` logs each series
+    request as (opcode, start subframe)."""
+
+    def __init__(self):
+        self.sent: List[bytes] = []
+        self.requests: List[Tuple[int, int]] = []
+        self._inbox = collections.deque()
+
+    def write_report(self, report: bytes) -> int:
+        report = bytes(report)
+        self.sent.append(report)
+        data = report[2:] if report[:2] == b"\x7d\x81" else report
+        if data[:2] == b"\x9c\x80":
+            self._inbox.append(bytes([0xF0, 0x70]) + bytes(62))
+        elif data[:2] == b"\xa0\x00":
+            self._inbox.append(manual_header_frame() + bytes(50))
+        elif data[0] in (0xA2, 0xA3) and len(data) > 3 and data[1] == 0x7F:
+            self._inbox.clear()
+        elif data[0] in (0xA2, 0xA3) and len(data) > 3 and data[1] == 0x00:
+            start = data[2] | (data[3] << 7)
+            self.requests.append((data[0], start))
+            self._send_series(data[0], start)
+        elif data[0] == 0xA7 and len(data) > 1 and data[1] in (0x00, 0x01):
+            ack = [0xD8, data[1], 0x00]
+            self._inbox.append(bytes(ack + [sum(ack) & 0x7F]) + bytes(60))
+        return len(report)
+
+    def _send_series(self, opcode: int, start: int) -> None:
+        reply = 0xD3 if opcode == 0xA3 else 0xD2
+        value = manual_spo2 if opcode == 0xA3 else manual_pulse
+        count = -(-MANUAL_SAMPLES // 27)
+        subframes = [manual_data_subframe(reply, sequence,
+                                          [value(second) for second in range(sequence * 27, sequence * 27 + 27)])
+                     for sequence in range(start, count)]
+        for index in range(0, len(subframes), 3):
+            report = b"".join(subframes[index:index + 3])
+            self._inbox.append(report + bytes(REPORT_LENGTH - len(report)))
+
+    def read_report(self, size: int = REPORT_LENGTH) -> Optional[bytes]:
+        return self._inbox.popleft() if self._inbox else None
+
+    def close(self) -> None:
+        pass

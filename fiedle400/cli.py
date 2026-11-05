@@ -27,7 +27,6 @@ except ImportError:
     pass
 
 from fiedle400 import __version__, config, console, export, protocol, serial_engine
-from fiedle400.protocol import Commands, Parsers
 from fiedle400.hid_driver import PulsoxHidDevice
 
 ANSI_ESCAPE_RE = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
@@ -142,18 +141,29 @@ def _resolve_linux_browser_argv(path: str):
                 for line in entry_file:
                     if not line.startswith("Exec="):
                         continue
-                    # Desktop-entry field codes (%u, %f, %U, %F, ...) are
-                    # exactly two characters starting with '%'; drop them,
-                    # keeping any other fixed arguments the entry specifies.
-                    parts = [
-                        token for token in line[len("Exec="):].strip().split()
-                        if not (len(token) == 2 and token[0] == "%")
-                    ]
-                    if parts:
-                        return parts + [path]
+                    argv = _desktop_exec_argv(line[len("Exec="):], path)
+                    if argv:
+                        return argv
         except OSError:
             continue
     return None
+
+
+def _desktop_exec_argv(exec_value: str, path: str):
+    """The argv a desktop entry's `Exec=` value runs to open `path`, or None.
+
+    The value is split with shell quoting rules (the desktop-entry spec's own
+    quoting is a subset), so a quoted program path with spaces stays one
+    argument (T-111). Field codes (%u, %f, %U, %F, ...) are exactly two
+    characters starting with '%'; they are dropped, keeping any other fixed
+    arguments the entry specifies, and `path` goes last.
+    """
+    try:
+        tokens = shlex.split(exec_value)
+    except ValueError:
+        return None  # unbalanced quotes: let the caller fall back to xdg-open
+    parts = [token for token in tokens if not (len(token) == 2 and token[0] == "%")]
+    return parts + [path] if parts else None
 
 
 def _resolve_windows_browser_argv(path: str):
@@ -193,13 +203,37 @@ def _resolve_windows_browser_argv(path: str):
         return None
     if not command:
         return None
-    parts = shlex.split(command, posix=False)
+    return _windows_command_argv(command, path)
+
+
+_WINDOWS_FILE_PLACEHOLDERS = ("%1", "%L", "%l")
+
+
+def _windows_command_argv(command: str, path: str):
+    """The argv a registry `shell\\open\\command` value runs to open `path`, or None.
+
+    The file goes wherever the command names it: `%1` or `%L` (long path), also
+    inside a token such as `-url=%1` (T-111). A command with no placeholder gets
+    the file appended, as Windows itself does, instead of starting the browser
+    with no file.
+    """
+    try:
+        parts = shlex.split(command, posix=False)
+    except ValueError:
+        return None
     if not parts:
         return None
     # posix=False preserves backslashes (needed for Windows paths) but leaves the
     # quote characters themselves in each token, so strip a matching pair by hand.
     parts = [part[1:-1] if len(part) >= 2 and part[0] == part[-1] == '"' else part for part in parts]
-    return [path if part == "%1" else part for part in parts]
+    argv, placed = [], False
+    for part in parts:
+        for placeholder in _WINDOWS_FILE_PLACEHOLDERS:
+            if placeholder in part:
+                part = part.replace(placeholder, path)
+                placed = True
+        argv.append(part)
+    return argv if placed else argv + [path]
 
 
 def _open_in_viewer(path: str) -> bool:
@@ -282,12 +316,16 @@ def _viewer_temporary_directory(saved_path: str) -> str:
     return directory or os.getcwd()
 
 
+VIEWER_PAGE_SECONDS = 5  # how long the browser gets to read the temp page before it is removed
+
+
 def _open_spo2_viewer(records: list, saved_path: str) -> None:
     """Builds the HTML viewer for `records`, opens it, and cleans up the
-    generated temp file afterward (T-005) -- the browser is given a moment
-    to read the file before it's removed; `saved_path` is the already-saved
-    .spo2 file this falls back to pointing at if opening the viewer fails.
-    See _viewer_temporary_directory for why the file goes where it does.
+    generated temp file afterward (T-005) -- the browser is given
+    VIEWER_PAGE_SECONDS to read the file before it's removed (2 s until T-111,
+    too short for a browser that starts cold); `saved_path` is the
+    already-saved .spo2 file this falls back to pointing at if opening the
+    viewer fails. See _viewer_temporary_directory for why the file goes where it does.
     """
     from fiedle400 import spo2_viewer
     html = spo2_viewer.build_viewer_html(records)
@@ -299,7 +337,7 @@ def _open_spo2_viewer(records: list, saved_path: str) -> None:
         with open(temporary_path, "w", encoding="utf-8") as html_file:
             html_file.write(html)
         if _open_in_viewer(temporary_path):
-            time.sleep(2)  # let the browser read the file before it's removed
+            time.sleep(VIEWER_PAGE_SECONDS)  # let the browser read the file before it's removed
         else:
             print(f"   Could not open a viewer; the data is still at: {saved_path}")
     finally:
@@ -315,6 +353,23 @@ def clean_input(prompt: str = "") -> str:
     cleaned = ANSI_ESCAPE_RE.sub("", raw)
     cleaned = "".join(char for char in cleaned if char.isprintable() or char in " \t")
     return cleaned.strip()
+
+
+def _connect(args, purpose: str):
+    """Opens the device named by -d/-b (or the first one found) for a command handler.
+
+    Prints what it is doing and returns (device, node_path), or (None, None) after
+    printing why the connection failed.
+    """
+    print(f"Connecting to Pulsox PO-400 to {purpose}...")
+    try:
+        device = PulsoxHidDevice(device_path=getattr(args, "device", None), backend=getattr(args, "backend", None))
+        node_path = device.connect()
+    except Exception as error:
+        print(f"Error connecting: {error}")
+        return None, None
+    print(f"Connected to {node_path}!")
+    return device, node_path
 
 
 def command_config(args) -> int:
@@ -384,11 +439,8 @@ def command_view(args) -> int:
 
 def command_detect(args) -> int:
     """Handler for 'detect' subcommand to run live Serial Packet Detector & Decoder."""
-    try:
-        device = PulsoxHidDevice(device_path=getattr(args, "device", None), backend=getattr(args, "backend", None))
-        node_path = device.connect()
-    except Exception as error:
-        print(f"Error connecting: {error}")
+    device, _ = _connect(args, "listen for live readings")
+    if device is None:
         return 1
 
     engine = serial_engine.make_engine(device, background_reader=True)
@@ -399,7 +451,6 @@ def command_detect(args) -> int:
     print("==================================================")
     print(f"  PO-400 SERIAL PACKET DETECTOR & DECODER ENGINE  (fiedle400 v{__version__})")
     print("==================================================")
-    print(f"Connected to {node_path}...")
     print("Listening for HID report packets... (Press Ctrl+C to stop)\n")
 
     count = 0
@@ -482,31 +533,36 @@ def command_download(args):
         else:
             dump_path = args.dump
     
-    print("Connecting to Pulsox PO-400 to extract recording data...")
-    try:
-        device = PulsoxHidDevice(device_path=getattr(args, "device", None), backend=getattr(args, "backend", None))
-        node_path = device.connect()
-        print(f"Connected to {node_path}!")
-    except Exception as error:
-        print(f"Error connecting: {error}")
+    device, _ = _connect(args, "extract recording data")
+    if device is None:
         return 1
 
     engine = serial_engine.make_engine(device, background_reader=True)
+    # Filled session by session, so Ctrl+C keeps the sessions already finished (T-111).
     total_records = []
+    interrupted = False
     try:
-        total_records = engine.download_all_sessions(
+        returned = engine.download_all_sessions(
             target_session=args.session,
             download_all=download_all,
             timeout_override=args.timeout,
             debug=verbose_level,
             dump_file=dump_path,
+            records_out=total_records,
         )
+        if isinstance(returned, list):
+            total_records = returned
     except KeyboardInterrupt:
+        interrupted = True
         print("\nDownload interrupted by user.")
     finally:
         engine.close()
 
-    print(f"\nDownload complete. Total records collected across all sessions: {len(total_records)}")
+    if interrupted and not total_records:
+        print("Nothing was saved: no session had finished downloading.")
+        return 1
+    if not interrupted:
+        print(f"\nDownload complete. Total records collected across all sessions: {len(total_records)}")
     if not total_records:
         print("❌ No recording data was received from the device, so nothing was saved. "
               "Check that a recording is stored (fiedle400 sessions) and that the device is connected and awake.")
@@ -517,6 +573,10 @@ def command_download(args):
     saved_path = _export_records_to_file(
         total_records, args.output, args.format.lower(), output_directory=target_directory
     )
+    if interrupted:
+        print(f"⚠️ Saved the {len(total_records):,} records of the sessions finished before the "
+              f"interruption to: {saved_path}")
+        return 1
     print(f"✅ Saved all session recordings to: {saved_path}")
     # The alert asks PO-400 owners to confirm its storage sentinel; a PO-250's "no reading"
     # samples are a different, documented code (PROTOCOL_B.md), so it does not apply there.
@@ -533,13 +593,8 @@ def command_download(args):
 
 def command_sessions(args):
     """Handler for 'sessions' subcommand to query session index table using SerialDeviceEngine."""
-    print("Connecting to Pulsox PO-400 to query recorded session index...")
-    try:
-        device = PulsoxHidDevice(device_path=getattr(args, "device", None), backend=getattr(args, "backend", None))
-        node_path = device.connect()
-        print(f"Connected to {node_path}!")
-    except Exception as error:
-        print(f"Error connecting: {error}")
+    device, _ = _connect(args, "query recorded session index")
+    if device is None:
         return 1
 
     engine = serial_engine.make_engine(device, background_reader=True)
@@ -582,13 +637,8 @@ def command_clear(args):
             print("Operation cancelled.")
             return 0
 
-    print(f"Connecting to Pulsox PO-400 to delete {target_text}...")
-    try:
-        device = PulsoxHidDevice(device_path=getattr(args, "device", None), backend=getattr(args, "backend", None))
-        node_path = device.connect()
-        print(f"Connected to {node_path}!")
-    except Exception as error:
-        print(f"Error connecting: {error}")
+    device, _ = _connect(args, f"delete {target_text}")
+    if device is None:
         return 1
 
     if not _erase_supported(device):
@@ -616,16 +666,21 @@ ERASE_USB_ID = ("28E9", "028A")  # the PO-400, the only device erase was ever te
 
 
 def _erase_supported(device) -> bool:
-    """Erase is only sent to the PO-400's USB ID (T-101: other models are download-only)."""
+    """Erase is only sent to the PO-400's USB ID (T-101: other models are download-only).
+
+    Fails closed (T-111): a device whose USB ID cannot be read is not erased. Both HID
+    drivers always report a VID/PID (the PO-400's when the descriptor read fails), so a
+    real PO-400 is not refused by this.
+    """
     if getattr(device, "backend_name", None) == "serial":
         return False
     try:
         meta = device.get_descriptor_info()
         vid, pid = meta.get("vid_hex"), meta.get("pid_hex")
     except Exception:
-        return True  # a test double without descriptors: behave as before
+        return False
     if not isinstance(vid, str) or not isinstance(pid, str):
-        return True
+        return False
     return (vid.upper(), pid.upper()) == ERASE_USB_ID
 
 
@@ -667,13 +722,8 @@ def command_read_time(args):
     The PO-400 has answered with the same 8 bytes in every recording (PROTOCOL.md §3.3),
     so the reply is shown raw instead of being decoded into a time.
     """
-    print("Connecting to Pulsox PO-400 to read its clock...")
-    try:
-        device = PulsoxHidDevice(device_path=getattr(args, "device", None), backend=getattr(args, "backend", None))
-        node_path = device.connect()
-        print(f"Connected to {node_path}!")
-    except Exception as error:
-        print(f"Error connecting: {error}")
+    device, _ = _connect(args, "read its clock")
+    if device is None:
         return 1
 
     engine = serial_engine.make_engine(device, background_reader=True)
@@ -693,6 +743,7 @@ def command_read_time(args):
 
     except KeyboardInterrupt:
         print("\nRead RTC interrupted by user.")
+        return 1
     finally:
         engine.close()
     return 0
@@ -710,13 +761,8 @@ def command_set_time(args):
         target_date_time = datetime.now()
 
     timestamp_text = target_date_time.strftime("%Y-%m-%d %H:%M:%S")
-    print("Connecting to Pulsox PO-400 to set Real-Time Clock (RTC)...")
-    try:
-        device = PulsoxHidDevice(device_path=getattr(args, "device", None), backend=getattr(args, "backend", None))
-        node_path = device.connect()
-        print(f"Connected to {node_path}!")
-    except Exception as error:
-        print(f"Error connecting: {error}")
+    device, _ = _connect(args, "set Real-Time Clock (RTC)")
+    if device is None:
         return 1
 
     engine = serial_engine.make_engine(device, background_reader=True)
@@ -726,14 +772,17 @@ def command_set_time(args):
         return 1
     try:
         print(f"Sending Set-RTC command (0x83) for timestamp: {timestamp_text}...")
-        engine.set_rtc_time(target_date_time, debug=getattr(args, "verbose", 0))
-        print("Received device ACK: Real-Time Clock synchronized!")
-
+        confirmed = engine.set_rtc_time(target_date_time, debug=getattr(args, "verbose", 0))
     except KeyboardInterrupt:
-        print("\nSet RTC interrupted by user.")
+        print("\nSet RTC interrupted by user. The clock may or may not have been set.")
+        return 1
     finally:
         engine.close()
 
+    if not confirmed:
+        print("❌ The device did not confirm the new time (no F3 reply), so the clock may not be set.")
+        return 1
+    print("Received device ACK: Real-Time Clock synchronized!")
     print(f"✅ Successfully set PO-400 device clock to: {timestamp_text}")
     print(f"   Command format: python3 -m fiedle400.cli set-time \"{timestamp_text}\"")
     return 0
@@ -840,13 +889,8 @@ def _print_selftest_results(checks) -> bool:
 
 def command_info(args):
     """Handler for 'info' subcommand to read hardware and firmware information."""
-    print("Connecting to Pulsox PO-400 to read device information...")
-    try:
-        device = PulsoxHidDevice(device_path=getattr(args, "device", None), backend=getattr(args, "backend", None))
-        node_path = device.connect()
-        print(f"Connected to {node_path}!")
-    except Exception as error:
-        print(f"Error connecting: {error}")
+    device, node_path = _connect(args, "read device information")
+    if device is None:
         return 1
 
     meta = device.get_descriptor_info()
@@ -1016,67 +1060,120 @@ def get_next_available_filename(filepath: str, max_attempts: int = 10000) -> str
     return f"{prefix}_{index}{extension}"
 
 
+def _wizard_output_directory(override_directory: Optional[str]) -> str:
+    """Folder the wizard saves into, with the same precedence as `download` (T-111):
+    FIEDLE400_WORKDIR, then the stored setting (asked once on a first interactive run),
+    then the current directory."""
+    return override_directory or config.resolve_workdir()
+
+
+def _wizard_save_path(filename: str, directory: str) -> str:
+    """A typed file name relative to the wizard's save folder; an absolute or ~ path
+    stays as typed."""
+    expanded = os.path.expanduser(filename)
+    if os.path.isabs(expanded) or not directory:
+        return expanded
+    return os.path.join(directory, expanded)
+
+
+def _saved_format(saved_path: str, chosen_format: str) -> str:
+    """The format export_records actually wrote: a recognised extension on the typed
+    name wins over the format picked from the menu (T-111)."""
+    extension = os.path.splitext(saved_path)[1].lower().lstrip(".")
+    return extension if extension in export.EXPORT_FORMATS else chosen_format
+
+
+def _offer_erase_after_download(engine, selected_sessions, sessions, verbose_level) -> bool:
+    """The wizard's erase offer after a saved download.
+
+    The default stays [Y/n] in every case (psytrap, 2026-11-05). The device only erases
+    all recordings at once (T-074), so after a download of only some recordings, or one
+    with warnings, the prompt first says what the erase would lose (T-111). Returns True
+    when the erase was sent.
+    """
+    missing = len(sessions) - len(selected_sessions)
+    warnings = len(engine.download_warnings or [])
+    if missing:
+        print(f"\n[!] {missing} of the {len(sessions)} recordings on the device were not downloaded.")
+    if warnings:
+        print(f"\n[!] {warnings} warning(s) were raised during the download; some data may be missing.")
+    if missing or warnings:
+        print("[!] Erasing deletes ALL recordings on the device, including those.")
+    erase_input = clean_input("\nErase recordings from device flash? [Y/n]: ").lower()
+    erase = erase_input in ("", "y", "yes")
+    if erase:
+        _report_erase(engine.clear_memory(0, debug=verbose_level))
+    else:
+        print("Flash recordings preserved.")
+    return erase
+
+
 def run_interactive_wizard(args) -> int:
-    """Interactive text-based wizard prompt when fiedle400 is run without subcommands."""
+    """Interactive text-based wizard prompt when fiedle400 is run without subcommands.
+
+    Connects and reads the device once; the session index is read again only after an
+    erase changed it (T-111).
+    """
     device_path = getattr(args, "device", None)
     backend = getattr(args, "backend", None)
     verbose_level = getattr(args, "verbose", 0)
 
-    while True:
-        print("\n============================================================")
-        print("          PULOX PO-400 INTERACTIVE USER INTERFACE")
-        print(f"          fiedle400 v{__version__}".rstrip())
-        print(f"          {PROJECT_URL}")
-        print("============================================================")
+    # Validate FIEDLE400_WORKDIR before touching the device, as `download` does.
+    try:
+        override_directory = config.explicit_workdir(None)
+    except config.WorkdirError as error:
+        print(f"❌ {error}")
+        return 1
+    output_directory = None
 
-        print("\nConnecting to device...")
-        try:
-            device = PulsoxHidDevice(device_path=device_path, backend=backend)
-            node_path = device.connect()
-            print(f"[✓] Connected to {node_path}")
-        except Exception as error:
-            print(f"[✗] Error connecting to device: {error}")
-            return 1
+    print("\n============================================================")
+    print("          PULOX PO-400 INTERACTIVE USER INTERFACE")
+    print(f"          fiedle400 v{__version__}".rstrip())
+    print(f"          {PROJECT_URL}")
+    print("============================================================")
 
-        engine = serial_engine.make_engine(device, background_reader=True)
-        try:
-            # 1. Progressive hardware handshake & active user
-            if getattr(engine, "protocol", None) == "cms50f37":
-                active_user_id = engine.unlock_handshake(debug=verbose_level)  # protocol B's own hello (T-105)
-            else:
-                device.write_report(Commands.unlock_handshake())
-                time.sleep(0.15)
-                # T-088: goes through the engine (not a raw dev.read_report) -- once the background
-                # reader thread is running, it's the fd's only reader; anything else touching
-                # dev.read_report() directly here would race with it.
-                negotiate_reply = engine.read_raw_report()
-                active_user_id = Parsers.parse_user_id(negotiate_reply) if negotiate_reply else 1
-            print(f"[✓] Hardware Handshake    : ACK (User #{active_user_id})")
+    print("\nConnecting to device...")
+    try:
+        device = PulsoxHidDevice(device_path=device_path, backend=backend)
+        node_path = device.connect()
+        print(f"[✓] Connected to {node_path}")
+    except Exception as error:
+        print(f"[✗] Error connecting to device: {error}")
+        return 1
 
-            # 2. Progressive device info (model, firmware, serial)
-            device_info_result = engine.read_device_info(debug=verbose_level)
-            info = device_info_result.get("device_info", protocol.DeviceInfo())
-            rtc_text = device_info_result.get("rtc_time_text", "N/A")
+    engine = serial_engine.make_engine(device, background_reader=True)
+    try:
+        # 1. Hardware handshake & active user (each engine speaks its own protocol's hello)
+        active_user_id = engine.unlock_handshake(debug=verbose_level)
+        print(f"[✓] Hardware Handshake    : ACK (User #{active_user_id})")
 
-            not_reported = "not reported by the device"
-            model_text = info.hardware_id or not_reported
-            firmware_text = info.firmware_version or not_reported
-            serial_text = info.serial_number or not_reported
-            profile_text = info.user_profile or not_reported
+        # 2. Device info (model, firmware, serial)
+        device_info_result = engine.read_device_info(debug=verbose_level)
+        info = device_info_result.get("device_info", protocol.DeviceInfo())
+        rtc_text = device_info_result.get("rtc_time_text", "N/A")
 
-            model_lines = _model_lines(device, info.hardware_id)
-            can_erase = _erase_supported(device)
-            print(f"[✓] Detected Model        : {model_lines[0]}")
-            for line in model_lines[1:]:
-                print(f"[!] {line}")
-            print(f"[✓] Device Descriptor     : {model_text}")
-            print(f"[✓] Firmware Version      : {firmware_text} | Serial: {serial_text}")
-            print(f"[✓] Device Clock (RTC)    : {rtc_text}")
-            print(f"[✓] User Profile String   : {profile_text}")
+        not_reported = "not reported by the device"
+        model_text = info.hardware_id or not_reported
+        firmware_text = info.firmware_version or not_reported
+        serial_text = info.serial_number or not_reported
+        profile_text = info.user_profile or not_reported
 
-            # 3. Progressive flash session discovery
-            print("\nScanning flash memory for recorded sessions...")
-            sessions = engine.list_sessions(debug=verbose_level)
+        model_lines = _model_lines(device, info.hardware_id)
+        can_erase = _erase_supported(device)
+        print(f"[✓] Detected Model        : {model_lines[0]}")
+        for line in model_lines[1:]:
+            print(f"[!] {line}")
+        print(f"[✓] Device Descriptor     : {model_text}")
+        print(f"[✓] Firmware Version      : {firmware_text} | Serial: {serial_text}")
+        print(f"[✓] Device Clock (RTC)    : {rtc_text}")
+        print(f"[✓] User Profile String   : {profile_text}")
+
+        sessions = None  # None: (re)read the session index at the top of the menu loop
+        while True:
+            # 3. Flash session discovery
+            if sessions is None:
+                print("\nScanning flash memory for recorded sessions...")
+                sessions = engine.list_sessions(debug=verbose_level)
 
             if not sessions:
                 print("No recorded sessions found in flash memory.")
@@ -1095,7 +1192,7 @@ def run_interactive_wizard(args) -> int:
                 print("Goodbye!")
                 return 0
 
-            print(f"Found {len(sessions)} recorded session(s):")
+            print(f"\nFound {len(sessions)} recorded session(s):")
             for session in sessions:
                 timestamp_text = session.timestamp.strftime("%Y-%m-%d %H:%M:%S") if session.timestamp else "N/A"
                 mode = "  (Manual mode)" if session.manual else ""
@@ -1129,6 +1226,7 @@ def run_interactive_wizard(args) -> int:
                 confirm = clean_input("⚠️ Are you sure you want to permanently DELETE ALL recordings from device memory? [y/N]: ").lower()
                 if confirm in ("y", "yes"):
                     _report_erase(engine.clear_memory(0, debug=verbose_level))
+                    sessions = None
                 return_answer = clean_input("\nReturn to main menu? [y/N]: ").lower()
                 if return_answer in ("y", "yes"):
                     continue
@@ -1159,9 +1257,13 @@ def run_interactive_wizard(args) -> int:
                 format_input = clean_input(f"[!] Unknown format '{format_input}'. Enter 1, 2, 3 or 4: ").strip().lower()
                 format_choice = _format_map.get(format_input)
 
+            if output_directory is None:
+                output_directory = _wizard_output_directory(override_directory)
             default_filename = generate_iso_filename(selected_sessions, extension=format_choice)
+            if output_directory:
+                print(f"\nFolder: {output_directory}")
             filename_input = clean_input(f"\nSave as [default: {default_filename}]: ")
-            out_filename = filename_input if filename_input else default_filename
+            out_filename = _wizard_save_path(filename_input or default_filename, output_directory)
 
             # Overwrite protection if target file already exists
             file_confirmed = True
@@ -1175,57 +1277,85 @@ def run_interactive_wizard(args) -> int:
                     print("Download cancelled.")
                     file_confirmed = False
                     break
-                out_filename = suggested_filename if not alternative_filename else alternative_filename
+                out_filename = suggested_filename if not alternative_filename else _wizard_save_path(alternative_filename, output_directory)
 
             if not file_confirmed:
                 continue
 
             engine.download_warnings = []
             all_records = []
-            for index, session in enumerate(selected_sessions, 1):
-                print(f"\nDownloading Session #{session.session_id} ({index}/{len(selected_sessions)})...")
-                records = engine.download_session(session, debug=verbose_level)
-                all_records.extend(records)
+            finished_sessions = 0
+            interrupted = False
+            try:
+                for index, session in enumerate(selected_sessions, 1):
+                    print(f"\nDownloading Session #{session.session_id} ({index}/{len(selected_sessions)})...")
+                    records = engine.download_session(session, debug=verbose_level)
+                    all_records.extend(records)
+                    finished_sessions += 1
+            except KeyboardInterrupt:
+                interrupted = True
+                print("\nDownload interrupted by user.")
+                if not all_records:
+                    print("Nothing was saved: no session had finished downloading.")
+                    return 1
 
             saved_path = _export_records_to_file(all_records, out_filename, format_choice)
+            if interrupted:
+                # T-111: keep what finished; never offer the erase after an interrupted download.
+                print(f"\n⚠️  Saved {len(all_records):,} records of the {finished_sessions} session(s) finished "
+                      f"before the interruption to: {saved_path}")
+                print("Flash recordings preserved.")
+                return 1
             if engine.download_warnings:
                 print(f"\n⚠️  Saved {len(all_records):,} records across {len(selected_sessions)} session(s) to: "
                       f"{saved_path} -- but {len(engine.download_warnings)} warning(s) were raised during "
                       f"download (see above); some data may be missing.")
             else:
                 print(f"\n✅ Successfully saved {len(all_records):,} records across {len(selected_sessions)} session(s) to: {saved_path}")
-            if format_choice == "html":
+            saved_format = _saved_format(saved_path, format_choice)
+            if saved_format == "html":
                 # T-012: the page is the saved file; opening it now is optional (default no).
                 if clean_input("Open it in your browser now? [y/N]: ").lower() in ("y", "yes"):
                     if not _open_in_viewer(saved_path):
                         print(f"   Could not open a browser; the page is at: {saved_path}")
-            elif format_choice == "spo2":
+            elif saved_format == "spo2":
                 if clean_input("Open it in the HTML viewer now? [y/N]: ").lower() in ("y", "yes"):
                     _open_spo2_viewer(all_records, saved_path)
 
-            # Offer flash erase with default = YES
             if not can_erase:
                 print(f"\n[!] {ERASE_REFUSED}")
             else:
-                erase_input = clean_input("\nErase recordings from device flash? [Y/n]: ").lower()
-                if erase_input in ("", "y", "yes"):
-                    _report_erase(engine.clear_memory(0, debug=verbose_level))
-                else:
-                    print("Flash recordings preserved.")
+                if _offer_erase_after_download(engine, selected_sessions, sessions, verbose_level):
+                    sessions = None  # the erase changed the index; read it again
 
             # Offer return to menu with default = NO
             result_input = clean_input("\nReturn to main menu? [y/N]: ").lower()
             if result_input in ("y", "yes"):
                 continue
-            else:
-                print("Goodbye!")
-                return 0
+            print("Goodbye!")
+            return 0
 
-        except KeyboardInterrupt:
-            print("\nOperation cancelled by user.")
-            return 1
-        finally:
-            engine.close()
+    except KeyboardInterrupt:
+        print("\nOperation cancelled by user.")
+        return 1
+    finally:
+        engine.close()
+
+
+DEVICE_HELP = "Specific device path or /dev/hidraw node path (optional)."
+BACKEND_HELP = ("Driver backend: 'hidraw' (default on Linux), 'hid' (default on Windows / Linux testing) or "
+                "'serial' (USB-serial models; picked automatically when no HID device is found).")
+VERBOSE_HELP = "Verbosity level (-v for packet logging, -vv for raw HID frames + packets)."
+
+
+def _add_device_options(subparser, debug_alias: bool = False) -> None:
+    """-d, -b and -v on a subcommand, defaulting to SUPPRESS so they never overwrite the
+    main parser's value."""
+    subparser.add_argument("-d", "--device", default=argparse.SUPPRESS, help=DEVICE_HELP)
+    subparser.add_argument("-b", "--backend", "--driver", dest="backend", choices=["hidraw", "hid", "serial"],
+                           default=argparse.SUPPRESS, help=BACKEND_HELP)
+    verbose_flags = ("-v", "--verbose", "--debug") if debug_alias else ("-v", "--verbose")
+    subparser.add_argument(*verbose_flags, dest="verbose", action="count", default=argparse.SUPPRESS, help=VERBOSE_HELP)
 
 
 def main(argv: Optional[List[str]] = None):
@@ -1237,27 +1367,22 @@ def main(argv: Optional[List[str]] = None):
         epilog=f"Project page, documentation and bug reports: {PROJECT_URL}",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    parser.add_argument("-d", "--device", help="Specific device path or /dev/hidraw node path (optional).")
-    parser.add_argument("-b", "--backend", "--driver", dest="backend", choices=["hidraw", "hid", "serial"], default=None, help="Driver backend: 'hidraw' (default on Linux), 'hid' (default on Windows / Linux testing) or 'serial' (USB-serial models; picked automatically when no HID device is found).")
-    parser.add_argument("-v", "--verbose", action="count", default=0, help="Verbosity level (-v for packet logging, -vv for raw HID frames + packets).")
+    parser.add_argument("-d", "--device", help=DEVICE_HELP)
+    parser.add_argument("-b", "--backend", "--driver", dest="backend", choices=["hidraw", "hid", "serial"], default=None, help=BACKEND_HELP)
+    parser.add_argument("-v", "--verbose", action="count", default=0, help=VERBOSE_HELP)
     
     subparsers = parser.add_subparsers(dest="command", help="Available subcommands")
 
     # Subcommand: info
     parser_info = subparsers.add_parser("info", help="Read hardware model, firmware version, and USB descriptors.")
-    parser_info.add_argument("-d", "--device", help="Specific device path or /dev/hidraw node path (optional).")
-    parser_info.add_argument("-v", "--verbose", action="count", default=0, help="Verbosity level (-v for packet logging, -vv for raw HID frames + packets).")
     parser_info.set_defaults(func=command_info)
 
     # Subcommand: sessions
     parser_sessions = subparsers.add_parser("sessions", help="List all stored recording sessions on device.")
-    parser_sessions.add_argument("-d", "--device", help="Specific device path or /dev/hidraw node path (optional).")
-    parser_sessions.add_argument("-v", "--verbose", action="count", default=0, help="Verbosity level (-v for packet logging, -vv for raw HID frames + packets).")
     parser_sessions.set_defaults(func=command_sessions)
 
     # Subcommand: download
     parser_download = subparsers.add_parser("download", help="Download recorded sessions from device memory (defaults to ALL sessions).")
-    parser_download.add_argument("-d", "--device", help="Specific device path or /dev/hidraw node path (optional).")
     parser_download.add_argument("-s", "--session", type=int, default=0, help="Specific session ID to download (default: 0 = download ALL sessions).")
     parser_download.add_argument("-a", "--all", action="store_true", help="Download ALL stored recording sessions (default).")
     parser_download.add_argument("-o", "--output", help="Output file path (default: fiedle400_all_sessions_<timestamp>.html in the configured working directory). Its extension (.html, .spo2, .csv, .json) picks the format.")
@@ -1265,35 +1390,29 @@ def main(argv: Optional[List[str]] = None):
     parser_download.add_argument("-f", "--format", choices=list(export.EXPORT_FORMATS), default="html", help="Output format: 'html' (default: the viewer page with the data inside), 'spo2' (SpO2 Assistant / OSCAR), 'csv', or 'json'.")
     parser_download.add_argument("-t", "--timeout", type=int, default=0, help="Override maximum read duration per session in seconds (default: 0 = full session duration).")
     parser_download.add_argument("--dump", nargs="?", const="auto", help="Save diagnostic raw HID frame dump file (optional custom filename).")
-    parser_download.add_argument("-v", "--verbose", "--debug", dest="verbose", action="count", default=0, help="Verbosity level (-v for packet logging, -vv for raw HID frames + packets).")
     parser_download.set_defaults(func=command_download)
 
     # Subcommand: clear
     parser_clear = subparsers.add_parser("clear", help="Clear/delete stored recording sessions from device flash memory.")
-    parser_clear.add_argument("-d", "--device", help="Specific device path or /dev/hidraw node path (optional).")
     parser_clear.add_argument("-s", "--session", type=int, default=0, help="Specific session ID to delete (default: 0 = delete ALL sessions).")
     parser_clear.add_argument("-y", "--yes", action="store_true", help="Bypass confirmation prompt.")
     parser_clear.set_defaults(func=command_clear)
 
     # Subcommand: read-time
     parser_read_time = subparsers.add_parser("read-time", help="Read active device Real-Time Clock (RTC) timestamp.")
-    parser_read_time.add_argument("-d", "--device", help="Specific device path or /dev/hidraw node path (optional).")
     parser_read_time.set_defaults(func=command_read_time)
 
     # Subcommand: set-time
     parser_set_time = subparsers.add_parser("set-time", help="Set device Real-Time Clock (RTC) to specified timestamp or current system time.")
     parser_set_time.add_argument("timestamp", nargs="?", help="Optional timestamp string 'YYYY-MM-DD HH:MM:SS' (defaults to current system time).")
-    parser_set_time.add_argument("-d", "--device", help="Specific device path or /dev/hidraw node path (optional).")
     parser_set_time.set_defaults(func=command_set_time)
 
     # Subcommand: detect
     parser_detect = subparsers.add_parser("detect", help="Run live Serial Packet Detector & Decoder on incoming USB HID stream.")
-    parser_detect.add_argument("-d", "--device", help="Specific device path or /dev/hidraw node path (optional).")
     parser_detect.set_defaults(func=command_detect)
 
     # Subcommand: selftest
     parser_selftest = subparsers.add_parser("selftest", help="Read-only hardware check: detection, connect, handshake, RTC, sessions. No FIEDLE400_LIVE needed -- running this command is the explicit signal. Checks every backend this platform supports unless -b picks one.")
-    parser_selftest.add_argument("-d", "--device", help="Specific device path or /dev/hidraw node path (optional).")
     parser_selftest.set_defaults(func=command_selftest)
 
     # Subcommand: config
@@ -1308,8 +1427,11 @@ def main(argv: Optional[List[str]] = None):
     parser_view.add_argument("-o", "--output", help="With --convert: where to write the page (default: <recording>.html next to the recording).")
     parser_view.set_defaults(func=command_view)
 
+    # -d/-b/-v are accepted before or after the subcommand. The subcommand copies use
+    # SUPPRESS so an option given only before it is not reset to its default (T-111:
+    # `fiedle400 -d /dev/hidraw3 clear -y` used to erase whichever device was found first).
     for subparser in [parser_info, parser_sessions, parser_download, parser_clear, parser_read_time, parser_set_time, parser_detect, parser_selftest]:
-        subparser.add_argument("-b", "--backend", "--driver", dest="backend", choices=["hidraw", "hid", "serial"], default=argparse.SUPPRESS, help="Driver backend: 'hidraw' (default on Linux), 'hid' (default on Windows / Linux testing) or 'serial' (USB-serial models; picked automatically when no HID device is found).")
+        _add_device_options(subparser, debug_alias=subparser is parser_download)
 
     args = parser.parse_args(argv)
     handler = args.func if args.command else run_interactive_wizard
@@ -1329,6 +1451,10 @@ def run_guarded(handler, args) -> int:
     except KeyboardInterrupt:
         print("\nAborted.", file=sys.stderr)
         return 130
+    except ConnectionError as error:
+        # e.g. engine.device.DeviceDisconnectedError: the device was unplugged mid-command (T-112)
+        print(f"❌ {error}", file=sys.stderr)
+        return 1
     except Exception as error:
         if config.getenv("FIEDLE400_DEBUG"):
             raise

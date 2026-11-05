@@ -7,13 +7,17 @@ class SerialByteStreamBuffer:
     def __init__(self, max_capacity: int = 65536):
         self._buffer = bytearray()
         self._max_capacity = max_capacity
+        self.dropped_bytes = 0  # oldest bytes dropped on overflow, so callers can warn (T-112)
 
     def write(self, data: bytes) -> None:
-        """Appends raw bytes to the stream buffer."""
-        if len(self._buffer) + len(data) > self._max_capacity:
-            overflow = (len(self._buffer) + len(data)) - self._max_capacity
-            del self._buffer[:overflow]
+        """Appends raw bytes; on overflow the oldest bytes are dropped (counted in
+        `dropped_bytes`) so the buffer never holds more than `max_capacity`, even when
+        `data` alone is larger (T-112)."""
         self._buffer.extend(data)
+        overflow = len(self._buffer) - self._max_capacity
+        if overflow > 0:
+            del self._buffer[:overflow]
+            self.dropped_bytes += overflow
 
     def peek(self, length: int) -> bytes:
         """Peeks at the first `length` bytes without advancing the buffer offset."""

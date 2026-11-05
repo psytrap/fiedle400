@@ -10,6 +10,9 @@ protocol. The second half is the project timeline before and around the tickets.
 
 | Ticket | Title | Owner |
 | :---: | :--- | :---: |
+| [T-113](done/2026-W45/T-113-decoder-review-fixes.md) | Fix the code-review findings in the frame detector and protocol decoders | Cloud |
+| [T-112](done/2026-W45/T-112-download-engine-review-fixes.md) | Fix the code-review findings in the PO-400 download engine | Cloud |
+| [T-111](done/2026-W45/T-111-cli-review-fixes.md) | Fix the code-review findings in the CLI | Cloud |
 | [T-097](done/2026-W45/T-097-windows-installer-upgrade-over-existing-install.md) | Verify the real Windows installer upgrades a pre-existing install cleanly | Local |
 | [T-077](done/2026-W45/T-077-linux-release-asset-double-zipped.md) | Check why the Linux release asset is `tar.gz.zip` | Either |
 | [T-049](done/2026-W45/T-049-ci-workflow-debt.md) | CI/release-workflow debt (Ubuntu 26, Actions Node 20 warnings, macOS Gatekeeper) | Either |

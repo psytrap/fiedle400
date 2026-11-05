@@ -58,8 +58,9 @@ def build_session_data_command(sub_command: int, block_id: int, session_id: int)
     elif sub_command == SUBCOMMAND_STORAGE_FINALIZE:
         command = [0x9D, 0x7F, 0x7F, 0x7F, 0x7F, 0x00, 0x00, 0x00, 0x19]
     else:
-        base = [0x9D, sub_command & 0xFF, block_id & 0xFF, 0x01, session_id & 0xFF, 0x00, 0x00, 0x00]
-        checksum = (sum(base[1:7]) + 0x1D) & 0xFF
+        # 7-bit fields and checksum, like every other command (T-113 #11).
+        base = [0x9D, sub_command & 0x7F, block_id & 0x7F, 0x01, session_id & 0x7F, 0x00, 0x00, 0x00]
+        checksum = sum(base) & 0x7F
         command = base + [checksum]
     
     command.extend([0x00] * (64 - len(command)))
@@ -70,14 +71,20 @@ def build_session_page_command(data_type: int, session_id: int, page_index: int 
     """Builds a 64-byte 0x9D HID storage command report requesting flash subframes.
 
     Header Framing (9 Bytes):
-        [0x9D, 0x04, data_type, user_id, session_id, sub_low, sub_high, 0x00, checksum]
+        [0x9D, 0x04, data_type, user_id, session_id, sub_low, sub_high, sub_top, checksum]
 
     Checksum Formula:
         sum(header[0:8]) % 128
+
+    `sub_top` (bits 14..20 of the sample offset) is 0 in every capture, where no offset passed
+    16383. Before T-112 it was always 0, so an offset past 16383 s (about 4 h 33 min) wrapped to
+    the start of the recording. It now continues the 7-bit little-endian packing every other
+    count on this device uses; that the device reads it this way is not confirmed.
     """
     sub_low = page_index & 0x7F
     sub_high = (page_index >> 7) & 0x7F
-    base = [0x9D, 0x04, data_type & 0xFF, user_id & 0xFF, session_id & 0xFF, sub_low, sub_high, 0x00]
+    sub_top = (page_index >> 14) & 0x7F
+    base = [0x9D, 0x04, data_type & 0xFF, user_id & 0xFF, session_id & 0xFF, sub_low, sub_high, sub_top]
     checksum = calculate_checksum_7bit(base)
     command = base + [checksum]
     command.extend([0x00] * (64 - len(command)))

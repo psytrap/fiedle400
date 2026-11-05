@@ -8,6 +8,66 @@ keeps a short, live summary and points here for the full story.
 
 ---
 
+## 0.5.10 (2026-11-05)
+
+CLI review fixes (T-111):
+- `-d`, `-b` and `-v` before the command now reach it. `fiedle400 -d /dev/hidraw3 clear -y`
+  used to ignore `-d` and erase the first device found.
+- The wizard's erase offer keeps its `[Y/n]` default, but after a download of only some
+  recordings, or one with warnings, it first says what the erase would lose (the device only
+  erases all recordings at once).
+- Erase is refused when the device's USB ID cannot be read (the guard used to allow it).
+- The wizard saves into the working directory (`FIEDLE400_WORKDIR`, then the stored setting),
+  not the current directory; a typed relative name goes there too.
+- `set-time` reports success only when the device answers with its `F3` clock-set reply, and
+  exits 1 otherwise or after Ctrl+C. Before, any report counted, and Ctrl+C still printed
+  success. Not yet checked on a real PO-400 (fiedle400's `0x83` layout differs from the
+  vendor's, PROTOCOL.md §3.3).
+- Ctrl+C during `download` or a wizard download keeps the sessions already finished and saves
+  them (exit 1, no erase offer) instead of dropping everything.
+- The temporary viewer page is deleted 5 s after the browser starts instead of 2 s, so a
+  browser that starts cold still finds it.
+- The wizard follows the format of the file actually written (a typed `.csv` name is not
+  opened in the browser).
+- Browser lookup: Windows `%L` and `-url=%1` style commands get the file (a command without a
+  placeholder gets it appended); Linux `Exec=` lines are split with shell quoting, so a quoted
+  path with spaces works.
+- `read-time` exits 1 after Ctrl+C, like the other commands.
+- The wizard uses the engine's own handshake, connects and reads the device once, and reads
+  the session index again only after an erase. The seven device commands share one connect
+  helper.
+
+Download engine review fixes (T-112):
+- Recordings longer than 16383 s (4 h 33 min) are read past that point with a third offset
+  byte instead of wrapping to the start, which used to append a copy of the beginning. The
+  byte has never been seen on the wire, so such a download adds a warning to check the end of
+  the recording.
+- Steady readings (no change between seconds) decode as a full frame again instead of one
+  empty second, which shifted every later timestamp (T-113 #2, found by the new long test).
+- Manual-mode frames that straddle two reads (common over serial) are no longer lost.
+- A page reply longer than 2 s is read to its end, not cut off into the next series.
+- An unplugged device is reported as a disconnect (one line, exit 1) instead of a fake
+  60-record session.
+- Single-recording erase is checked by user, start and length; the late serial-number reply,
+  stale Manual repeats, buffer overflow (now a warning) and the stream drain are fixed, and
+  every command shows up in the HID dump.
+- New long-recording tests, checked second by second: two consecutive 12 h Auto recordings
+  plus 20 small ones, and one 12 h Manual recording with the finger out for an hour towards
+  the end. The serial emulator serves the same data (sketches `serial-emulator-po300-long` and
+  `serial-emulator-po300-long-manual`), and release gate G12 adds the mock, the Uno and a real
+  recording longer than 4 h 33 min.
+
+Frame detector and decoder review fixes (T-113):
+- The detector uses the one shared delta decoder instead of its own copy, numbers sequences with
+  both bytes (no false gaps past frame 127), counts gaps between reads, and gives each stored
+  sample its own second.
+- An empty info or geometry reply no longer crashes the detector or swallows the next frame.
+- A stored frame with a bad checksum gives no samples (it used to come back as SpO2 95,
+  pulse 60), and a 0x00 checksum byte is no longer always accepted.
+- The model reply is read without its checksum byte, zero bytes inside a serial number are
+  kept, the old block-read command uses 7-bit fields, and the Manual-mode frame splitter resyncs
+  one byte at a time after a bad frame.
+
 ## 0.5.9 (2026-11-04)
 
 - **PO-250 download in protocol B (T-105), untested on a real PO-250.** A serial port that does

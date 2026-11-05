@@ -2,7 +2,7 @@
 
 - **Priority:** High
 - **Owner:** Cloud
-- **Related:** [T-110](T-110-po250-engine-review-fixes.md) (PO-250 review findings, not repeated here)
+- **Related:** [T-110](../../open/T-110-po250-engine-review-fixes.md) (PO-250 review findings, not repeated here)
 - **Scope & Relevant Files:**
   - `fiedle400/engine/detector.py`
   - `fiedle400/protocol/parsers.py`
@@ -55,12 +55,38 @@ wrong on closer look; close those with a one-line note instead of a fix.
 
 ## Criteria
 
-- [ ] Each finding above is either fixed with a test that failed before the fix, or closed with
+- [x] Each finding above is either fixed with a test that failed before the fix, or closed with
       a one-line reason in Execution Notes
-- [ ] Tests pass (`python3 -m unittest discover -s tests -t .`)
+- [x] Tests pass (`python3 -m unittest discover -s tests -t .`)
 
 ---
 
 ## Execution Notes
 
-<!-- Filled in on completion -->
+Done in patch 0043 (v0.5.10, together with T-111 and T-112), on aed72b4. Tests are in
+`tests/test_decoder_review_t113.py`, one class per finding; each failed on aed72b4 except the
+two regression guards (#6's plain bad checksum and #13's decoder comparison), which pass on both.
+
+1. Fixed. A 16-byte info, serial or geometry chunk is consumed and skipped when it holds nothing.
+2. Fixed in the same patch under T-112 (its long-recording test found it): a frame continuing a
+   series with a known base is series data even when every delta is 0.
+3. Fixed. The sequence is `byte 3 | byte 4 << 7`.
+4. Fixed. The last block and sequence are kept across calls until `reset_decoder_state`, which
+   the engine calls before every page. `detect_and_decode` (one report on its own) resets first;
+   `tests/test_serial_engine.py` now resets in `setUp`.
+5. Fixed. A stored sample's timestamp is the start plus its index in the series; ACK, index and
+   live frames get the base timestamp. (The engine numbers records itself, so downloads did not
+   change.)
+6. Fixed. A frame that fails its checksum gives no samples instead of the live-frame fallback.
+7. Fixed. A 0x00 checksum byte must match like any other.
+8. Fixed. Odd block ids are SpO2, and `parse_ed_data_frames` takes a `state` dict to carry the
+   base value between frames.
+9. Fixed. The `0xF1` reply is read as bytes 1..8 (PROTOCOL.md 3.6). Two T-112 tests used 10-character
+   strings there and now use 8.
+10. Fixed. Only trailing 0x00 padding is dropped from the serial bytes.
+11. Fixed. 7-bit ids and checksum.
+12. Fixed. A known opcode that fails its checksum moves on one byte.
+13. Fixed. The detector calls `decompression.decode_ed_subframes` with its carried state; its own
+    copy of the nibble decoder is gone.
+
+Suite: 573 tests, 13 skipped, OK.

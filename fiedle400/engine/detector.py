@@ -7,6 +7,7 @@ from ..protocol import (
     DecodedPacket,
     DeviceInfo,
     Parsers,
+    decode_ed_subframes,
     decode_status_flags,
     unmask_subframe_msb,
 )
@@ -18,12 +19,20 @@ class SerialPacketDetector:
     base_value: Optional[int] = None
     pending_split: Optional[int] = None
     last_block_type: Optional[bool] = None
+    # T-113 #4/#5: kept across calls (device.py calls once per report) until the next reset,
+    # which device.py does before every page request.
+    last_block_id: Optional[int] = None
+    last_sequence: Optional[int] = None
+    sample_index: int = 0  # samples of the current series so far: one per second (T-075)
 
     @classmethod
     def reset_decoder_state(cls) -> None:
         cls.base_value = None
         cls.pending_split = None
         cls.last_block_type = None
+        cls.last_block_id = None
+        cls.last_sequence = None
+        cls.sample_index = 0
 
     @classmethod
     def detect_and_decode_stream(
@@ -37,8 +46,6 @@ class SerialPacketDetector:
             base_timestamp = datetime.now()
 
         buffer = stream_buffer._buffer
-        last_block_id: Optional[int] = None
-        last_sequence: Optional[int] = None
 
         while len(buffer) > 0:
             # 1. Check for COMMAND_ACK (0xF0 0x70)
@@ -91,7 +98,7 @@ class SerialPacketDetector:
                         break  # Wait for full 30-byte sub-chunk stream unit
                     chunk = stream_buffer.consume(30)
                     block_id = chunk[2]
-                    sequence      = chunk[3]
+                    sequence = chunk[3] | (chunk[4] << 7)  # 14 bits (PROTOCOL.md 3.5, T-113 #3)
                     flags    = chunk[7]   # legacy single-sample frames only; for series frames byte 7 is mask m2
 
                     # Flash sentinel: block_id=0, seq=0, uninitialized flash bytes (0x7F)
@@ -110,14 +117,14 @@ class SerialPacketDetector:
                     # Sequence gap validation
                     sequence_gap = False
                     expected_sequence = None
-                    if last_block_id == block_id and last_sequence is not None:
-                        expected_next_sequence = last_sequence + 1
+                    if cls.last_block_id == block_id and cls.last_sequence is not None:
+                        expected_next_sequence = cls.last_sequence + 1
                         if sequence != expected_next_sequence:
                             sequence_gap = True
                             expected_sequence = expected_next_sequence
 
-                    last_block_id = block_id
-                    last_sequence = sequence
+                    cls.last_block_id = block_id
+                    cls.last_sequence = sequence
 
                     # 7-bit MSB unmasking of bytes 8..28 using mask bytes 5..7
                     unmasked = unmask_subframe_msb(chunk)
@@ -127,11 +134,18 @@ class SerialPacketDetector:
                         cls.base_value = None
                         cls.pending_split = None
                         cls.last_block_type = is_spo2_block
+                        cls.sample_index = 0
 
                     # A time-series frame carries delta-nibble data, or ends with the 0xFF 0xFF
                     # terminator that pads the short final frame of a reply. Byte 7 is the third MSB
                     # mask (PROTOCOL.md 3.5), not a status field, so it must not decide this.
+                    # T-113 #2 (fixed with T-112's long-recording test): a frame that continues a
+                    # series whose base is already set is series data even when every delta is 0
+                    # (steady readings); the content check below used to send it down the
+                    # single-sample path, losing up to 42 samples.
                     has_series_payload = (
+                        cls.base_value is not None or cls.pending_split is not None
+                    ) or (
                         len(unmasked) > 0 and (unmasked[0] & 0xF0 == 0xF0)
                     ) or (
                         sum(1 for byte in unmasked if (byte & 0x7F) not in (0x00, 0x7F)) >= 4
@@ -161,61 +175,29 @@ class SerialPacketDetector:
                         is_probe_out = False
 
                     if has_series_payload:
-                        position = 0
-                        while position < len(unmasked):
-                            byte = unmasked[position]
-
-                            if cls.pending_split is not None:
-                                cls.base_value = cls.pending_split | (byte & 0x0F)
-                                cls.pending_split = None
-                                position += 1
-                                continue
-
-                            # Dynamic base value escape 0xF_ 0xF_
-                            if (byte & 0xF0) == 0xF0:
-                                if position == len(unmasked) - 1:
-                                    cls.pending_split = (byte & 0x0F) << 4
-                                    position += 1
-                                    continue
-                                next_byte = unmasked[position + 1]
-                                if byte == 0xFF and next_byte == 0xFF:
-                                    break
-                                if (next_byte & 0xF0) == 0xF0:
-                                    cls.base_value = ((byte & 0x0F) << 4) | (next_byte & 0x0F)
-                                    position += 2
-                                    continue
-
-                            if cls.base_value is None:
-                                cls.base_value = 98 if is_spo2_block else 60
-
-                            # One sample per nibble, as SpO2.exe's decoder (0x4e9b49) does: base minus
-                            # the high nibble, then base minus the low nibble unless it is the 0xF
-                            # filler of a frame's last byte. One sample is one second (T-075).
-                            high_nibble = (byte >> 4) & 0x0F
-                            low_nibble = byte & 0x0F
-                            values = [cls.base_value - high_nibble] + ([cls.base_value - low_nibble] if low_nibble != 0x0F else [])
-
-                            # Out-of-range readings are the stream's finger-out marker (SpO2 0x7F = 127,
-                            # pulse 0xFF = 255; analysis/bum400_20260906_100516.md section 4).
-                            limit = 100 if is_spo2_block else 254
-                            for value in values:
-                                valid = 0 < value <= limit
-                                events.append(DecodedPacket(
-                                    packet_type="STORED_BLOCK",
-                                    timestamp=base_timestamp + timedelta(seconds=len(events)),
-                                    spo2=value if valid and is_spo2_block else None,
-                                    heart_rate=value if valid and not is_spo2_block else None,
-                                    ppg_wave=0,
-                                    status_flags=flags,
-                                    status_text="ok" if valid else "probe-out",
-                                    raw_payload=bytes(chunk),
-                                    block_id=block_id,
-                                    sequence=sequence,
-                                    sequence_gap=sequence_gap,
-                                    expected_sequence=expected_sequence,
-                                    invalid_sample=not valid,
-                                ))
-                            position += 1
+                        # The shared delta-nibble decoder (T-113 #13), with this detector's carried
+                        # base value. Out-of-range readings come back as None: the stream's
+                        # finger-out marker (SpO2 0x7F = 127, pulse 0xFF = 255).
+                        state = {"base_value": cls.base_value, "pending_split": cls.pending_split}
+                        values = decode_ed_subframes([chunk], is_spo2=is_spo2_block, state=state)
+                        cls.base_value, cls.pending_split = state["base_value"], state["pending_split"]
+                        for value in values:
+                            events.append(DecodedPacket(
+                                packet_type="STORED_BLOCK",
+                                timestamp=base_timestamp + timedelta(seconds=cls.sample_index),
+                                spo2=value if is_spo2_block else None,
+                                heart_rate=value if not is_spo2_block else None,
+                                ppg_wave=0,
+                                status_flags=flags,
+                                status_text="ok" if value is not None else "probe-out",
+                                raw_payload=bytes(chunk),
+                                block_id=block_id,
+                                sequence=sequence,
+                                sequence_gap=sequence_gap,
+                                expected_sequence=expected_sequence,
+                                invalid_sample=value is None,
+                            ))
+                            cls.sample_index += 1
                     else:
                         # Fallback for single-sample header / legacy sub-chunks
                         if sequence == 0:
@@ -232,7 +214,7 @@ class SerialPacketDetector:
 
                         events.append(DecodedPacket(
                             packet_type="STORED_BLOCK",
-                            timestamp=base_timestamp + timedelta(seconds=len(events)),
+                            timestamp=base_timestamp + timedelta(seconds=cls.sample_index),
                             spo2=spo2_value if spo2_valid else None,
                             heart_rate=heart_rate_value if heart_rate_valid else None,
                             ppg_wave=ppg_wave,
@@ -244,6 +226,7 @@ class SerialPacketDetector:
                             sequence_gap=sequence_gap,
                             expected_sequence=expected_sequence,
                         ))
+                        cls.sample_index += 1
                     continue
 
             # 5. Check for Live Streaming Sub-chunk (0xEB)
@@ -262,7 +245,7 @@ class SerialPacketDetector:
 
                 events.append(DecodedPacket(
                     packet_type="LIVE_STREAM",
-                    timestamp=base_timestamp + timedelta(seconds=len(events)),
+                    timestamp=base_timestamp,  # live frames come many per second; no time is decoded
                     spo2=spo2 if spo2_valid else None,
                     heart_rate=heart_rate if heart_rate_valid else None,
                     ppg_wave=ppg_wave,
@@ -285,7 +268,7 @@ class SerialPacketDetector:
                         device_info=device_info,
                         raw_payload=bytes(chunk),
                     ))
-                    continue
+                continue  # T-113 #1: consumed even when it holds nothing
 
             # 7. Check for Serial Number / User Profile Response (0x8E)
             if buffer[0] == 0x8E:
@@ -300,7 +283,7 @@ class SerialPacketDetector:
                         device_info=DeviceInfo(serial_number=serial_number, user_profile=user_profile),
                         raw_payload=bytes(chunk),
                     ))
-                    continue
+                continue
 
             # 8. Check for Storage Architecture Geometry Response (0x9E)
             if buffer[0] == 0x9E:
@@ -315,7 +298,7 @@ class SerialPacketDetector:
                         device_info=DeviceInfo(flash_geometry=geometry),
                         raw_payload=bytes(chunk),
                     ))
-                    continue
+                continue
 
             # Skip / resynchronize: Scan forward for next candidate header byte
             next_sync_index = -1
@@ -343,7 +326,8 @@ class SerialPacketDetector:
 
     @staticmethod
     def detect_and_decode(report_bytes: bytes, base_timestamp: Optional[datetime] = None) -> List[DecodedPacket]:
-        """Wrapper scanning report bytes using SerialByteStreamBuffer."""
+        """Decodes `report_bytes` on their own: a new buffer and a fresh decoder state."""
+        SerialPacketDetector.reset_decoder_state()
         buffer = SerialByteStreamBuffer()
         buffer.write(report_bytes)
         return SerialPacketDetector.detect_and_decode_stream(buffer, base_timestamp)

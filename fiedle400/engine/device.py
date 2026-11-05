@@ -38,6 +38,14 @@ SLOT_READ_ATTEMPTS = 3
 # re-list, no poll/retry loop: just give the device more time, then report success or failure
 # from that one check.
 ERASE_SETTLE_SECONDS = 3.0
+SET_TIME_REPLY_TIMEOUT = 0.5  # seconds to wait for the F3 reply to a clock-set (T-111)
+
+# T-112: a page reply ends after 0.25 s without a new stored frame. This cap only stops a
+# runaway loop; it used to be 2 s from the request, which cut off a long reply mid-stream.
+PAGE_REPLY_MAX_SECONDS = 120.0
+
+# 9D 04 offsets past this were never seen on the wire (14 bits; T-112, commands.py).
+LARGEST_CAPTURED_OFFSET = 0x3FFF
 
 # T-088: tests that simulate a device at the OS/fd level (hwsim's HidrawSim, the fake `hid`
 # module) set this so no background reader thread starts underneath their single-threaded
@@ -45,6 +53,10 @@ ERASE_SETTLE_SECONDS = 3.0
 # scrub_env() (used throughout the test suite to give cli.main() a clean environment) strips
 # every FIEDLE400_-prefixed var, so a flag that has to survive that lives here instead.
 SIMULATED_DEVICE_ACTIVE = False
+
+
+class DeviceDisconnectedError(ConnectionError):
+    """The device stopped answering reads (unplugged, or the driver failed), T-112."""
 
 
 class SerialDeviceEngine:
@@ -68,6 +80,8 @@ class SerialDeviceEngine:
         # directly once this is on -- everything goes through `_dequeue_report()` instead, so
         # the fd only ever has one reader.
         self._report_queue: "queue.Queue[bytes]" = queue.Queue()
+        self._reader_error: Optional[BaseException] = None  # why the reader thread stopped, T-112
+        self._manual_carry = b""  # a Manual-mode frame cut off at the end of the last read, T-112
         self._reader_thread: Optional[threading.Thread] = None
         self._reader_stop = threading.Event()
         self._use_background_reader = background_reader and not self._is_mock and not SIMULATED_DEVICE_ACTIVE
@@ -83,7 +97,8 @@ class SerialDeviceEngine:
         while not self._reader_stop.is_set():
             try:
                 report = self.device.read_report(64)
-            except Exception:
+            except Exception as error:
+                self._reader_error = error  # raised by _dequeue_report once the queue is empty
                 break
             if report:
                 self._report_queue.put(report)
@@ -114,6 +129,10 @@ class SerialDeviceEngine:
         try:
             return self._report_queue.get(block=True, timeout=timeout) if timeout > 0 else self._report_queue.get_nowait()
         except queue.Empty:
+            if self._reader_error is not None:
+                # T-112: a failed read (unplug) used to look like a silent device.
+                raise DeviceDisconnectedError(
+                    f"The device stopped answering (unplugged?): {self._reader_error}") from self._reader_error
             return None
 
     def _flush_before_command(self, debug: Union[bool, int] = 0):
@@ -128,6 +147,10 @@ class SerialDeviceEngine:
         drained = 0
         while self._dequeue_report():
             drained += 1
+        # T-112: a partial frame left from an earlier read would otherwise be glued to the
+        # front of the next command's first reply.
+        self.buffer.clear()
+        self._manual_carry = b""
         if int(debug) >= 1 and drained:
             print(f"[DEBUG] _flush_before_command() dropped {drained} stale report(s)")
 
@@ -255,15 +278,16 @@ class SerialDeviceEngine:
             print(f"[DEBUG OUT] Serial Engine Disable Periodic Telemetry (0x9B Stop): {stop_command[:16].hex()}")
         self._write_report(stop_command, "Disable Telemetry (0x9B Stop)")
 
-        # Drain residual stream reports until no new messages arrive
+        # Drain residual stream reports until none came for 200 ms (T-112: it used to stop after
+        # two empty polls, about 5 ms). A non-stream report ends the drain and is kept in the
+        # buffer for the next read (T-112: it used to be cleared right after).
+        self.buffer.clear()
         drain_start = time.time()
         last_message_time = time.time()
         drained_reports = 0
-        drain_empty_count = 0
         while (time.time() - last_message_time < 0.20) and (time.time() - drain_start < 2.0):
             report = self._dequeue_report()
             if report:
-                drain_empty_count = 0
                 if report[0] == 0xEB or (len(report) >= 3 and report[2] == 0xEB):
                     drained_reports += 1
                     last_message_time = time.time()
@@ -271,15 +295,11 @@ class SerialDeviceEngine:
                     self.buffer.write(report)
                     break
             else:
-                drain_empty_count += 1
-                if drain_empty_count >= 2:
-                    break
                 self._sleep(IDLE_READ_SLEEP)
 
         if int(debug) >= 1:
-            print(f"[DEBUG IN] Drained {drained_reports} residual HID reports (quiet period: 200ms verified).")
+            print(f"[DEBUG IN] Drained {drained_reports} residual HID reports.")
 
-        self.buffer.clear()
         return eb_count
 
     def download_session(self, session_info: SessionInfo, debug: Union[bool, int] = 0) -> List[Dict[str, Any]]:
@@ -367,10 +387,19 @@ class SerialDeviceEngine:
         # (RELEASE_PLAN.md T6): each request continues where the records so far end. One record
         # is one stored sample (T-075), so the offset is the record count. A reply that adds no record
         # (the end marker at offset == stored samples, or silence past it) ends the download.
+        dropped_before = self.buffer.dropped_bytes
+        warned_long_offset = False
         for _window in range(4096):
             if len(session_records) >= target_records:
                 break
             page_index = len(session_records)
+            if page_index > LARGEST_CAPTURED_OFFSET and not warned_long_offset:
+                warned_long_offset = True
+                warning = (f"recording #{session_id} is longer than {LARGEST_CAPTURED_OFFSET} s (4 h 33 min); "
+                           f"reading past that uses an offset byte never seen on the wire, so check that the "
+                           f"end of the recording is not a copy of its start.")
+                print(f"\nWARNING: {warning}")
+                self.download_warnings.append(warning)
             records_before = len(session_records)
             SerialPacketDetector.reset_decoder_state()
 
@@ -403,7 +432,7 @@ class SerialDeviceEngine:
                     break
                 if len(session_records) >= target_records or len(block_spo2_packets) >= target_records:
                     break
-                if now - page_start > 2.0:
+                if now - page_start > PAGE_REPLY_MAX_SECONDS:
                     break
 
                 events = self.read_packets(base_timestamp, debug=debug)
@@ -482,7 +511,7 @@ class SerialDeviceEngine:
                         break
                     if len(session_records) >= target_records or len(block_heart_rate_packets) >= target_records:
                         break
-                    if now - page_start > 2.0:
+                    if now - page_start > PAGE_REPLY_MAX_SECONDS:
                         break
 
                     events = self.read_packets(base_timestamp, debug=debug)
@@ -548,6 +577,12 @@ class SerialDeviceEngine:
         self._sleep(0.05)
 
         print(f"\nSession #{session_id} download complete ({len(session_records)} records, {total_packets} packets, {total_sequence_gaps} sequence gaps).")
+        dropped = self.buffer.dropped_bytes - dropped_before
+        if dropped:
+            warning = (f"the receive buffer overflowed during recording #{session_id} ({dropped:,} bytes dropped); "
+                       f"some samples are missing. Download it again.")
+            print(f"WARNING: {warning}")
+            self.download_warnings.append(warning)
         if corrupt_frames:
             print(f"WARNING: {corrupt_frames} stored frame(s) failed their checksum and were dropped; "
                   f"Session #{session_id} is missing those samples and its SpO2 and pulse values may be misaligned "
@@ -561,21 +596,21 @@ class SerialDeviceEngine:
         rtc_time_text = "N/A"
 
         # Step 1: Send Unlock Handshake & Storage Negotiation (0xA7 + 0xA2)
-        self.device.write_report(Commands.unlock_handshake())
+        self._write_report(Commands.unlock_handshake(), "Unlock Handshake (0xA7/0xA2)")
         time.sleep(0.15)
         negotiate_reply = self._dequeue_report()
         if negotiate_reply:
             active_user_id = Parsers.parse_user_id(negotiate_reply)
 
         # Step 2: Query RTC Clock (0x82)
-        self.device.write_report(Commands.read_time())
+        self._write_report(Commands.read_time(), "Read RTC (0x82)")
         time.sleep(0.15)
         events = self.read_packets(debug=debug)
         if any(event.packet_type == "RTC_RESPONSE" for event in events):
             rtc_time_text = CLOCK_NOT_REPORTED
 
         # Step 3: Query Info (0xAD)
-        self.device.write_report(Commands.build_hid(0xAD))
+        self._write_report(Commands.build_hid(0xAD), "Device info (0xAD)")
         time.sleep(0.15)
         report = self._dequeue_report()
         if report:
@@ -586,7 +621,7 @@ class SerialDeviceEngine:
                 info.serial_number = parsed_info.serial_number
 
         # Step 4: Query 0x81 (Firmware Version Query)
-        self.device.write_report(Commands.build_hid(0x81, [0x01]))
+        self._write_report(Commands.build_hid(0x81, [0x01]), "Model query (0x81)")
         time.sleep(0.1)
         firmware_report = self._dequeue_report()
         if firmware_report and firmware_report[0] == 0x81:
@@ -609,16 +644,23 @@ class SerialDeviceEngine:
         # extracts user_profile. So the 16-byte detector path cannot reach parse_serial() for
         # this reply at all; the two paths are not equivalent. Confirmed by a real test
         # regression (lost User Profile String) when this was tried. Stays a direct read.
-        self.device.write_report(Commands.build_hid(0x8E, [0x03, 0x11]))
+        # T-112: late replies to the earlier steps are flushed first, and only F1/FE reports
+        # are parsed, so a late AD/81 reply cannot overwrite the serial number.
+        self._flush_before_command(debug=debug)
+        self._write_report(Commands.build_hid(0x8E, [0x03, 0x11]), "Serial / profile query (0x8E)")
         time.sleep(0.1)
+        serial_from_reply = profile_from_reply = None
         for _ in range(3):
             serial_report = self._dequeue_report()
-            if serial_report:
+            if serial_report and serial_report[0] in (0xF1, 0xFE):
                 serial_number, user_profile = Parsers.parse_serial(serial_report)
-                if serial_number:
-                    info.serial_number = serial_number
-                if user_profile:
-                    info.user_profile = user_profile
+                # The first answer wins; a later report is a late reply to something else.
+                serial_from_reply = serial_from_reply or serial_number
+                profile_from_reply = profile_from_reply or user_profile
+        if serial_from_reply:
+            info.serial_number = serial_from_reply
+        if profile_from_reply:
+            info.user_profile = profile_from_reply
             time.sleep(0.05)
 
         # Step 6: Query 0x9E (Extended Storage Architecture Query)
@@ -626,7 +668,7 @@ class SerialDeviceEngine:
         # offsets 0..2, so the detector's 16-byte GEOMETRY_INFO chunk and the old 64-byte
         # direct parse are equivalent. A/B-tested against real hardware: both report "not
         # reported by the device" for this field (pre-existing, not a migration regression).
-        self.device.write_report(Commands.build_hid(0x9E, [0x40, 0x04]))
+        self._write_report(Commands.build_hid(0x9E, [0x40, 0x04]), "Storage geometry (0x9E)")
         geometry_event = self.wait_for_packet("GEOMETRY_INFO", timeout=0.1, debug=debug)
         if geometry_event and geometry_event.device_info and geometry_event.device_info.flash_geometry:
             info.flash_geometry = geometry_event.device_info.flash_geometry
@@ -657,11 +699,11 @@ class SerialDeviceEngine:
         return sessions
 
     def _list_sessions_once(self, debug: Union[bool, int] = 0) -> List[SessionInfo]:
-        self.device.write_report(Commands.unlock_handshake())
+        self._write_report(Commands.unlock_handshake(), "Unlock Handshake (0xA7/0xA2)")
         time.sleep(0.15)
         self._flush_before_command(debug=debug)  # Flush ACK
 
-        self.device.write_report(Commands.reset_session_index())
+        self._write_report(Commands.reset_session_index(), "Reset session index (0x9C 80)")
         time.sleep(0.08)
         self._flush_before_command(debug=debug)  # Flush ACK
 
@@ -670,7 +712,7 @@ class SerialDeviceEngine:
         # how many sessions a device can hold -- actual termination is the 0x40 terminator bit
         # below, or SLOT_READ_ATTEMPTS misses in a row (a device with no more sessions to report).
         for slot in range(1, MAX_SESSION_SLOTS + 1):
-            self.device.write_report(Commands.query_sessions())
+            self._write_report(Commands.query_sessions(), f"Session index slot {slot} (0x9C)")
             # SLOT_READ_ATTEMPTS misses in a row at 0.05s apiece -- same total budget as before
             # this used wait_for_packet(), just polled more finely instead of in 3 fixed steps.
             ec_event = self.wait_for_packet("SESSION_INDEX", timeout=SLOT_READ_ATTEMPTS * 0.05, debug=debug)
@@ -707,7 +749,7 @@ class SerialDeviceEngine:
                 self._log_dump("IN", report, "manual mode")
                 if int(debug) >= 2:
                     print(f"[DEBUG IN] Raw HID Frame ({len(report)} bytes): {report.hex()}")
-                new = manual.frames([report])
+                new, self._manual_carry = manual.split_frames(self._manual_carry + bytes(report))
                 if new:
                     got.extend(new)
                     last = time.time()
@@ -757,10 +799,16 @@ class SerialDeviceEngine:
         self._write_report(manual.series_request(opcode), f"Manual series (0x{opcode:02X})")
         consecutive_stalls = 0
         pending: Dict[int, List[int]] = {}  # subframe seq -> decoded values, received ahead of `expected`
+        def enough(frames) -> bool:
+            # T-112: count each needed subframe once; stale repeats (seq < expected) and
+            # duplicates used to count too and ended the round early.
+            expected = len(values) // manual.SAMPLES_PER_SUBFRAME
+            sequences = {manual.subframe_sequence(frame) for frame in frames if frame[0] == reply}
+            new = {sequence for sequence in sequences | set(pending) if sequence >= expected}
+            return len(values) + manual.SAMPLES_PER_SUBFRAME * len(new) >= samples
+
         while len(values) < samples:
-            got = self._manual_frames(
-                lambda frames: len(values) + manual.SAMPLES_PER_SUBFRAME * sum(frame[0] == reply for frame in frames) >= samples,
-                timeout=2.0, debug=debug)
+            got = self._manual_frames(enough, timeout=2.0, debug=debug)
             progressed = False
             for frame in (frame for frame in got if frame[0] == reply):
                 expected = len(values) // manual.SAMPLES_PER_SUBFRAME
@@ -840,8 +888,12 @@ class SerialDeviceEngine:
         timeout_override: float = 0,
         debug: Union[bool, int] = 0,
         dump_file: Optional[str] = None,
+        records_out: Optional[List[Dict[str, Any]]] = None,
     ) -> List[Dict[str, Any]]:
-        """Extracts stored records for targeted or all session IDs."""
+        """Extracts stored records for targeted or all session IDs.
+
+        `records_out`, when given, is filled session by session and returned, so a caller
+        interrupted by Ctrl+C still has the sessions that finished (T-111)."""
         if dump_file:
             self.dump_file = open(dump_file, "w", encoding="utf-8")
             self.last_dump_time = time.time()
@@ -866,7 +918,7 @@ class SerialDeviceEngine:
             session_ids = [session.session_id for session in session_list]
             print(f"Found {len(session_list)} session(s) to download: {session_ids}")
 
-            total_records = []
+            total_records = records_out if records_out is not None else []
             for session_info in session_list:
                 session_id = session_info.session_id
                 duration_text = session_info.duration_text
@@ -898,7 +950,7 @@ class SerialDeviceEngine:
         read_command = Commands.read_time()
         if int(debug) >= 1:
             print(f"[DEBUG OUT] Serial Engine Read RTC: {read_command[:16].hex()}")
-        self.device.write_report(read_command)
+        self._write_report(read_command, "Read RTC (0x82)")
         rtc_event = self.wait_for_packet("RTC_RESPONSE", timeout=0.15, debug=debug)
         return rtc_event.raw_payload if rtc_event else None
 
@@ -907,17 +959,33 @@ class SerialDeviceEngine:
         unlock_command = Commands.unlock_handshake()
         if int(debug) >= 1:
             print(f"[DEBUG OUT] Serial Engine Unlock Handshake: {unlock_command[:16].hex()}")
-        self.device.write_report(unlock_command)
+        self._write_report(unlock_command, "Unlock Handshake (0xA7/0xA2)")
         time.sleep(0.15)
         self._flush_before_command(debug=debug)  # Flush ACK
 
         set_command = Commands.set_time(target_date_time)
         if int(debug) >= 1:
             print(f"[DEBUG OUT] Serial Engine Set RTC: {set_command[:16].hex()}")
-        self.device.write_report(set_command)
-        time.sleep(0.3)
-        events = self.read_packets(debug=debug)
-        return len(events) > 0
+        self._write_report(set_command, "Set RTC (0x83)")
+        return self._wait_for_set_time_reply(debug=debug)
+
+    def _wait_for_set_time_reply(self, timeout: float = SET_TIME_REPLY_TIMEOUT, debug: Union[bool, int] = 0) -> bool:
+        """True only when the device answers the clock-set with its own reply, `F3 ...`
+        (`F3 00 73` to the vendor's SET_RTC, PROTOCOL.md §3.3). Before T-111 any decoded
+        event counted, including a stale stream report or a bare `F0 70`. The detector has
+        no packet type for `F3`, so the raw reports are checked."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            report = self._dequeue_report(timeout=IDLE_READ_SLEEP)
+            if not report:
+                if not getattr(self, "_use_background_reader", False):
+                    self._sleep(IDLE_READ_SLEEP)
+                continue
+            if int(debug) >= 1:
+                print(f"[DEBUG IN] Set RTC reply: {bytes(report[:16]).hex()}")
+            if report[0] == 0xF3:
+                return True
+        return False
 
     def unlock_handshake(self, debug: Union[bool, int] = 0) -> int:
         """Executes unlock handshake (0xA7) & storage negotiation (0xA2) and returns active User ID.
@@ -931,7 +999,7 @@ class SerialDeviceEngine:
         unlock_command = Commands.unlock_handshake()
         if int(debug) >= 1:
             print(f"[DEBUG OUT] Serial Engine Unlock Handshake: {unlock_command[:16].hex()}")
-        self.device.write_report(unlock_command)
+        self._write_report(unlock_command, "Unlock Handshake (0xA7/0xA2)")
         time.sleep(0.2)
         report = self._dequeue_report()
         if report:
@@ -992,15 +1060,23 @@ class SerialDeviceEngine:
             self._clear_auto_all(debug=debug)
 
         self._sleep(ERASE_SETTLE_SECONDS)
-        after = self.list_sessions(debug=debug)
+        after = [session for session in self.list_sessions(debug=debug) if not session.manual]
         if session_id > 0 and not targets:
-            return not any(not session.manual and session.session_id == session_id for session in after)
-        gone = {(target.user_id, target.session_id) for target in targets}
-        left = [session for session in after if not session.manual and (session.user_id, session.session_id) in gone]
-        if session_id > 0:
-            # Entries are renumbered after a delete; compare start times, not numbers.
-            left = [session for session in after if not session.manual and session.timestamp == targets[0].timestamp]
-        return not left
+            return not any(session.session_id == session_id for session in after)
+        if session_id <= 0:
+            return not after  # erase-all: no Auto-mode recording may be left
+        # T-112: entries are renumbered after a delete, and a start time may be missing or
+        # shared by two recordings, so count matching recordings instead of looking one up:
+        # the erase worked when one fewer recording looks like the target than before.
+        target = targets[0]
+
+        def looks_like_target(session) -> bool:
+            return (session.user_id, session.timestamp, session.record_count) == \
+                (target.user_id, target.timestamp, target.record_count)
+
+        matching_before = sum(1 for session in before if not session.manual and looks_like_target(session))
+        matching_after = sum(1 for session in after if looks_like_target(session))
+        return matching_after < matching_before
 
     def _clear_auto_all(self, debug: Union[bool, int] = 0) -> None:
         """Sends the "erase all" step (`9D 7F`) and waits for its erase-reply status. Just the

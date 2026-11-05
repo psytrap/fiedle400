@@ -46,8 +46,8 @@ hypothesis until a recording shows it.
 | **0x83** | `SET_RTC` | `83 YY MM DD HH MM SS 33 06 [chk]` | `F3 00 73` | Vendor | Sets the device clock (§3.3) |
 | **0x9B [0x00]** | `DATA_STREAM_QUERY` | `9B 00 1B` (start) / `9B 7F 1A` (stop) | `0xEB` / `EB 7F 6A` | Vendor | Live stream (§3.4). The vendor tool also sends `9B 01 1C` right after a start; meaning unknown |
 | **0x9D [0x02]** | `STORAGE_INIT` / `SEGMENT_ACK` | `9D 02 7F 7F 7F 00 00 1C` | none | Vendor, CLI | Sent before and after a download; no recording shows a reply (§3.5) |
-| **0x9D [0x04 0x01]** | `READ_SPO2_BLOCK` | `9D 04 01 01 01 [off lo] [off hi] 00 [chk]` | `0xED` | Vendor, CLI | SpO2 series from a raw-sample offset (§3.5) |
-| **0x9D [0x04 0x02]** | `READ_PULSE_BLOCK` | `9D 04 02 01 01 [off lo] [off hi] 00 [chk]` | `0xED` | Vendor, CLI | Pulse series from a raw-sample offset (§3.5) |
+| **0x9D [0x04 0x01]** | `READ_SPO2_BLOCK` | `9D 04 01 01 01 [off lo] [off hi] [off top] [chk]` | `0xED` | Vendor, CLI | SpO2 series from a raw-sample offset (§3.5) |
+| **0x9D [0x04 0x02]** | `READ_PULSE_BLOCK` | `9D 04 02 01 01 [off lo] [off hi] [off top] [chk]` | `0xED` | Vendor, CLI | Pulse series from a raw-sample offset (§3.5) |
 | **0x9D [0x7F]** | `DELETE_ALL` / `DELETE_ENTRY` | `9D 7F 7F 7F 7F 00 00 19` / `9D 7F 02 [user] [entry] 00 00 [chk]`, then `9D 7F 01 …` | `ED 7F … [status]` (§3.13) | Vendor | **Destructive** (decoded in T-037; §3.13). The vendor sent `DELETE_ALL` three times after the recorded download (its auto-delete). `fiedle400 clear` sends them since 0.4.29 |
 | **0x81** | `QUERY_DEVICE_INFO` | `81 01` | `0xF1` | Vendor, CLI | Hardware model descriptor `"50F"` (§3.6) |
 | **0xAD** | (device info, variant) | `AD` | `F0 70` | CLI | Bare ACK on this device (T7 note before §3.6) |
@@ -292,7 +292,9 @@ used the doc's names until T-039.
 > The vendor's `SET_RTC` matches the table exactly (`83 1A 09 06 0A 05 18 33 06 0C`, checksum
 > verified). `fiedle400 set-time` sends a different layout (`83 YY MM DD HH MI SS [chk] 01 34`,
 > checksum `0x133 - sum`, `commands.build_set_time_command`) that is not in any recording, and
-> `read-time` sends `82 02 00 00 00 00 00 84` where the vendor sends `82 02`.
+> `read-time` sends `82 02 00 00 00 00 00 84` where the vendor sends `82 02`. Since T-111
+> `set-time` reports success only when an `F3` reply arrives within 0.5 s; whether the device
+> sends one for fiedle400's layout has not been checked on hardware.
 
 ---
 
@@ -341,7 +343,7 @@ Packed consecutively in 64-byte HID input reports:
 | `0x04` | Entry | `0x01` / `0x7F` | Entry within that user, byte 3 of the `0xEC` header (`0x7F` for Init / ACK; T-039) |
 | `0x05` | Offset Low | `0x00..0x7F` | Sample offset (bits 0..6) -- **not** a block/page index, see note below |
 | `0x06` | Offset High | `0x00..0x7F` | Sample offset (bits 7..13) |
-| `0x07` | Reserved | `0x00` | Fixed zero |
+| `0x07` | Offset Top | `0x00..0x7F` | Sample offset (bits 14..20). Unconfirmed: every capture has `0x00` here (offsets up to `0x3FFF`, about 4 h 33 min). Before 0.5.10 `fiedle400` always sent `0x00`, so longer recordings wrapped to their start; it now sends the next 7 bits and warns past 16383 samples (T-112) |
 | `0x08` | Checksum | `0..127` | `sum(bytes[0..7]) % 128` |
 | `0x09..0x3F` | Padding | `0x00...` | Reserved zero padding |
 

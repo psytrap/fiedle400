@@ -180,7 +180,8 @@ class Cms50F37Engine:
 
     def download_all_sessions(self, target_session: int = 0, download_all: bool = True,
                               timeout_override: float = 0, debug: Union[bool, int] = 0,
-                              dump_file: Optional[str] = None) -> List[Dict[str, Any]]:
+                              dump_file: Optional[str] = None,
+                              records_out: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
         if dump_file:
             print("Note: --dump is not supported for the PO-250 (protocol B); use -vv to see the traffic.")
         sessions = self.list_sessions(debug=debug)
@@ -193,7 +194,8 @@ class Cms50F37Engine:
             print("No recordings on the device.")
             return []
         print(f"Found {len(sessions)} session(s) to download: {[session.session_id for session in sessions]}")
-        records: List[Dict[str, Any]] = []
+        # Filled session by session, so Ctrl+C keeps the finished ones (T-111).
+        records: List[Dict[str, Any]] = records_out if records_out is not None else []
         for session_info in sessions:
             if timeout_override > 0:
                 cap = int(timeout_override)

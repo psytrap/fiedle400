@@ -11,10 +11,18 @@ from fiedle400 import protocol
 from fiedle400.cli import generate_iso_filename, parse_session_selection, run_interactive_wizard
 
 
+PO400_DESCRIPTOR = {"vid_hex": "28E9", "pid_hex": "028A"}
+
+
 class TestCliInteractive(unittest.TestCase):
     """Test suite for interactive CLI workflow and helpers."""
 
     def setUp(self):
+        # The wizard's save folder (T-111) comes from the user's settings; keep the tests
+        # independent of them by saving relative to the current directory, as before.
+        folder_patch = patch("fiedle400.cli._wizard_output_directory", return_value="")
+        folder_patch.start()
+        self.addCleanup(folder_patch.stop)
         self.first_session = protocol.SessionInfo(
             session_id=1,
             user_id=1,
@@ -144,6 +152,7 @@ class TestCliInteractive(unittest.TestCase):
     def test_wizard_download_and_erase(self, mock_input, mock_engine_class, mock_device_class, mock_export):
         mock_device = MagicMock()
         mock_device.connect.return_value = "/dev/hidraw_test"
+        mock_device.get_descriptor_info.return_value = PO400_DESCRIPTOR
         mock_device_class.return_value = mock_device
 
         mock_engine = MagicMock()
@@ -267,6 +276,7 @@ class TestCliInteractive(unittest.TestCase):
     def test_wizard_clear_from_menu(self, mock_input, mock_engine_class, mock_device_class):
         mock_device = MagicMock()
         mock_device.connect.return_value = "/dev/hidraw_test"
+        mock_device.get_descriptor_info.return_value = PO400_DESCRIPTOR
         mock_device_class.return_value = mock_device
 
         mock_engine = MagicMock()

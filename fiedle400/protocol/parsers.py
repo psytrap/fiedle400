@@ -35,7 +35,8 @@ def parse_serial_response(report_bytes: bytes) -> Tuple[Optional[str], Optional[
     serial_no, user_profile = None, None
     if len(report_bytes) >= 12:
         if report_bytes[0] == 0xF1:
-            raw_text = report_bytes[1:12].decode("ascii", errors="ignore").strip()
+            # Bytes 1..8 are the model string, byte 9 the checksum (T-113 #9; device.py reads [1:9] too).
+            raw_text = report_bytes[1:9].decode("ascii", errors="ignore").strip()
             clean = "".join(char for char in raw_text if char.isalnum() or char in "-_")
             if clean:
                 serial_no = clean
@@ -79,8 +80,9 @@ def parse_device_info(report_bytes: bytes) -> DeviceInfo:
                 info.firmware_version = None
             
         if len(report_bytes) >= 12:
-            serial_bytes = report_bytes[5:12]
-            serial_text = "".join([f"{byte:02X}" for byte in serial_bytes if byte != 0])
+            # T-113 #10: inner 0x00 bytes are part of the number; only the trailing padding goes.
+            serial_bytes = bytes(report_bytes[5:12]).rstrip(b"\x00")
+            serial_text = "".join(f"{byte:02X}" for byte in serial_bytes)
             if serial_text:
                 info.serial_number = serial_text
     return info
@@ -179,8 +181,12 @@ def parse_user_id_descriptor(report_bytes: bytes) -> int:
     return 1
 
 
-def parse_ed_data_frames(report_bytes: bytes, base_timestamp: Optional[datetime] = None) -> List[DataPoint]:
-    """Parses 0xED / 0xEB session streaming and storage sub-chunks extracted from Pulsox PO-400 / CMS-60D v2."""
+def parse_ed_data_frames(report_bytes: bytes, base_timestamp: Optional[datetime] = None,
+                         state: Optional[dict] = None) -> List[DataPoint]:
+    """Parses 0xED / 0xEB session streaming and storage sub-chunks extracted from Pulsox PO-400 / CMS-60D v2.
+
+    Pass the same `state` dict for the frames of one series, so a base value set in an earlier
+    frame carries over (T-113 #8)."""
     datapoints = []
     if base_timestamp is None:
         base_timestamp = datetime.now()
@@ -190,21 +196,23 @@ def parse_ed_data_frames(report_bytes: bytes, base_timestamp: Optional[datetime]
 
     # 1. Check for 30-byte 0xED 0x04 Subframe
     if len(report_bytes) >= 30 and report_bytes[0] == 0xED and report_bytes[1] == 0x04:
-        checksum = sum(report_bytes[:29]) & 0x7F
-        if checksum == report_bytes[29] or report_bytes[29] == 0:
-            data_type = report_bytes[2]
-            flags = report_bytes[7]
-            is_spo2 = (data_type == 0x01)
-            samples = decode_ed_subframes([report_bytes[:30]], is_spo2=is_spo2)
-            for sample in samples:
-                datapoints.append(DataPoint(
-                    timestamp=base_timestamp,
-                    spo2=sample if is_spo2 else None,
-                    heart_rate=sample if not is_spo2 else None,
-                    ppg_wave=0,
-                    status_flags=flags,
-                ))
+        # T-113 #6/#7: a frame that fails its checksum gives nothing (it used to fall through to
+        # the live-frame fallback below), and a 0x00 checksum byte is no free pass.
+        if (sum(report_bytes[:29]) & 0x7F) != report_bytes[29]:
             return datapoints
+        data_type = report_bytes[2]
+        flags = report_bytes[7]
+        is_spo2 = data_type % 2 == 1  # odd block ids are SpO2, as in the detector (T-113 #8)
+        samples = decode_ed_subframes([report_bytes[:30]], is_spo2=is_spo2, state=state)
+        for sample in samples:
+            datapoints.append(DataPoint(
+                timestamp=base_timestamp,
+                spo2=sample if is_spo2 else None,
+                heart_rate=sample if not is_spo2 else None,
+                ppg_wave=0,
+                status_flags=flags,
+            ))
+        return datapoints
 
     # 2. Legacy / 6-byte sub-chunk parsing fallback
     index = 0

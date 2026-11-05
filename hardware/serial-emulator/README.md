@@ -29,6 +29,8 @@ sketch matching the model you want:
 | `serial-emulator-po250/` | PO-250, protocol B | `EMU-250` (placeholder; the real one is unknown) | One recording, 2014-08-03 03:18:48: `A4` announces 20,904 samples, `A6` sends the 8,202 the capture holds, then goes quiet (fiedle400 warns about the rest) |
 | `serial-emulator-po300/` | PO-300 | `EMU-300` (placeholder; the real one is unknown) | Auto: one 214 s recording; Manual: one 59 s recording |
 | `serial-emulator-cms50f/` | CMS50F 3.7, protocol B | `CMS50F` | as the PO-250, but fiedle400 refuses it by its model string and never gets to `sessions`/`download` |
+| `serial-emulator-po300-long/` | PO-300, long recordings (T-112) | `EMU-300` | 22 Auto recordings generated on the fly: two consecutive 12 h ones (2026-10-30 20:00 and 2026-10-31 08:00), then 20 small ones from 1 s to 2 h. No Manual recording. |
+| `serial-emulator-po300-long-manual/` | PO-300 in Manual mode, long recording (T-112) | `EMU-300` | One 12 h Manual recording (2026-11-08 21:00), the finger out for an hour from 10 h 33 min on. No Auto recordings. |
 
 Each sketch is a thin wrapper (`#define DEFAULT_MODEL ...` plus the same
 fault-jumper/setup/loop code) over the shared `emulator.h` core, reached via a symlink in the
@@ -92,8 +94,8 @@ about a second. fiedle400 probes for 0.3 s right after opening, so the probe fai
 ## Run fiedle400 against it
 
 A Uno's USB ID (genuine `2341:0043`, CH340 clone `1A86:7523`) is not one SpO2 Assistant scans
-for, so fiedle400 does not find it by itself. Name the port, **after** the command (a `-d`
-before the command is ignored):
+for, so fiedle400 does not find it by itself. Name the port with `-d` (before or after the
+command; before 0.5.10 a `-d` before the command was ignored):
 
 ```
 fiedle400 info     -d /dev/ttyACM0      # Linux, genuine Uno (clone: /dev/ttyUSB0)
@@ -115,6 +117,26 @@ with a warning that 12,702 are missing (the capture ends there; about 2 s on the
 connect: "Found a CMS50F device ... only for the PO-250". Verified against a real Arduino Uno R3
 for all three sketches (psytrap, 2026-11-04).
 
+With `serial-emulator-po300-long` flashed (release gate G12, `docs/RELEASE_PLAN.md`):
+`sessions` lists 22 recordings, and `download -d /dev/ttyACM0 -f csv -o long.csv` gets all
+112,471 records, with a warning for each 12 h recording that offsets past 16,383 s are untested
+on a real device. Expect it to take about a minute at 115200 baud (not measured on a board yet).
+The data is a formula of (recording, second) that `tests/hwsim.py` (`long_spo2`, `long_pulse`)
+computes the same way, so a CSV can be checked against it second by second. One reply holds at
+most 4,096 samples (`LONG_REPLY_SAMPLES`; the real device's limit is unknown), so each 12 h
+series takes 11 replies and the offset passes 16,383 on the fifth.
+
+With `serial-emulator-po300-long-manual` flashed: `sessions` lists one Manual recording of
+43,200 s, and `download` gets 43,200 records, 3,600 of them empty (the finger is out from
+second 38,007 to 41,606, then back for the last 26 min). Each series is sent in one go, 1,600
+subframes, about 3 s each at 115200 baud (not measured on a board). The finger comes back at a
+subframe boundary because a subframe cannot become valid again after an invalid sample
+(`docs/PROTOCOL.md` §3.14 F); what a real device does there is unknown.
+
+Both long sketches build with avr-gcc 7.3 and the Arduino AVR core 1.8.6 (in the cloud, not
+with arduino-cli): 13.7 KB of flash, 932 bytes of static RAM (the Auto recording list takes
+264 bytes of it). Not flashed to a board yet.
+
 ## Without a board
 
 The core (`emulator.h`) also builds for a PC and serves a pseudo-terminal, which is how it is
@@ -122,7 +144,7 @@ tested here (`tests/test_serial_emulator.py`):
 
 ```
 g++ -O2 -o /tmp/host_sim hardware/serial-emulator/host_sim.cpp
-/tmp/host_sim /tmp/ttyACM-emu po250 &        # the default; or po300, po400; faults: e.g. "split"
+/tmp/host_sim /tmp/ttyACM-emu po250 &        # the default; or po300, po300long, po300longmanual, po400; faults: e.g. "split"
 fiedle400 download -d /tmp/ttyACM-emu -f csv -o po250.csv
 /tmp/host_sim /tmp/ttyACM-emu cms50f &       # protocol B, named CMS50F: fiedle400 should refuse it
 fiedle400 info -d /tmp/ttyACM-emu

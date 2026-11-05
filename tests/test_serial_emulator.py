@@ -21,6 +21,7 @@ ROOT = os.path.dirname(HERE)
 EMULATOR_DIRECTORY = os.path.join(ROOT, "hardware", "serial-emulator")
 sys.path.insert(0, EMULATOR_DIRECTORY)
 import make_trace  # noqa: E402
+sys.path.insert(0, HERE)  # hwsim, for the long-recording model's data
 
 from fiedle400 import serial_engine  # noqa: E402
 from fiedle400.hid_driver import PulsoxHidDevice  # noqa: E402
@@ -86,6 +87,38 @@ class TestHostSim(unittest.TestCase):
         device, engine = self.connect("po300")
         self.assertEqual((device.protocol, device.model_string), ("po400", "EMU-300"))
         self.assertEqual(len(self.quietly(engine.list_sessions)), 1)
+
+    def test_po300long_serves_two_consecutive_12_hour_recordings_and_20_small_ones(self):
+        """psytrap, 2026-11-05: the emulator's long-recording model (`po300long`, sketch
+        serial-emulator-po300-long) holds tests/hwsim.py's LONG_SESSIONS; every second of every
+        recording must arrive as generated."""
+        import hwsim
+        device, engine = self.connect("po300long")
+        sessions = self.quietly(engine.list_sessions)
+        self.assertEqual([(session.session_id, session.record_count) for session in sessions],
+                         [(entry, samples) for _, entry, _, samples in hwsim.LONG_SESSIONS])
+        records = self.quietly(engine.download_all_sessions)
+        for index, (_, entry, _, samples) in enumerate(hwsim.LONG_SESSIONS):
+            spo2, pulse = hwsim.long_recording_values(index)
+            got = [record for record in records if record["session_id"] == entry]
+            self.assertEqual(len(got), samples, f"recording {entry}")
+            wrong = next((second for second, record in enumerate(got)
+                          if (record["spo2"], record["heart_rate"]) != (spo2[second], pulse[second])), None)
+            self.assertIsNone(wrong, f"recording {entry}: first wrong second")
+
+    def test_po300longmanual_serves_a_12_hour_manual_recording_with_the_finger_out(self):
+        """psytrap, 2026-11-05: model `po300longmanual` (sketch serial-emulator-po300-long-manual)
+        holds tests/hwsim.py's 12 h Manual recording, finger out for an hour towards the end."""
+        import hwsim
+        _, engine = self.connect("po300longmanual")
+        (session,) = self.quietly(engine.list_sessions)
+        self.assertEqual((session.manual, session.record_count), (True, hwsim.MANUAL_SAMPLES))
+        records = self.quietly(engine.download_session, session)
+        expected = hwsim.manual_records()
+        self.assertEqual(len(records), len(expected))
+        got = [(record["spo2"], record["heart_rate"]) for record in records]
+        wrong = next((second for second in range(len(expected)) if got[second] != expected[second]), None)
+        self.assertIsNone(wrong, "first wrong second")
 
     def test_a_silent_port_fails_the_probe(self):
         device, _ = self.connect(faults="silent")

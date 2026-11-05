@@ -81,8 +81,15 @@ def frames(reports: Iterable[bytes]) -> List[bytes]:
     """Splits device reports into frames, keeping the manual-mode ones with a valid checksum.
 
     Live-stream (0xEB) and acknowledgement (F0 70) frames and the zero padding are skipped.
+    A frame cut off at the end is dropped; `split_frames` returns it instead.
     """
-    stream = b"".join(bytes(report) for report in reports)
+    return split_frames(b"".join(bytes(report) for report in reports))[0]
+
+
+def split_frames(stream: bytes) -> Tuple[List[bytes], bytes]:
+    """Like `frames`, for a byte stream read piece by piece: returns the complete manual-mode
+    frames and the bytes of a frame cut off at the end, to put in front of the next read
+    (T-112: over serial, 64-byte reads often end inside a 20-byte subframe)."""
     out, i = [], 0
     while i < len(stream):
         opcode = stream[i]
@@ -91,10 +98,15 @@ def frames(reports: Iterable[bytes]) -> List[bytes]:
             i += 1
             continue
         frame = stream[i:i + frame_length]
-        if len(frame) == frame_length and opcode in (HEADER, SPO2_DATA, PULSE_DATA, BLOCK_ACK, DELETE_REPLY) and _checksum_ok(frame):
+        if len(frame) < frame_length:
+            return out, bytes(frame)
+        if opcode in (HEADER, SPO2_DATA, PULSE_DATA, BLOCK_ACK, DELETE_REPLY):
+            if not _checksum_ok(frame):
+                i += 1  # not a frame after all: resync on the next byte (T-113 #12)
+                continue
             out.append(frame)
         i += frame_length
-    return out
+    return out, b""
 
 
 @dataclass

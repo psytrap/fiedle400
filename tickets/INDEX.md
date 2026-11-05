@@ -6,9 +6,6 @@ protocol; `DONE.md` for the archive.
 | Ticket | Title | Owner |
 | :---: | :--- | :---: |
 | [T-110](open/T-110-po250-engine-review-fixes.md) | Fix the code-review findings in the PO-250 protocol-B engine | Cloud |
-| [T-111](open/T-111-cli-review-fixes.md) | Fix the code-review findings in the CLI | Cloud |
-| [T-112](open/T-112-download-engine-review-fixes.md) | Fix the code-review findings in the PO-400 download engine | Cloud |
-| [T-113](open/T-113-decoder-review-fixes.md) | Fix the code-review findings in the frame detector and protocol decoders | Cloud |
 | [T-114](open/T-114-transport-review-fixes.md) | Fix the code-review findings in the HID and serial transports | Cloud |
 | [T-115](open/T-115-export-viewer-config-review-fixes.md) | Fix the code-review findings in export, viewer, recording and config | Cloud |
 

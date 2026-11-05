@@ -7,6 +7,11 @@ from fiedle400.serial_engine import (
 
 class TestSerialEngine(unittest.TestCase):
 
+    def setUp(self):
+        # The detector keeps its series state across calls (T-113 #4), as the engine resets it
+        # before every page; each test here starts a new series.
+        SerialPacketDetector.reset_decoder_state()
+
     def test_byte_stream_buffer(self):
         buffer = SerialByteStreamBuffer(max_capacity=100)
         self.assertEqual(len(buffer), 0)
