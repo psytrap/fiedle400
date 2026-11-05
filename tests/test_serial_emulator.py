@@ -114,6 +114,41 @@ class TestHostSim(unittest.TestCase):
         device._backend.read_report(64)
         self.assertEqual(len(self.quietly(engine.list_sessions)), 1)
 
+    def ask_model(self, device):
+        """Reads the model string again (`81 01`), as every new fiedle400 command does."""
+        from fiedle400.protocol.commands import build_hid_command
+        device._backend.write_raw(build_hid_command(0x81, [0x01]))
+        device._backend.read_report(64)
+
+    def test_clear_all_succeeds_until_the_model_is_read_again(self):
+        """T-116: fiedle400's own erase-all (the engine `clear` runs) succeeds against the
+        emulator, its re-list in the same connection sees nothing, and the recording is back
+        once the model string is read."""
+        device, engine = self.connect("po300")
+        engine._sleep = lambda seconds: None
+        self.assertTrue(self.quietly(engine.clear_memory, 0))
+        self.assertEqual(self.quietly(engine.list_sessions), [])
+        self.ask_model(device)
+        self.assertEqual(len(self.quietly(engine.list_sessions)), 1)
+
+    def test_clear_one_recording_erases_nothing_like_the_real_po400(self):
+        """T-116 / T-074: a single erase gets only `F0 70`, as on the real PO-400."""
+        device, engine = self.connect("po300")
+        engine._sleep = lambda seconds: None
+        self.assertFalse(self.quietly(engine.clear_memory, 1))
+        self.assertTrue(engine.single_erase_unsupported)
+        self.assertEqual(len(self.quietly(engine.list_sessions)), 1)
+
+    def test_clear_of_the_manual_recording_succeeds_until_the_model_is_read_again(self):
+        """T-116: `A1` (Manual erase) hides the Manual recording; the model string brings it back."""
+        device, engine = self.connect("po300longmanual")
+        engine._sleep = lambda seconds: None
+        self.assertTrue(self.quietly(engine.clear_memory, 0))
+        self.assertEqual(self.quietly(engine.list_sessions), [])
+        self.ask_model(device)
+        (session,) = self.quietly(engine.list_sessions)
+        self.assertTrue(session.manual)
+
     def test_po300long_serves_two_consecutive_12_hour_recordings_and_20_small_ones(self):
         """psytrap, 2026-11-05: the emulator's long-recording model (`po300long`, sketch
         serial-emulator-po300-long) holds tests/hwsim.py's LONG_SESSIONS; every second of every

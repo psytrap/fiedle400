@@ -7,7 +7,6 @@ protocol; `DONE.md` for the archive.
 | :---: | :--- | :---: |
 | [T-110](open/T-110-po250-engine-review-fixes.md) | Fix the code-review findings in the PO-250 protocol-B engine | Cloud |
 | [T-074](open/T-074-auto-mode-single-session-erase-does-not-work.md) | `clear -s N` (single Auto-mode session) does not erase anything on real hardware | Either |
-| [T-116](open/T-116-emulator-erase-empties-storage.md) | Arduino emulator accepts an erase and reports no recordings until the model string is read again | Cloud |
 
 ## Backlog
 

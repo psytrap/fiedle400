@@ -8,6 +8,14 @@ keeps a short, live summary and points here for the full story.
 
 ---
 
+## 0.5.12 (2026-11-05)
+
+Arduino emulator erase (T-116, on psytrap's erase quirk):
+- After an erase-all the emulator lists no recordings until the model string is read again,
+  so `clear`'s success path can be tested on the Uno and the PC build.
+- A single-recording erase gets only `F0 70` and erases nothing, as on the real PO-400 (T-074).
+- The Manual erase (`A1`) hides the Manual recording the same way.
+
 ## 0.5.11 (2026-11-05)
 
 Transport review fixes (T-114):

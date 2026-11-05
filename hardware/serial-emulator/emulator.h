@@ -131,8 +131,12 @@ class Emulator {
   const char *model_override = nullptr;  // replaces the model's string when set
   uint8_t faults = 0;
   uint16_t commands = 0, unanswered = 0, destructive = 0;
-  bool erased = false;  // test quirk (psytrap, 2026-11-05): a real erase "forgets" sessions until
-                         // the model string is asked again, which resets it
+  // Test quirk (psytrap, 2026-11-05; T-116): an erase "forgets" the recordings until the model
+  // string is asked again, which resets it. Nothing is really erased.
+  // Erase-all (9D 7F 7F 7F 7F) sets both, protocol B's AE sets AUTO, the Manual erase A1 sets MANUAL.
+  static const uint8_t ERASED_AUTO = 1;    // no 9C 01 / A3 entry
+  static const uint8_t ERASED_MANUAL = 2;  // no A0 00 header
+  uint8_t erased = 0;
 
   void feed(uint8_t b, uint32_t now_ms) {
     if (len_ == sizeof(buf_)) process();
@@ -240,23 +244,28 @@ class Emulator {
   void handle(const uint8_t *c, uint8_t n) {
     commands++;
     if (is_destructive(c, n)) {
-      destructive++;  // never erases anything, never answers
+      destructive++;  // never erases anything
       emu_activity(true);
-      if (c[0] == 0x9D && n > 1 && c[1] == 0x7F) erased = true;  // test quirk: see `erased` above
+      if (c[0] == 0x9D && n > 2 && c[2] == 0x7F) erased |= ERASED_AUTO | ERASED_MANUAL;  // erase-all: no reply
+      else if (c[0] == 0x9D) {  // single erase (9D 7F 02/01 user entry): like the real PO-400
+        out_[0] = 0xF0;         // (T-074), only the generic ack, and nothing is erased
+        out_[1] = 0x70;
+        send_report(2);
+      } else if (c[0] == 0xA1) erased |= ERASED_MANUAL;  // Manual erase: no reply (never captured)
       return;
     }
     emu_activity(false);
     if (c[0] == 0x81) {
-      erased = false;
+      erased = 0;
       long_slot_ = 0;
       send_model();
       return;
     }
-    if (erased && c[0] == 0x9C && n >= 2 && c[1] == 0x01) {  // session list: nothing while "erased"
+    if ((erased & ERASED_AUTO) && c[0] == 0x9C && n >= 2 && c[1] == 0x01) {  // session list: nothing while "erased"
       unanswered++;
       return;
     }
-    if (erased && c[0] == 0xA0 && n >= 2 && c[1] == 0x00) {  // Manual header: nothing while "erased"
+    if ((erased & ERASED_MANUAL) && c[0] == 0xA0 && n >= 2 && c[1] == 0x00) {  // Manual header: nothing while "erased"
       unanswered++;
       return;
     }
@@ -306,7 +315,7 @@ class Emulator {
     if (op == 0xAE || op == 0xAA) {  // erase / device id: never answered, never performed
       destructive++;
       emu_activity(true);
-      if (op == 0xAE) erased = true;  // test quirk: see `erased` above
+      if (op == 0xAE) erased |= ERASED_AUTO;  // test quirk: see `erased` above
       return;
     }
     emu_activity(false);
@@ -317,7 +326,7 @@ class Emulator {
       return;
     }
     if (op == 0xA8) {  // model query -> two 0x02 frames of 6 characters, as the CMS50F sends
-      erased = false;
+      erased = 0;
       const char *s = model_override ? model_override : EMU_MODELS[model].model_string;
       for (uint8_t part = 0; part < 2; part++) {
         out_[0] = 0x02;
@@ -328,7 +337,7 @@ class Emulator {
       }
       return;
     }
-    if (erased && op == 0xA3) {  // session segment amount: nothing while "erased"
+    if ((erased & ERASED_AUTO) && op == 0xA3) {  // session segment amount: nothing while "erased"
       unanswered++;
       return;
     }

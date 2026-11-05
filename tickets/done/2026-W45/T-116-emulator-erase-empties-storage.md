@@ -56,14 +56,36 @@ Not known yet:
 
 ## Criteria
 
-- [ ] After `clear -y`, `sessions` in the same connection lists nothing and `clear` reports success (PC build, `tests/test_serial_emulator.py`), for protocol C and protocol B
-- [ ] `clear -s N` erases nothing and says so, as on the real device
-- [ ] Reading the model string again brings the recordings back (a new connection lists them)
-- [ ] `hardware/serial-emulator/README.md` describes the behaviour
-- [ ] Tests pass (`python3 -m unittest discover -s tests -t .`)
+- [x] After `clear -y`, `sessions` in the same connection lists nothing and `clear` reports success (PC build, `tests/test_serial_emulator.py`), for protocol C and protocol B
+- [x] `clear -s N` erases nothing and says so, as on the real device
+- [x] Reading the model string again brings the recordings back (a new connection lists them)
+- [x] `hardware/serial-emulator/README.md` describes the behaviour
+- [x] Tests pass (`python3 -m unittest discover -s tests -t .`)
 
 ---
 
 ## Execution Notes
 
-<!-- Filled in on completion -->
+2026-11-05, cloud, on psytrap's 6b2009b (which added the `erased` flag, `9D 7F*`/`AE` set it,
+`81`/`A8` clear it):
+
+- `emulator.h`: `erased` is now two bits. Erase-all (`9D 7F 7F 7F 7F`) sets both (no `9C 01`
+  entry, no `A0 00` header), `A1` sets the Manual one, `AE` the Auto one (`A3`). Erase-all
+  hides the Manual store too because the engine lists the Manual recording whenever no Auto
+  recording is listed, so on the `po300` model (Auto and Manual traces) hiding Auto only showed
+  the Manual one in its place.
+- A single erase (`9D 7F 02/01 [user] [entry]`) answers `F0 70` and changes nothing, so the
+  engine sets `single_erase_unsupported` and `clear -s N` prints the T-074 message.
+- No recorded reply to `9D 7F 7F 7F 7F` or `A1` was found; both stay silent.
+- Tests (`tests/test_serial_emulator.py`, PC build, through the engine's own `clear_memory()`,
+  which `clear` calls): erase-all on `po300` succeeds and the re-list is empty, the model query
+  brings the recording back; `clear -s 1` fails with `single_erase_unsupported` and the recording
+  stays; the Manual erase on `po300longmanual` succeeds and the model query brings it back.
+  Protocol B: the PO-250 engine never sends `AE` (download-only, T-101), so `clear` cannot
+  succeed there by design; the emulator side is psytrap's
+  `test_po250_erase_hides_sessions_until_the_model_is_asked_again`. The CLI itself still refuses
+  `clear` on serial ports (T-104), so these tests call the engine.
+- All five sketches compile with avr-gcc 7.3 (13.8 KB flash, 933 B RAM, +32 bytes); not
+  re-flashed.
+
+Suite: 608 tests, 13 skipped, OK.

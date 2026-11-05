@@ -10,6 +10,7 @@ protocol. The second half is the project timeline before and around the tickets.
 
 | Ticket | Title | Owner |
 | :---: | :--- | :---: |
+| [T-116](done/2026-W45/T-116-emulator-erase-empties-storage.md) | Arduino emulator accepts an erase and reports no recordings until the model string is read again | Cloud |
 | [T-115](done/2026-W45/T-115-export-viewer-config-review-fixes.md) | Fix the code-review findings in export, viewer, recording and config | Cloud |
 | [T-114](done/2026-W45/T-114-transport-review-fixes.md) | Fix the code-review findings in the HID and serial transports | Cloud |
 | [T-113](done/2026-W45/T-113-decoder-review-fixes.md) | Fix the code-review findings in the frame detector and protocol decoders | Cloud |
