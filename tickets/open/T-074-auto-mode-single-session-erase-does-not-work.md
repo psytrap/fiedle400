@@ -66,6 +66,14 @@ guess at a cause (`fiedle400/cli.py`).
 
 ## Execution Notes
 
+**Back to open (psytrap, 2026-11-05).** "Only full erase is known working on real device. Create
+ticket for investigation": this ticket is that investigation, moved from the backlog to Open
+instead of a duplicate. Known so far: delete-all (`9D 7F 7F 7F 7F`) works on the real PO-400;
+the single-entry delete gets `F0 70` and erases nothing; the Manual-mode `A1` erase is untested
+on a device ([T-073](T-073-validate-manual-erase-against-real-device.md)). The Arduino
+emulator copies this behaviour ([T-116](T-116-emulator-erase-empties-storage.md)). Next step as in
+the first criterion: a USB capture of SpO2 Assistant deleting one Auto recording.
+
 **Found and diagnosed (local, 2026-10-21).** See Description above for
 the full real-device evidence: per-entry delete gets a bare `F0 70` ack
 and changes nothing; delete-all gets `ED 7F ... 00` and actually empties

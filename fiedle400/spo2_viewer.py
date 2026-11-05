@@ -475,18 +475,23 @@ _TEMPLATE = """<!doctype html>
 
   // Session statistics, computed over the whole recording regardless of zoom.
   function stats() {
-    var spo2Readings = records.map(function (record) { return record.spo2; }).filter(function (value) { return value !== null && value !== undefined; });
-    var heartRateReadings = records.map(function (record) { return record.heart_rate; }).filter(function (value) { return value !== null && value !== undefined; });
+    // spo2Series / pulseSeries already hold every reading (T-115 #10). Min and max are a loop:
+    // spreading 125k+ values into one call throws RangeError and leaves a blank page (T-115 #1).
+    function present(value) { return value !== null && value !== undefined; }
+    var spo2Readings = spo2Series.filter(present);
+    var heartRateReadings = pulseSeries.filter(present);
     var summary = analysis.summary;
     function average(values) { return values.length ? (values.reduce(function (total, value) { return total + value; }, 0) / values.length) : null; }
+    function lowest(values) { return values.reduce(function (low, value) { return value < low ? value : low; }, Infinity); }
+    function highest(values) { return values.reduce(function (high, value) { return value > high ? value : high; }, -Infinity); }
     // "No-signal / probe-out" and the Time-below-criteria row below both come from
     // analysis.summary (desaturation-port), so they use the same 1..100 valid-sample
     // definition as every other report value instead of each filtering on its own (T-044).
     var rows = [
       ['__group__', 'Recording'],
       ['Duration', formatSeconds(recordCount) + ' (' + recordCount + ' records)'],
-      ['SpO2 min / avg / max', spo2Readings.length ? Math.min.apply(null, spo2Readings) + '% / ' + average(spo2Readings).toFixed(1) + '% / ' + Math.max.apply(null, spo2Readings) + '%' : 'n/a'],
-      ['Heart rate min / avg / max', heartRateReadings.length ? Math.min.apply(null, heartRateReadings) + ' / ' + average(heartRateReadings).toFixed(1) + ' / ' + Math.max.apply(null, heartRateReadings) + ' bpm' : 'n/a'],
+      ['SpO2 min / avg / max', spo2Readings.length ? lowest(spo2Readings) + '% / ' + average(spo2Readings).toFixed(1) + '% / ' + highest(spo2Readings) + '%' : 'n/a'],
+      ['Heart rate min / avg / max', heartRateReadings.length ? lowest(heartRateReadings) + ' / ' + average(heartRateReadings).toFixed(1) + ' / ' + highest(heartRateReadings) + ' bpm' : 'n/a'],
       ['No-signal / probe-out', formatSeconds(recordCount - summary.valid_samples) + ' (' + summary.artifact_percent.toFixed(1) + '%)'],
     ];
     function formatOneDecimal(value, unit) { return value === null || value === undefined ? 'n/a' : value.toFixed(1) + unit; }

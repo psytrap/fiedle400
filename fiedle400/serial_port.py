@@ -44,6 +44,9 @@ def unpad_report(report: bytes) -> bytes:
     data = bytes(report)
     if data[:2] == b"\x7d\x81":
         return data.rstrip(b"\x80")
+    fixed = _fixed_length(data)
+    if fixed:
+        return data[:fixed]
     end = len(data.rstrip(b"\x00"))
     if end == 0:
         return b""
@@ -54,15 +57,32 @@ def unpad_report(report: bytes) -> bytes:
     return data[:end]
 
 
+def _fixed_length(data: bytes) -> int:
+    """The length of a bare command whose checksum or argument bytes can be 0x00, so the
+    padding cannot tell where it ends (T-114 #1); 0 for any other command."""
+    if len(data) < 2:
+        return 0
+    if data[0] == 0x9D:
+        return 8 if data[1] == 0x7F else 9  # 9D 7F: erase (vendor's 8 bytes); 9D 02 / 04: 9
+    if data[0] in (0xA2, 0xA3) and data[1] in (0x00, 0x7F):
+        return 5  # Manual series request / stop: A3 00 lo hi chk (PROTOCOL.md 3.14)
+    return 0
+
+
 def is_serial_path(path: Optional[str]) -> bool:
     """True for a path that names a serial port rather than a HID node."""
     if not path:
         return False
     text = str(path)
-    if text.upper().startswith("COM") and text[3:].isdigit():
+    upper = text.upper()
+    if upper.startswith("\\\\.\\"):
+        upper = upper[4:]
+    if upper.startswith("COM") and upper[3:].isdigit():
+        return True
+    if text.startswith("/dev/serial/"):  # /dev/serial/by-id/..., by-path/...
         return True
     base = os.path.basename(text)
-    return base.startswith(("ttyUSB", "ttyACM", "cu.", "tty.usb"))
+    return base.startswith(("ttyUSB", "ttyACM", "cu.", "tty."))
 
 
 def _read_text(path: str) -> Optional[str]:
@@ -190,10 +210,8 @@ def probe_model(backend, timeout: float = PROBE_TIMEOUT_SECONDS) -> Optional[str
             model = find_model_frame(data)
             if model is not None:
                 # Drop anything else the probe stirred up, but never wait on a device that
-                # keeps streaming (live mode left on): a few reads at most.
-                for _ in range(16):
-                    if not backend.read_report(64):
-                        break
+                # keeps streaming (live mode left on).
+                _drain(backend)
                 return model
         else:
             time.sleep(0.02)
@@ -213,8 +231,7 @@ def probe_cms50f37(backend, timeout: float = PROBE_TIMEOUT_SECONDS) -> Tuple[boo
     noise does not pass. `AA` (the PO-400's `FLASH_CLEAR`) and `AE` (erase) are never sent.
     """
     backend.write_raw(b"\x80" * 7)
-    while backend.read_report(64):
-        pass
+    _drain(backend)  # capped: a GPS or Arduino on the same chip never stops sending (T-114 #2)
     for opcode in (cms50f37.HELLO1, cms50f37.HELLO2, cms50f37.USER_COUNT, cms50f37.MODEL):
         backend.write_raw(cms50f37.build_command(opcode))
     data = b""
@@ -232,6 +249,28 @@ def probe_cms50f37(backend, timeout: float = PROBE_TIMEOUT_SECONDS) -> Tuple[boo
     codes = {frame.code for frame in frames}
     answered = cms50f37.REPLY_HELLO in codes and cms50f37.REPLY_USER_COUNT in codes
     return answered, (cms50f37.model_from_frames(frames) if answered else None)
+
+
+DRAIN_READS = 16
+
+
+def _drain(backend, reads: int = DRAIN_READS) -> None:
+    """Reads and drops what is waiting, at most `reads` reports."""
+    for _ in range(reads):
+        if not backend.read_report(64):
+            break
+
+
+def read_report_blocking(self, max_bytes: int = REPORT_SIZE, timeout_seconds: float = 2.0) -> Optional[bytes]:
+    """`read_report` until a report comes or `timeout_seconds` pass; shared by every backend
+    as their `read_report_blocking` method (T-114 #11)."""
+    start = time.time()
+    while time.time() - start < timeout_seconds:
+        data = self.read_report(max_bytes)
+        if data:
+            return data
+        time.sleep(0.02)
+    return None
 
 
 def probe_any(backend) -> Tuple[Optional[str], Optional[str]]:
@@ -449,7 +488,13 @@ class SerialBackend:
             except Exception as error:
                 skipped.append(f"{port} ({vid}:{pid}): {error}")
                 continue
-            model, found = probe_any(other)
+            try:
+                model, found = probe_any(other)
+            except Exception as error:  # e.g. a write timeout: skip this port (T-114 #3)
+                other.close()
+                print(f"Probing {port} ({vid}:{pid})... failed ({error}), skipped")
+                skipped.append(f"{port} ({vid}:{pid}): {error}")
+                continue
             if found is None:
                 other.close()
                 print(f"Probing {port} ({vid}:{pid})... not an oximeter, skipped")
@@ -533,14 +578,7 @@ class SerialBackend:
         out, self._pending = self._pending[:max_bytes], self._pending[max_bytes:]
         return out
 
-    def read_report_blocking(self, max_bytes: int = REPORT_SIZE, timeout_seconds: float = 2.0) -> Optional[bytes]:
-        start = time.time()
-        while time.time() - start < timeout_seconds:
-            data = self.read_report(max_bytes)
-            if data:
-                return data
-            time.sleep(0.02)
-        return None
+    read_report_blocking = read_report_blocking
 
     def get_descriptor_info(self) -> dict:
         vid, pid = self._usb_id or (None, None)

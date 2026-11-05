@@ -424,9 +424,10 @@ def command_view(args) -> int:
         return 1
     if args.convert:
         html_path = os.path.abspath(args.output or os.path.splitext(filepath)[0] + ".html")
+        page = spo2_viewer.build_viewer_html(records)  # before the old page is opened (T-115 #5)
         try:
             with open(html_path, "w", encoding="utf-8") as html_file:
-                html_file.write(spo2_viewer.build_viewer_html(records))
+                html_file.write(page)
         except OSError as error:
             print(f"❌ Cannot write {html_path}: {error}")
             return 1
@@ -1009,7 +1010,10 @@ def parse_session_selection(selection_text: str, available_sessions: List[protoc
     if not selected_ids:
         raise ValueError("No valid sessions selected.")
 
-    return [session_map[session_id] for session_id in selected_ids]
+    # Oldest first, whatever order they were typed in ("3,1"): the sessions are joined into one
+    # file, and a .SpO2 file can only run forward in time (T-115 #3).
+    picked = [session_map[session_id] for session_id in selected_ids]
+    return sorted(picked, key=lambda session: (session.timestamp is None, session.timestamp or datetime.min))
 
 
 def generate_iso_filename(selected_sessions: List[protocol.SessionInfo], extension: str = "spo2") -> str:

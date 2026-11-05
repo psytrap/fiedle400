@@ -2,7 +2,7 @@
 
 - **Priority:** Normal
 - **Owner:** Cloud
-- **Related:** [T-110](T-110-po250-engine-review-fixes.md) (PO-250 review findings, not repeated here), [T-060](T-060-reevaluate-spo2-viewer-architecture.md)
+- **Related:** [T-110](../../open/T-110-po250-engine-review-fixes.md) (PO-250 review findings, not repeated here), [T-060](../../open/T-060-reevaluate-spo2-viewer-architecture.md)
 - **Scope & Relevant Files:**
   - `fiedle400/spo2_viewer.py`
   - `fiedle400/export.py`
@@ -49,12 +49,33 @@ wrong on closer look; close those with a one-line note instead of a fix.
 
 ## Criteria
 
-- [ ] Each finding above is either fixed with a test that failed before the fix, or closed with
+- [x] Each finding above is either fixed with a test that failed before the fix, or closed with
       a one-line reason in Execution Notes
-- [ ] Tests pass (`python3 -m unittest discover -s tests -t .`)
+- [x] Tests pass (`python3 -m unittest discover -s tests -t .`)
 
 ---
 
 ## Execution Notes
 
-<!-- Filled in on completion -->
+Done in patch 0044 (v0.5.11, with T-114), on 4ccc532. Tests are in
+`tests/test_export_review_t115.py`, one class per finding; each failed on 4ccc532.
+
+1. Fixed. `stats()` finds min and max with a loop. Checked in Chromium with a 150,000-second
+   recording: the stats table fills and the page shows no error.
+2. Fixed. A filler record is dated from the last real record before it, not from the first.
+3. Fixed in two places: `parse_session_selection` returns the picked sessions oldest first
+   ("3,1" is joined as 1 then 3), and the .SpO2 writer warns once when a record is earlier than
+   the one before it.
+4. Fixed. CSV files are read as `utf-8-sig`.
+5. Fixed. `export_records` builds the whole content before it opens the file; `view --convert`
+   builds the page first too.
+6. Fixed. The .SpO2 writer uses `export.reading_value` ("97.0" is 97, NaN is invalid); it was
+   `recording._value`, which is now that same function.
+7. Closed, no change: pausing on every platform, scripts and CI included, is psytrap's decision
+   of 2026-10-21 (recorded in the function's docstring).
+8. Fixed. The format is checked before any directory is made.
+9. Closed, no change: the check is two `stat` calls per read, and caching it once per process
+   would go stale when the config location changes (tests and `FIEDLE400_*` variables do that).
+10. Fixed. `stats()` filters `spo2Series` and `pulseSeries` instead of mapping all records again.
+
+Suite: 603 tests, 13 skipped, OK.

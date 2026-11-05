@@ -8,6 +8,35 @@ keeps a short, live summary and points here for the full story.
 
 ---
 
+## 0.5.11 (2026-11-05)
+
+Transport review fixes (T-114):
+- Over USB-serial, a page request whose checksum is 0x00 (one page in 127 of every long
+  download, and some Manual requests) was sent short and went unanswered; it now goes out whole.
+- Autoscan no longer hangs on a serial port that never stops sending (a GPS or Arduino on the
+  same USB chip), and a port that fails while being probed is skipped and closed.
+- The PO-250 engine never waits forever for a reply, takes "0 recordings" as an answer, and
+  reads the recording's date even when it comes after the time.
+- `/dev/serial/by-id/...`, macOS `/dev/tty.*` and `\\.\COM10` are recognised as serial ports.
+- On Linux, a second readable PO-400 node is used when the first can't be opened; with none
+  readable, a USB-serial model is tried before the permission message.
+- With `--device` on the `hid` backend, `info` shows the chosen device's USB details, not the
+  first one found.
+- A model string whose first part was lost is no longer doubled ("3.73.7").
+
+Export, viewer and recording review fixes (T-115):
+- The viewer page no longer stays blank for recordings longer than about 35 hours (its min/max
+  statistics threw an error past 125,000 values).
+- Sessions picked as "3,1" are joined oldest first, and the .SpO2 writer warns when records run
+  backwards in time instead of silently shifting them.
+- Filler seconds after a break over 12 h carry their real time in the viewer.
+- A CSV saved by Excel ("CSV UTF-8") opens; a value such as "97.0" or NaN no longer breaks the
+  .SpO2 export.
+- A failed export leaves the old file as it was instead of an empty one, and a bad format makes
+  no folders.
+
+Tickets: T-116 (emulator erase), T-074 back to open (single-recording erase investigation).
+
 ## 0.5.10 (2026-11-05)
 
 CLI review fixes (T-111):

@@ -11,7 +11,6 @@ Supports three driver backends:
 
 import os
 import sys
-import time
 from typing import List, Optional, Tuple
 
 from .protocol.hardware import HID_USB_IDS
@@ -162,12 +161,14 @@ class LinuxHidrawBackend:
                 )
             # The PO-400's own ID first: 0483:5751 is ST's generic HID ID and gets probed (T-104).
             devices.sort(key=lambda device_entry: 0 if "28E9" in device_entry[1].upper() else 1)
-            self.device_path, _, is_readable = devices[0]
-            if not is_readable:
+            # The first one this user may open (T-114 #7): a second matching node can be readable.
+            readable = [device_entry for device_entry in devices if device_entry[2]]
+            if not readable:
                 raise PermissionError(
-                    f"Permission denied accessing '{self.device_path}'. "
+                    f"Permission denied accessing '{devices[0][0]}'. "
                     "Run 'sudo chmod 666 /dev/hidraw*' or set up udev rules."
                 )
+            self.device_path = readable[0][0]
 
         try:
             open_flags = os.O_RDWR
@@ -195,14 +196,7 @@ class LinuxHidrawBackend:
         except BlockingIOError:
             return None
 
-    def read_report_blocking(self, max_bytes: int = 64, timeout_seconds: float = 2.0) -> Optional[bytes]:
-        start = time.time()
-        while time.time() - start < timeout_seconds:
-            data = self.read_report(max_bytes)
-            if data:
-                return data
-            time.sleep(0.02)
-        return None
+    read_report_blocking = serial_port.read_report_blocking
 
     def get_descriptor_info(self) -> dict:
         """Extracts USB device descriptor and sysfs metadata on Linux."""
@@ -292,6 +286,20 @@ class HidBackend:
                 "(On Linux, the default 'hidraw' backend requires no extra libraries)."
             ) from error
 
+    def _entry_for_path(self, matched_list) -> dict:
+        """The enumerated entry of the device we open: with --device, the one with that path
+        (none if it is not listed), not simply the first one (T-114 #8)."""
+        if not self.device_path:
+            return matched_list[0]
+        wanted = self.device_path.encode("utf-8") if isinstance(self.device_path, str) else self.device_path
+        for entry in matched_list:
+            path = entry.get("path")
+            if isinstance(path, str):
+                path = path.encode("utf-8")
+            if path == wanted:
+                return entry
+        return {}
+
     def _matched_ids(self) -> Tuple[int, int]:
         """VID/PID of the enumerated device, for opening it when hidapi gave no path."""
         info = self._enum_info or {}
@@ -309,7 +317,7 @@ class HidBackend:
                 for vid, pid in HID_USB_IDS:
                     matched_list = hid.enumerate(vid, pid)
                     if matched_list:
-                        self._enum_info = matched_list[0]
+                        self._enum_info = self._entry_for_path(matched_list)
                         break
             except Exception as e:
                 # A hidapi that cannot load its native library fails here. Keep
@@ -386,14 +394,7 @@ class HidBackend:
         except Exception:
             return None
 
-    def read_report_blocking(self, max_bytes: int = 64, timeout_seconds: float = 2.0) -> Optional[bytes]:
-        start = time.time()
-        while time.time() - start < timeout_seconds:
-            data = self.read_report(max_bytes)
-            if data:
-                return data
-            time.sleep(0.02)
-        return None
+    read_report_blocking = serial_port.read_report_blocking
 
     def get_descriptor_info(self) -> dict:
         """Extracts USB device descriptor metadata via import hid."""
@@ -521,6 +522,17 @@ class PulsoxHidDevice:
         try:
             self.device_path = self._backend.connect()
             self._probe_generic_hid()
+        except PermissionError as permission_error:
+            # T-114 #7: a HID node this user cannot open; try a serial model, but keep the
+            # permission hint if that finds nothing either.
+            if not (self._auto_backend and serial_port.find_serial_candidates()):
+                raise
+            serial_backend = serial_port.SerialBackend()
+            try:
+                path = serial_backend.connect()
+            except Exception:
+                raise permission_error from None
+            self.backend_name, self._backend, self.device_path = "serial", serial_backend, path
         except RuntimeError as e:
             if not (self._auto_backend and str(e).startswith("No ")):  # no HID device, not a broken one
                 raise

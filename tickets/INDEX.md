@@ -6,8 +6,8 @@ protocol; `DONE.md` for the archive.
 | Ticket | Title | Owner |
 | :---: | :--- | :---: |
 | [T-110](open/T-110-po250-engine-review-fixes.md) | Fix the code-review findings in the PO-250 protocol-B engine | Cloud |
-| [T-114](open/T-114-transport-review-fixes.md) | Fix the code-review findings in the HID and serial transports | Cloud |
-| [T-115](open/T-115-export-viewer-config-review-fixes.md) | Fix the code-review findings in export, viewer, recording and config | Cloud |
+| [T-074](open/T-074-auto-mode-single-session-erase-does-not-work.md) | `clear -s N` (single Auto-mode session) does not erase anything on real hardware | Either |
+| [T-116](open/T-116-emulator-erase-empties-storage.md) | Arduino emulator accepts an erase and reports no recordings until the model string is read again | Cloud |
 
 ## Backlog
 
@@ -59,7 +59,6 @@ Open tickets parked until psytrap picks them up again.
 | :---: | :--- | :---: |
 | [T-072](open/T-072-investigate-manual-mode-erase.md) | Investigate `fiedle400 clear` against a Manual-mode recording | Either |
 | [T-073](open/T-073-validate-manual-erase-against-real-device.md) | Validate `fiedle400 clear`'s Manual-mode `A1`/`D1` erase against real hardware | Local |
-| [T-074](open/T-074-auto-mode-single-session-erase-does-not-work.md) | `clear -s N` (single Auto-mode session) does not erase anything on real hardware | Either |
 | [T-082](open/T-082-wizard-erase-reports-success-but-sessions-persist.md) | Wizard reports erase succeeded, but the session is still there afterward | Local |
 | [T-085](open/T-085-clear-poll-timeout-retry.md) | `clear_memory` should poll with a timeout/retry, not a single immediate re-list | Local |
 

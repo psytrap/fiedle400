@@ -2,7 +2,7 @@
 
 - **Priority:** High
 - **Owner:** Cloud
-- **Related:** [T-110](T-110-po250-engine-review-fixes.md) (PO-250 review findings, not repeated here)
+- **Related:** [T-110](../../open/T-110-po250-engine-review-fixes.md) (PO-250 review findings, not repeated here)
 - **Scope & Relevant Files:**
   - `fiedle400/serial_port.py`
   - `fiedle400/hid_driver.py`
@@ -54,12 +54,37 @@ wrong on closer look; close those with a one-line note instead of a fix.
 
 ## Criteria
 
-- [ ] Each finding above is either fixed with a test that failed before the fix, or closed with
+- [x] Each finding above is either fixed with a test that failed before the fix, or closed with
       a one-line reason in Execution Notes
-- [ ] Tests pass (`python3 -m unittest discover -s tests -t .`)
+- [x] Tests pass (`python3 -m unittest discover -s tests -t .`)
 
 ---
 
 ## Execution Notes
 
-<!-- Filled in on completion -->
+Done in patch 0044 (v0.5.11), on 4ccc532. Tests are in
+`tests/test_transport_review_t114.py`, one class per finding; each failed on 4ccc532 (#2 and #4
+hung there, which is the bug).
+
+1. Fixed. `9D` commands keep 9 bytes (8 for the `9D 7F` erase) and Manual `A2`/`A3 00|7F`
+   requests keep 5, whatever their checksum, so a 0x00 checksum is no longer cut off. This
+   matters for every long serial download (one page in 127) and Manual subframe 93 and others.
+2. Fixed. `probe_cms50f37` drains at most 16 reports, through the same `_drain` as `probe_model`.
+3. Fixed. An error while probing one autoscan candidate closes that port and skips it.
+4. Fixed. `_ask` stops after `REPLY_DEADLINE` (5 s) in all; the download stream keeps no
+   overall limit (it ends at the announced sample count or 2 s of silence).
+5. Fixed. Without the first `0x02` frame only the continuation is used, not doubled. A CMS50
+   whose first frame is lost still can't be refused by name; it is taken as a PO-250 as decided
+   for T-105.
+6. Fixed. `/dev/serial/...`, any `tty.*` (macOS) and `\\.\COMn` are serial paths.
+7. Fixed. The hidraw backend opens the first matching node the user may open. When none is
+   readable and no backend was chosen, a serial model is tried; if that finds nothing, the
+   original permission message is shown.
+8. Fixed. With `--device`, the enumerated entry is the one with that path, or none.
+9. Fixed. `A3` saying 0 recordings is an answer; only a missing reply is asked again.
+10. Fixed. `A5` waits for both the date (`0x07`) and the time (`0x12`) frame.
+11. Fixed for the blocking read: `serial_port.read_report_blocking` is the one method all three
+    backends use. `probe_cms50f37`'s read loop stays separate from the engine's `_read_frames`
+    (different stop rules, and the engine takes no backend); both drains now share `_drain`.
+
+Suite: 592 tests, 13 skipped, OK.

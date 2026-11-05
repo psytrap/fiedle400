@@ -18,6 +18,7 @@ from ..protocol import DeviceInfo, SessionInfo
 from ..protocol import cms50f37 as protocol_b
 
 REPLY_TIMEOUT = 1.0    # OSCAR waits up to 2 s; the capture answers within about 30 ms
+REPLY_DEADLINE = 5.0   # a short reply never takes longer, even on a line that keeps sending (T-114 #4)
 QUIET_END = 2.0        # the device just stops sending at the end of a recording (OSCAR: 2 s)
 PROGRESS_EVERY = 3600  # samples between progress lines (one hour of recording)
 
@@ -50,11 +51,14 @@ class Cms50F37Engine:
         self.device.write_raw(command)
 
     def _read_frames(self, done: Callable[[Frames], bool], timeout: float = REPLY_TIMEOUT,
-                     debug: Union[bool, int] = 0) -> Frames:
-        """Reads frames until `done(frames)` or `timeout` seconds without a new byte."""
+                     debug: Union[bool, int] = 0, deadline: Optional[float] = None) -> Frames:
+        """Reads frames until `done(frames)`, `timeout` seconds without a new byte, or
+        `deadline` seconds in all (None: no overall limit, for a download stream)."""
         frames: Frames = []
-        last = self._clock()
+        last = started = self._clock()
         while not done(frames):
+            if deadline is not None and self._clock() - started >= deadline:
+                break
             report = self.device.read_report(64)
             if report:
                 last = self._clock()
@@ -70,9 +74,12 @@ class Cms50F37Engine:
 
     def _ask(self, opcode: int, want: int, session: int = 0, count: int = 1,
              debug: Union[bool, int] = 0) -> Frames:
+        wanted = set(want) if isinstance(want, (set, frozenset, tuple, list)) else {want}
         self._send(opcode, session=session, debug=debug)
-        return self._read_frames(lambda frames: sum(1 for frame in frames if frame.code == want) >= count,
-                                 debug=debug)
+        # Every wanted code `count` times (A5 answers with two codes, date and time, T-114 #10).
+        return self._read_frames(
+            lambda frames: all(sum(1 for frame in frames if frame.code == code) >= count for code in wanted),
+            debug=debug, deadline=REPLY_DEADLINE)
 
     def _hello(self, debug: Union[bool, int] = 0) -> None:
         """`A7` then `A2`: stops any stream, as OSCAR, kaivol and SpO2 Assistant do first."""
@@ -109,24 +116,28 @@ class Cms50F37Engine:
     def list_sessions(self, debug: Union[bool, int] = 0, attempts: int = 2, retry_delay: float = 0.3) -> List[SessionInfo]:
         for attempt in range(attempts):
             sessions = self._list_sessions_once(debug=debug)
-            if sessions or attempt == attempts - 1:
+            # None: no A3 reply, worth asking again; [] is a valid "no recordings" (T-114 #9).
+            if sessions is not None:
                 return sessions
-            self._sleep(retry_delay)
+            if attempt < attempts - 1:
+                self._sleep(retry_delay)
         return []
 
-    def _list_sessions_once(self, debug: Union[bool, int] = 0) -> List[SessionInfo]:
-        """`A3` (how many recordings), then `A4` (length) and `A5` (start) for each one."""
+    def _list_sessions_once(self, debug: Union[bool, int] = 0) -> Optional[List[SessionInfo]]:
+        """`A3` (how many recordings), then `A4` (length) and `A5` (start) for each one. None
+        when `A3` got no answer."""
         self._hello(debug=debug)
         counted = protocol_b.session_count(self._ask(protocol_b.SESSION_COUNT, protocol_b.REPLY_COUNT, debug=debug))
         if not counted:
-            return []
+            return None
         user, count = counted
         sessions = []
         for index in range(count):
             length = protocol_b.session_length(
                 self._ask(protocol_b.SESSION_LENGTH, protocol_b.REPLY_LENGTH, session=index, debug=debug))
             start = protocol_b.session_start(
-                self._ask(protocol_b.SESSION_TIME, protocol_b.REPLY_TIME, session=index, debug=debug))
+                self._ask(protocol_b.SESSION_TIME, (protocol_b.REPLY_DATE, protocol_b.REPLY_TIME),
+                          session=index, debug=debug))
             samples = (length or 0) // protocol_b.BYTES_PER_SAMPLE
             sessions.append(SessionInfo(session_id=index + 1, user_id=user + 1, record_count=samples,
                                         stored_duration_seconds=samples, raw_samples=samples,

@@ -103,7 +103,9 @@ def model_from_frames(frames: List[Frame]) -> Optional[str]:
     parts = [(frame.data[0], frame.data[1:7]) for frame in frames if frame.code == REPLY_MODEL and len(frame.data) >= 7]
     if not parts:
         return None
-    first = next((text for k, text in parts if k == 0), parts[0][1])
+    # Without the data[0] == 0 frame only the continuation is known (T-114 #5: it used to be
+    # taken as both the start and the continuation, "3.73.7").
+    first = next((text for k, text in parts if k == 0), b"")
     extra = b"".join(text for k, text in parts if k != 0)
     model = (_text(first) + _text(extra)).strip()
     return model or None

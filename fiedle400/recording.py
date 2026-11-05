@@ -16,22 +16,12 @@ import struct
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
-from fiedle400.export import SPO2_HEADER_SIZE, SPO2_MAGIC, parse_record_datetime
+from fiedle400.export import SPO2_HEADER_SIZE, SPO2_MAGIC, parse_record_datetime, reading_value
 
 RECORDING_EXTENSIONS = (".spo2", ".csv", ".json")
 
 
-def _value(raw: Any, high: int) -> Optional[int]:
-    """`raw` as an int if it is a number in 1..hi, else None."""
-    if raw is None or raw == "" or raw == "None":
-        return None
-    try:
-        value = float(raw)
-    except (TypeError, ValueError):
-        return None
-    if value != value or not 1 <= value <= high:  # NaN or out of range
-        return None
-    return int(round(value))
+_value = reading_value  # shared with the .SpO2 writer (T-115 #6)
 
 
 def _record(timestamp: datetime, spo2: Optional[int], heart_rate: Optional[int]) -> Dict[str, Any]:
@@ -92,7 +82,8 @@ def _from_rows(rows: List[Dict[str, Any]], filepath: str) -> Tuple[datetime, Lis
 
 def read_csv_file(filepath: str) -> Tuple[datetime, List[Dict[str, Any]]]:
     """Parse a fiedle400 CSV export (columns timestamp, spo2, heart_rate, ...)."""
-    with open(filepath, "r", encoding="utf-8", newline="") as csv_file:
+    # utf-8-sig: Excel's "CSV UTF-8" starts with a byte-order mark (T-115 #4).
+    with open(filepath, "r", encoding="utf-8-sig", newline="") as csv_file:
         return _from_rows(list(csv.DictReader(csv_file)), filepath)
 
 
