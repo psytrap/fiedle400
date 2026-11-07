@@ -286,6 +286,150 @@ class TestCli(Po250Case):
         self.assertEqual(exit_code, 1, output)
         self.assertIn("Live mode is not supported for the PO-250", output)
 
+    def test_read_time_is_refused_and_exits_1_like_detect_and_set_time(self):
+        """T-110 #8: `read-time` used to exit 0 for the same unsupported case `set-time` and
+        `detect` exit 1 for."""
+        exit_code, output = run_cli(["read-time", "-d", "/dev/ttyUSB0"])
+        self.assertEqual(exit_code, 1, output)
+        self.assertIn("not read", output)
+
+    def test_selftest_passes_on_the_replay_without_a_model_string(self):
+        """T-110 #2: selftest used to report the device-info check as failed whenever the
+        device sent no `A8` model string, and the clock-query check as failed because the
+        PO-250 has none; neither is a real failure."""
+        with mock.patch("fiedle400.hid_driver.find_pulsox_hid_devices",
+                         return_value=[("/dev/hidraw0", "", True)]):
+            exit_code, output = run_cli(["selftest", "-d", "/dev/ttyUSB0", "-b", "serial"])
+        self.assertEqual(exit_code, 0, output)
+        self.assertIn("All checks passed", output)
+        self.assertNotIn("❌", output)
+        self.assertIn("Clock query skipped", output)
+
+
+class TestRefusedExplicitDeviceIsClosed(Po250Case):
+    model = "CMS50F"
+
+    def test_a_refused_explicit_device_closes_the_port(self):
+        """T-110 #6: refusing a CMS50* device opened with --device used to raise without
+        closing the port, leaking the handle."""
+        backend = serial_port.SerialBackend("/dev/ttyUSB0")
+        with self.assertRaises(RuntimeError):
+            backend.connect()
+        self.assertTrue(self.port.closed)
+
+
+class TestProbeAnswersHelloButNotUserCount(unittest.TestCase):
+    """T-110 #3: a CMS50I/H that answers the hello but never answers `AD` (user count) must
+    still be recognized as protocol B and refused by name, not silently handed to the PO-400
+    engine."""
+
+    class Port:
+        def __init__(self, model):
+            self.model = model
+            self._out = b""
+
+        def write_raw(self, data):
+            opcode = data[2] if len(data) >= 3 else None
+            if opcode in (protocol_b.HELLO1, protocol_b.HELLO2):
+                self._out += bytes([protocol_b.REPLY_HELLO, 0x80])
+            elif opcode == protocol_b.MODEL and self.model is not None:
+                self._out += model_reply(self.model)
+            # USER_COUNT (AD) is deliberately never answered.
+            return len(data)
+
+        def read_report(self, max_bytes=64):
+            out, self._out = self._out[:max_bytes], self._out[max_bytes:]
+            return out or None
+
+    def test_answered_without_ad_is_still_protocol_b(self):
+        answered, model = serial_port.probe_cms50f37(self.Port("CMS50I"))
+        self.assertTrue(answered)
+        self.assertEqual(model, "CMS50I")
+        self.assertTrue(protocol_b.is_refused_model(model))
+
+
+class TestEngineDetails(unittest.TestCase):
+    """Engine-level checks for T-110 #1, #4, #5, #7, decoupled from the replay fixture so each
+    one exercises its specific fix directly instead of depending on the capture's own bytes."""
+
+    def _engine(self):
+        device = mock.MagicMock()
+        device.model_string = None
+        return Cms50F37Engine(device), device
+
+    def test_close_closes_the_device(self):
+        """T-110 #1: `close()` used to do nothing, so the PO-250's serial port was never closed."""
+        engine, device = self._engine()
+        engine.close()
+        device.close.assert_called_once()
+
+    def test_ask_drains_stale_frames_before_sending_the_next_request(self):
+        """T-110 #4: `_ask()` used to take the first frame with the wanted code without
+        draining a reply still arriving from an earlier request."""
+        engine, device = self._engine()
+        order = []
+        engine._drop_stale_frames = lambda debug=0: order.append("drop")
+        original_send = engine._send
+
+        def spy_send(*args, **kwargs):
+            order.append("send")
+            return original_send(*args, **kwargs)
+
+        engine._send = spy_send
+        device.read_report.return_value = None
+        engine._ask(protocol_b.HELLO1, protocol_b.REPLY_HELLO)
+        self.assertEqual(order, ["drop", "send"])
+
+    def test_drop_stale_frames_reads_until_quiet_and_clears_the_incomplete_tail(self):
+        engine, device = self._engine()
+        device.read_report.side_effect = [b"\x0c\x80", b"\x0c\x80", None]
+        engine._rest = b"\x0c"  # an incomplete byte left over from an earlier read
+        engine._drop_stale_frames()
+        self.assertEqual(engine._rest, b"")
+        self.assertEqual(device.read_report.call_count, 3)
+
+    def test_the_user_index_from_a3_is_sent_in_a4_and_a5(self):
+        """T-110 #5: `A4`/`A5` used to always send user 0, even when `A3` named a different
+        user index."""
+        engine, _ = self._engine()
+        count_frame = protocol_b.Frame(protocol_b.REPLY_COUNT, bytes([2, 1]))  # user 2, 1 recording
+        length_frame = protocol_b.Frame(protocol_b.REPLY_LENGTH, bytes(6))
+        date_frame = protocol_b.Frame(protocol_b.REPLY_DATE, bytes(6))
+        time_frame = protocol_b.Frame(protocol_b.REPLY_TIME, bytes(7))
+        calls = []
+
+        def fake_ask(opcode, want, session=0, user=0, count=1, debug=0):
+            calls.append((opcode, session, user))
+            if opcode == protocol_b.SESSION_COUNT:
+                return [count_frame]
+            if opcode == protocol_b.SESSION_LENGTH:
+                return [length_frame]
+            if opcode == protocol_b.SESSION_TIME:
+                return [date_frame, time_frame]
+            return []
+
+        engine._ask = fake_ask
+        sessions = engine._list_sessions_once()
+        self.assertEqual(sessions[0].user_id, 3)  # user 2 shown as user 3 (1-based)
+        self.assertIn((protocol_b.SESSION_LENGTH, 0, 2), calls)
+        self.assertIn((protocol_b.SESSION_TIME, 0, 2), calls)
+
+    def test_read_model_asks_a8_only_once_per_connection(self):
+        """T-110 #7: a missing `A8` reply used to not be cached, so every `read_device_info()`
+        waited the full reply timeout again."""
+        engine, _ = self._engine()
+        calls = []
+
+        def fake_ask(opcode, want, session=0, user=0, count=1, debug=0):
+            calls.append(opcode)
+            return []  # no A8 reply, ever
+
+        engine._ask = fake_ask
+        self.assertIsNone(engine.read_model())
+        self.assertIsNone(engine.read_model())
+        self.assertIsNone(engine.read_model())
+        self.assertEqual(calls.count(protocol_b.MODEL), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

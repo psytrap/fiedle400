@@ -21,6 +21,8 @@ REPLY_TIMEOUT = 1.0    # OSCAR waits up to 2 s; the capture answers within about
 REPLY_DEADLINE = 5.0   # a short reply never takes longer, even on a line that keeps sending (T-114 #4)
 QUIET_END = 2.0        # the device just stops sending at the end of a recording (OSCAR: 2 s)
 PROGRESS_EVERY = 3600  # samples between progress lines (one hour of recording)
+DRAIN_READS = 16       # capped like serial_port._drain(): a line that never stops sending must
+                       # not hang _ask() before it even sends its request (T-114 #2 pattern)
 
 Frames = List[protocol_b.Frame]
 
@@ -34,6 +36,7 @@ class Cms50F37Engine:
         self.device = device
         model = getattr(device, "model_string", None)
         self.model: Optional[str] = model if isinstance(model, str) else None
+        self._model_asked = self.model is not None
         self.single_erase_unsupported = False
         self.download_warnings: List[str] = []
         self._rest = b""
@@ -41,11 +44,11 @@ class Cms50F37Engine:
         self._clock = time.time
 
     def close(self):
-        pass
+        self.device.close()
 
     # --- transport -------------------------------------------------------------------------
-    def _send(self, opcode: int, session: int = 0, debug: Union[bool, int] = 0) -> None:
-        command = protocol_b.build_command(opcode, session=session)
+    def _send(self, opcode: int, session: int = 0, user: int = 0, debug: Union[bool, int] = 0) -> None:
+        command = protocol_b.build_command(opcode, session=session, user=user)
         if int(debug) >= 1:
             print(f"[DEBUG OUT] protocol B: {command.hex(' ')}")
         self.device.write_raw(command)
@@ -72,20 +75,38 @@ class Cms50F37Engine:
                 self._sleep(0.005)
         return frames
 
-    def _ask(self, opcode: int, want: int, session: int = 0, count: int = 1,
+    def _drop_stale_frames(self, debug: Union[bool, int] = 0) -> None:
+        """Drops any reply still arriving from an earlier request before the next one is sent, so
+        a late frame (e.g. recording #1's `A4`) is never taken for the next request's (T-110 #4).
+
+        Capped at `DRAIN_READS` like `serial_port._drain()`: a line that never stops sending
+        (T-114 #2) must not hang here before the next request is even sent."""
+        self._rest = b""
+        for _ in range(DRAIN_READS):
+            if not self.device.read_report(64):
+                break
+            if int(debug) >= 2:
+                print("[DEBUG IN] protocol B: dropped a stale reply")
+
+    def _ask(self, opcode: int, want: int, session: int = 0, user: int = 0, count: int = 1,
              debug: Union[bool, int] = 0) -> Frames:
         wanted = set(want) if isinstance(want, (set, frozenset, tuple, list)) else {want}
-        self._send(opcode, session=session, debug=debug)
+        self._drop_stale_frames(debug=debug)
+        self._send(opcode, session=session, user=user, debug=debug)
         # Every wanted code `count` times (A5 answers with two codes, date and time, T-114 #10).
         return self._read_frames(
             lambda frames: all(sum(1 for frame in frames if frame.code == code) >= count for code in wanted),
             debug=debug, deadline=REPLY_DEADLINE)
 
-    def _hello(self, debug: Union[bool, int] = 0) -> None:
-        """`A7` then `A2`: stops any stream, as OSCAR, kaivol and SpO2 Assistant do first."""
+    def _hello(self, debug: Union[bool, int] = 0) -> bool:
+        """`A7` then `A2`: stops any stream, as OSCAR, kaivol and SpO2 Assistant do first.
+
+        Returns whether both got a `0x0C` reply -- the one sign the device answered at all when
+        it reports no model string (T-110 #2: selftest must not take "no model" for "no reply")."""
         self._rest = b""
-        self._ask(protocol_b.HELLO1, protocol_b.REPLY_HELLO, debug=debug)
-        self._ask(protocol_b.HELLO2, protocol_b.REPLY_HELLO, debug=debug)
+        first = self._ask(protocol_b.HELLO1, protocol_b.REPLY_HELLO, debug=debug)
+        second = self._ask(protocol_b.HELLO2, protocol_b.REPLY_HELLO, debug=debug)
+        return bool(first) and bool(second)
 
     # --- queries ---------------------------------------------------------------------------
     def read_raw_report(self, timeout: float = 0.0) -> Optional[bytes]:
@@ -97,13 +118,16 @@ class Cms50F37Engine:
         return 1
 
     def read_model(self, debug: Union[bool, int] = 0) -> Optional[str]:
-        if self.model is None:
+        """Asks `A8` at most once per connection: a device that never sends a model string
+        would otherwise cost the full 1 s reply timeout on every call (T-110 #7)."""
+        if not self._model_asked:
             frames = self._ask(protocol_b.MODEL, protocol_b.REPLY_MODEL, count=2, debug=debug)
             self.model = protocol_b.model_from_frames(frames)
+            self._model_asked = True
         return self.model
 
     def read_device_info(self, debug: Union[bool, int] = 0) -> Dict[str, Any]:
-        self._hello(debug=debug)
+        handshake_ok = self._hello(debug=debug)
         info = DeviceInfo()
         info.hardware_id = self.read_model(debug=debug)
         counted = protocol_b.session_count(self._ask(protocol_b.SESSION_COUNT, protocol_b.REPLY_COUNT, debug=debug))
@@ -111,6 +135,7 @@ class Cms50F37Engine:
             "device_info": info,
             "active_user_id": (counted[0] + 1) if counted else 1,
             "rtc_time_text": "not read (protocol B)",
+            "handshake_ok": handshake_ok,
         }
 
     def list_sessions(self, debug: Union[bool, int] = 0, attempts: int = 2, retry_delay: float = 0.3) -> List[SessionInfo]:
@@ -134,10 +159,10 @@ class Cms50F37Engine:
         sessions = []
         for index in range(count):
             length = protocol_b.session_length(
-                self._ask(protocol_b.SESSION_LENGTH, protocol_b.REPLY_LENGTH, session=index, debug=debug))
+                self._ask(protocol_b.SESSION_LENGTH, protocol_b.REPLY_LENGTH, session=index, user=user, debug=debug))
             start = protocol_b.session_start(
                 self._ask(protocol_b.SESSION_TIME, (protocol_b.REPLY_DATE, protocol_b.REPLY_TIME),
-                          session=index, debug=debug))
+                          session=index, user=user, debug=debug))
             samples = (length or 0) // protocol_b.BYTES_PER_SAMPLE
             sessions.append(SessionInfo(session_id=index + 1, user_id=user + 1, record_count=samples,
                                         stored_duration_seconds=samples, raw_samples=samples,
@@ -150,7 +175,8 @@ class Cms50F37Engine:
         expected = session_info.record_count
         base_timestamp = session_info.timestamp or datetime.now()
         self._hello(debug=debug)
-        self._send(protocol_b.SESSION_DATA, session=session_info.session_id - 1, debug=debug)
+        self._send(protocol_b.SESSION_DATA, session=session_info.session_id - 1,
+                   user=session_info.user_id - 1, debug=debug)
 
         pairs: List[Tuple[Optional[int], Optional[int]]] = []
         next_note = PROGRESS_EVERY

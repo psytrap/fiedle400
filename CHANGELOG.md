@@ -8,6 +8,24 @@ keeps a short, live summary and points here for the full story.
 
 ---
 
+## 0.5.14 (2026-11-07)
+
+PO-250 protocol-B engine review fixes (T-110, patch 0040 / T-105 code review):
+- `Cms50F37Engine.close()` now actually closes the serial port (was a no-op).
+- `selftest` on a PO-250 no longer fails for having no `A8` model string or no clock query;
+  it checks what protocol B actually supports.
+- `probe_cms50f37()` no longer requires an `AD` (user count) reply to recognize a device as
+  protocol B, so a CMS50I/H that never answers it is still refused by its `A8` model string
+  instead of silently falling back to the PO-400 engine.
+- `_ask()` drops a reply still arriving from an earlier request before sending the next one
+  (capped like the probe's own drain, so a device that streams forever cannot hang it).
+- The user index from the `A3` reply is now sent back in `A4`/`A5`/`A6` (was always 0).
+- A refused CMS50* device opened with `--device` now has its port closed before the error
+  is raised (the autoscan path already did this).
+- A missing `A8` model reply is now asked once per connection, not once per call.
+- `detect`, `read-time` and `set-time` now refuse protocol B consistently and all exit 1
+  (`read-time` used to exit 0).
+
 ## 0.5.13 (2026-11-05)
 
 Long-recording pre-flight tests (T-117):

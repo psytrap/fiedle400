@@ -438,6 +438,17 @@ def command_view(args) -> int:
     return 0
 
 
+def _protocol_b_unsupported(engine, message: str) -> bool:
+    """True (after closing `engine`) when it speaks protocol B (the PO-250): the one place that
+    decides what protocol B does not support, so 'detect', 'read-time' and 'set-time' all refuse
+    it the same way and all exit 1 (T-110 #8)."""
+    if getattr(engine, "protocol", None) != "cms50f37":
+        return False
+    print(message)
+    engine.close()
+    return True
+
+
 def command_detect(args) -> int:
     """Handler for 'detect' subcommand to run live Serial Packet Detector & Decoder."""
     device, _ = _connect(args, "listen for live readings")
@@ -445,9 +456,8 @@ def command_detect(args) -> int:
         return 1
 
     engine = serial_engine.make_engine(device, background_reader=True)
-    if getattr(engine, "protocol", None) == "cms50f37":
-        engine.close()
-        print("Live mode is not supported for the PO-250 (protocol B); use 'sessions' and 'download'.")
+    if _protocol_b_unsupported(
+            engine, "Live mode is not supported for the PO-250 (protocol B); use 'sessions' and 'download'."):
         return 1
     print("==================================================")
     print(f"  PO-400 SERIAL PACKET DETECTOR & DECODER ENGINE  (fiedle400 v{__version__})")
@@ -728,10 +738,9 @@ def command_read_time(args):
         return 1
 
     engine = serial_engine.make_engine(device, background_reader=True)
-    if getattr(engine, "protocol", None) == "cms50f37":
-        print("\n🕒 Device clock: not read; the PO-250 (protocol B) has no clock query in fiedle400.")
-        engine.close()
-        return 0
+    if _protocol_b_unsupported(
+            engine, "\n🕒 Device clock: not read; the PO-250 (protocol B) has no clock query in fiedle400."):
+        return 1
     try:
         reply = engine.read_rtc_time(debug=getattr(args, "verbose", 0))
 
@@ -768,7 +777,7 @@ def command_set_time(args):
 
     engine = serial_engine.make_engine(device, background_reader=True)
     if getattr(engine, "protocol", None) == "cms50f37":
-        engine.set_rtc_time(target_date_time)  # refuses, sends nothing (T-105)
+        engine.set_rtc_time(target_date_time)  # prints its own refusal, sends nothing (T-105)
         engine.close()
         return 1
     try:
@@ -832,8 +841,21 @@ def _run_backend_checks(backend: str, device_path_arg: Optional[str]) -> list:
 
     engine = serial_engine.make_engine(device, background_reader=True)
     try:
-        check("Handshake + device info", lambda: engine.read_device_info(debug=0)["device_info"].hardware_id)
-        check("Clock query answered", lambda: (engine.read_rtc_time(debug=0) or b"").hex(" "))
+        def _device_info():
+            result = engine.read_device_info(debug=0)
+            hardware_id = result["device_info"].hardware_id
+            if getattr(engine, "protocol", None) != "cms50f37":
+                return hardware_id
+            # The PO-250's own model string is unknown (PROTOCOL_B.md); a device that answers
+            # the hello but sends no model string is not a handshake failure (T-110 #2).
+            if not result.get("handshake_ok"):
+                return None
+            return hardware_id or "handshake ok, no model string reported"
+        check("Handshake + device info", _device_info)
+        if getattr(engine, "protocol", None) == "cms50f37":
+            print("  (i) Clock query skipped -- not supported for the PO-250 (protocol B).")
+        else:
+            check("Clock query answered", lambda: (engine.read_rtc_time(debug=0) or b"").hex(" "))
         check("Session index", lambda: f"{len(engine.list_sessions(debug=0))} session(s)")
     finally:
         engine.close()

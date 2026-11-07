@@ -1,6 +1,6 @@
 """Pulsox PO-400 USB HID Pulse Oximeter Package"""
 
-__version__ = "0.5.13"
+__version__ = "0.5.14"
 
 from .engine import (
     SerialByteStreamBuffer,

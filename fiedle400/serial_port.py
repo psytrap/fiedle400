@@ -226,9 +226,11 @@ def probe_cms50f37(backend, timeout: float = PROBE_TIMEOUT_SECONDS) -> Tuple[boo
     request the PO-x00 probe left half-read on a protocol-B device (its requests are 9 bytes).
     Then `A7`, `A2` (stop stream; kaivol/pulox's first command to its PO-250), `AD` (user count;
     its next one) and `A8` (model; SpO2 Assistant 2.x and OSCAR ask it), all read-only. A device
-    counts as protocol B only if it answers the hello with `0C 80` and `AD` with a `0x10` frame,
-    every byte after the code with bit 7 set (`split_frames(strict=True)`), so a foreign device's
-    noise does not pass. `AA` (the PO-400's `FLASH_CLEAR`) and `AE` (erase) are never sent.
+    counts as protocol B if it answers the hello with `0C 80`, every byte after the code with bit
+    7 set (`split_frames(strict=True)`), so a foreign device's noise does not pass. `AD` is asked
+    for the model-gate's sake (a CMS50I/H that never answers it must still be refused, T-110 #3)
+    but not required: a device that answers the hello and sends an `A8` model is gated on that
+    model regardless of `AD`. `AA` (the PO-400's `FLASH_CLEAR`) and `AE` (erase) are never sent.
     """
     backend.write_raw(b"\x80" * 7)
     _drain(backend)  # capped: a GPS or Arduino on the same chip never stops sending (T-114 #2)
@@ -247,7 +249,7 @@ def probe_cms50f37(backend, timeout: float = PROBE_TIMEOUT_SECONDS) -> Tuple[boo
             time.sleep(0.02)
     frames, _ = cms50f37.split_frames(data, strict=True)
     codes = {frame.code for frame in frames}
-    answered = cms50f37.REPLY_HELLO in codes and cms50f37.REPLY_USER_COUNT in codes
+    answered = cms50f37.REPLY_HELLO in codes
     return answered, (cms50f37.model_from_frames(frames) if answered else None)
 
 
@@ -472,6 +474,7 @@ class SerialBackend:
             model, found = probe_any(self)
             self.model_string, self.protocol = model, found or "po400"
             if found == "cms50f37" and cms50f37.is_refused_model(model):
+                self.close()  # a refused port must not leak the handle (T-110 #6)
                 self._refuse_cms50f37(self.device_path, model)
             if found is None:
                 print(f"⚠️ {self.device_path} did not answer like an oximeter; continuing because you chose it.")
