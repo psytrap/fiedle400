@@ -6,14 +6,13 @@
 
 ## Roadmap
 - **Next to execute:** `P132` — full codebase and docs review (multi-step audit)
-- **Hardware capture & emulator:** `P118`, `P119`
 - **Other PO-x00 models:** `P061`, `P102`, `P108`, `P109`
 - **HTML viewer features & architecture:** `P023`, `P024`, `P045`, `P056`, `P058`, `P060`, `P067`, `P069`, `P076`
 - **Manual-mode & erase protocol:** `P072`, `P073`, `P074`, `P082`, `P085`
 - **SpO2 Assistant validation & decode coverage:** `P021`, `P035`, `P070`
 - **Release / CI infra debt:** `P053`
 - **Process & docs:** `P059`, `P107`, `P126`, `P132`
-- **Long end:** `P071`, `P078`, `P080`, `P091`
+- **Long end:** `P071`, `P078`, `P080`, `P091`, `P119`
 
 ## Open Plans
 
@@ -47,11 +46,10 @@
 | [P107](P107-archive-backup-confirmation.md) | Confirm archive/ has a backup outside the working folder |
 | [P108](P108-po300-bluetooth-support.md) | PO-300 Bluetooth support |
 | [P109](P109-po250-owner-confirmation.md) | An owner of a real PO-250 confirms a download |
-| [P118](P118-capture-long-po400-download.md) | Record the traffic of a real PO-400 download of a recording longer than 4 h, and check the simulator against it |
 | [P119](P119-hardware-emulator-bluetooth-hid.md) | Hardware emulator over Bluetooth and over USB HID |
 | [P126](P126-evaluate-decisions-log.md) | Decide permanent "why" home (docs/DECISIONS.md vs. docs/ARCHITECTURE.md) |
 | [P132](P132-full-codebase-and-docs-review.md) | Full codebase and docs review (multi-step audit) |
-| `P133` | *(next ID)* |
+| `P135` | *(next ID)* |
 
 ## Plan Template
 

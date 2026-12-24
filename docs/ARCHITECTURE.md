@@ -32,12 +32,12 @@ USB Serial (serial_port + probe)      ─────────────┘
 | **PO-400 (Auto)** | HID `28E9:028A` (`hidraw` / `hid`) | Protocol A (`SerialDeviceEngine`) | Yes (all; `-s N` unsupported) | Real-hardware verified (`cli-exchange.trace.json`, `probe.trace.json`, `analysis/bum400_*.pcap`) |
 | **PO-400 (Manual)** | HID `28E9:028A` | `protocol/manual.py` (fallback when Auto list empty) | Yes (`A1`/`D1`, unverified) | Partial capture (`manual-download.trace.json`; `PROTOCOL.md` §3.14 unverified) |
 | **PO-300 / generic HID** | HID `0483:5751` or Serial (`10C4:EA60`, `1CBE:0002`, `0483:5740`) | Protocol A (`SerialDeviceEngine`) | Disabled | Untested on real hardware (simulated only) |
-| **PO-250** | Serial (same VID:PIDs) | Protocol B (`Cms50F37Engine`, `PROTOCOL_B.md`) | Disabled | Experimental (`cms50f37-download.trace.json`, CMS50F relative) |
+| **PO-250** | Serial (same VID:PIDs) | Protocol B (`Cms50F37Engine`, `PROTOCOL_B.md`) | Disabled | Real-hardware verified read-only & clockless (`P130`; `info`/`sessions`/`download` on `10C4:EA60` / `"50D(A)+"`, `cms50f37-download.trace.json`) |
 | **Contec CMS50\*** | Any | Refused by model name | No | Unsupported (`CMS50_COMPATIBILITY.md`) |
 
 ## 3. Platform & Repo Traps
 
-- Linux `hid` (libusb) detaches kernel `usbhid`, making `/dev/hidraw*` briefly vanish on close; `hidraw` is default.
+- Linux `hid` (libusb) detaches kernel `usbhid`, making `/dev/hidraw*` briefly vanish on close; `hidraw` is default. Check which backend `import hid` uses via `python3 -c "import hid; print(hid.enumerate(0x28E9, 0x028A)[0]['path'])"` (`/dev/hidraw*` = hidraw, bus path like `1-7.4.4:1.0` = libusb; `wait_for_hidraw_reattach()` in `tests/test_device_live.py` handles reattach).
 - Windows/macOS PyPI trap: code supports `hid.Device` (`hid`) and falls back to `hid.device()` (`hidapi`); CI and frozen binaries install `hidapi`.
 - PO-400 `0xF2` clock reply is static fixed bytes; never decode into a fabricated date (stored sessions carry valid timestamps).
 - `PROTOCOL.md` §3.14 and `analysis/po400_bytemap_reference.md` contain unverified Manual-mode notes (flag problems, do not silently rewrite); `analysis/*.md` use CRLF line endings and a NUL byte (`open(p, newline="")`).

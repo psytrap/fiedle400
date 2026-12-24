@@ -18,7 +18,7 @@
   specifically, not just generically.
 - Inconsistent naming for the same concept across files (e.g. `offset`
   vs `page` vs `window` for the same value -- this exact confusion was a
-  real, fixed bug: CHANGELOG.md T6).
+  real, fixed bug: PROTOCOL.md §3.5).
 
 ## Test smell
 - Duplicated setup that should be a fixture or shared helper.
@@ -31,8 +31,7 @@
   example of this exact shape).
 - Environment-dependent tests that only pass because of what this
   specific machine has attached, installed, or returns right now
-  (`RELEASE_PLAN.md` §3e has the full writeup and the incident that
-  prompted it).
+  (see `.agents/supernature.md` test-harness standards).
 
 ## Coverage proportionality
 Ask both directions, not just "is there a test":

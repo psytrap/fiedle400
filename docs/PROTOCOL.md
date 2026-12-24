@@ -12,7 +12,7 @@ Real, already-verified wire data chained start-to-finish (invents nothing; sourc
 2. **Query the session index.** Request `9C 01` (opcode, user slot 1; checksum `0x1D` would be `(0x9C + 0x01) % 128`, though real traffic omits it — §3.2). Real 21-byte `0xEC` reply from the vendor capture:
    `EC 40 01 01 1A 09 06 0A 00 2E 73 01 00 00 75 73 65 72 00 00 42`.
    Decoded: flags `0x40` (data ready), date `1A 09 06` = 2026-09-06, time `0A 00 2E` = 10:00:46, sample count `73 01 00 00` (28-bit LE) = 243 samples, one per second: 243 one-second records, 4m 03s (§1.4, T-075; earlier code read it as 2 Hz).
-3. **Read the SpO2 series.** Request `9D 04 01 01 01 [offset] 00 [chk]` — mode "read block", type `0x01` (SpO2), offset starting at 0. The device replies with 30-byte `0xED` subframes until stored data runs out. A real boundary probe (`tests/fixtures/probe.trace.json`, 214 raw samples) showed the offset is a **sliding window into the whole series, not a page number**: requesting offset `k` returns `window(0)[k:]`. Because each record is one stored sample (T-075), `SerialDeviceEngine` advances with `offset = records_so_far` (pre-T-075 code averaged pairs as 2 Hz and stepped by `2 * records_so_far`, treating 214 samples as 107 two-sample records; CHANGELOG.md T6). At `offset == stored_samples` the device sends one filler frame decoding to the `0xFF 0xFF` terminator; past that, nothing.
+3. **Read the SpO2 series.** Request `9D 04 01 01 01 [offset] 00 [chk]` — mode "read block", type `0x01` (SpO2), offset starting at 0. The device replies with 30-byte `0xED` subframes until stored data runs out. A real boundary probe (`tests/fixtures/probe.trace.json`, 214 raw samples) showed the offset is a **sliding window into the whole series, not a page number**: requesting offset `k` returns `window(0)[k:]`. Because each record is one stored sample (T-075), `SerialDeviceEngine` advances with `offset = records_so_far` (pre-T-075 code averaged pairs as 2 Hz and stepped by `2 * records_so_far`, treating 214 samples as 107 two-sample records). At `offset == stored_samples` the device sends one filler frame decoding to the `0xFF 0xFF` terminator; past that, nothing.
 4. **Read the pulse series.** Same shape, type `0x02`.
 5. **Decode each `0xED` frame.** Reassemble the 21 compressed data bytes (`0x08..0x1C`, each masked to 7 bits) with their separated MSBs (`0x05..0x07`, 7 bits each): `byte[i] = (msb_i << 7) | payload[i]` (§3.5). Each reassembled byte holds two delta nibbles. A decoded value outside 1..100 (SpO2) or 1..254 (pulse) marks a finger-out second — a path never yet seen on real hardware (T1; `cli._probe_out_alert` warns loudly if it fires).
 6. **Merge and export.** SpO2 and pulse records pair up by sequence index into `{timestamp, spo2, heart_rate, flags}` dicts and go to `export.export_records` as `.html`/`.spo2`/`.csv`/`.json`.
@@ -31,7 +31,7 @@ Manual-mode recordings use separate commands (`0xA0`/`0xA3`/`0xA2`/`0xA7`, §3.1
 4. **28-Bit Integer Packing (Sample Count in 0xEC Header)**:
    `value_28 = b0 | (b1 << 7) | (b2 << 14) | (b3 << 21)` -- the number of stored samples, **one per
    second**, so it is the duration in seconds and the record count (T-075, 2026-10-21; see §3.2).
-   Up to 0.4.40 this was read as 2 Hz half-second samples and pairs were averaged (CHANGELOG.md T3),
+   Up to 0.4.40 this was read as 2 Hz half-second samples and pairs were averaged,
    which halved every duration.
 5. **USB HID Report Size**: Outbound and inbound reports are 64 bytes fixed-length (`REPORT_SIZE = 64`), zero-padded.
 6. **Two request framings, both accepted**: the vendor tool sends requests bare (`9C 01 1D`, zero-padded); `fiedle400` wraps most of them as `7D 81 <opcode> <args>` padded with `0x80` (`commands.build_hid_command`). The device answers both the same way (compare `analysis/bum400_20260906_100516.pcap` with `tests/fixtures/cli-exchange.trace.json`). Both tools send `0x82` and the `0x9D` storage commands bare.
@@ -146,7 +146,7 @@ The Manual-mode commands (`0xA0`, `0xA3`, standalone `0xA2`, `0xA7 00/01`) are d
 Confirmed by the vendor capture (`analysis/bum400_20260906_100516.pcap`): the device answers the
 combined write with `F0 70`, as above. `fiedle400`'s own recordings of the identical write carry no
 reply (the next command works either way); on the Linux `hid` backend the missing reply is part of
-finding T8 (CHANGELOG.md).
+finding T8 (RELEASE_PLAN.md §3d).
 
 ---
 
@@ -183,7 +183,7 @@ checksum form above is unrecorded.
 | `0x07` | Hour | `0..23` | Start hour |
 | `0x08` | Minute | `0..59` | Start minute |
 | `0x09` | Second | `0..59` | Start second |
-| `0x0A..0x0D` | Sample Count | 28-bit LE | `B0 \| (B1<<7) \| (B2<<14) \| (B3<<21)`. Stored samples, **one per second** = duration in seconds (T-075, below). Until 0.4.40 read as 2 Hz samples and halved (CHANGELOG.md T3, wrong). |
+| `0x0A..0x0D` | Sample Count | 28-bit LE | `B0 \| (B1<<7) \| (B2<<14) \| (B3<<21)`. Stored samples, **one per second** = duration in seconds (T-075, below). Until 0.4.40 read as 2 Hz samples and halved (wrong). |
 | `0x0E..0x13` | Username | ASCII | `"user"` + `00 00` in every recording. `SpO2.exe` sends no command opcode to write this field on the device, so `fiedle400` persists the User #1 username locally in `config.json` (`P093`). |
 | `0x14` | Checksum | `0..127` | `sum(bytes[0..0x13]) % 128` (`0x42` in the vendor capture, `0x03` in the CLI recording) |
 | `0x15..0x3F` | Padding | `0x00...` | Zero padding |
@@ -364,7 +364,7 @@ Packed consecutively in 64-byte HID input reports:
 | `0x04` | Entry | `0x01` / `0x7F` | Entry within that user, byte 3 of the `0xEC` header (`0x7F` for Init / ACK; T-039) |
 | `0x05` | Offset Low | `0x00..0x7F` | Sample offset (bits 0..6) -- **not** a block/page index, see note below |
 | `0x06` | Offset High | `0x00..0x7F` | Sample offset (bits 7..13) |
-| `0x07` | Offset Top | `0x00..0x7F` | Sample offset (bits 14..20). Unconfirmed: every capture has `0x00` here (offsets up to `0x3FFF`, about 4 h 33 min). Before 0.5.10 `fiedle400` always sent `0x00`, so longer recordings wrapped to their start; it now sends the next 7 bits and warns past 16383 samples (T-112) |
+| `0x07` | Offset Top | `0x00..0x7F` | Sample offset (bits 14..20), 7-bit LE. **Confirmed** (`P118`, 2026-12-24, real PO-400 `28E9:028A` / `"50F"`, Session #2 `20,175` samples): `sub_top = 0x01` verified at SpO2 offsets `16384`, `16385`, `20000`, `20174`, `20175` and Pulse offsets `16384`, `20175` |
 | `0x08` | Checksum | `0..127` | `sum(bytes[0..7]) % 128` |
 | `0x09..0x3F` | Padding | `0x00...` | Reserved zero padding |
 
@@ -390,7 +390,7 @@ download works after both, so the difference has no visible effect so far.
 > for every `i`, on both series. A client that requests offsets `0, 1, 2, ...` and concatenates the
 > replies as if they were successive pages receives overlapping, re-shifted data, not new samples --
 > this is exactly how `fiedle400`'s own download logic padded a 107-second (214-raw-sample, see §3.2)
-> session out to 214 "records" before the bug was found (CHANGELOG.md T6). The correct read starts at
+> session out to 214 "records" before the bug was found. The correct read starts at
 > offset 0 and, if a reply ends before the stored data does, continues at the offset where that reply
 > ended; it never steps the offset 1, 2, 3, ... as if it were a page number.
 
@@ -399,20 +399,41 @@ download works after both, so the difference has no visible effect so far.
 > **to the end of the stored data** (214, 213, 212, 164, 107, 64 and 1 values; all equal to `window(0)[k:]`).
 > At offset == stored samples (214) the device sends one frame of `0xFF` filler (`ED 04 01 00 00 7B 7F 7F ...`,
 > which decodes to the `0xFF 0xFF` terminator, no samples); beyond it (215, 300) it sends **nothing**.
-> `fiedle400` continues at offset `2 * records_so_far` and stops on a reply that adds no record (the end
-> marker, or silence). That rule held on a real 937-record session that needed several replies (psytrap,
-> 2026-10-15, CHANGELOG.md T6); how many samples one reply holds at most is not in any recording in this
-> repository.
+> `fiedle400` continues at offset `records_so_far` (one sample per record, T-075) and stops on a reply that adds no record (the end
+> marker, or silence). That rule held on a real 937-record session (psytrap,
+> 2026-10-15).
+>
+> **Long recording & offset-byte probe (`P118`, 2026-12-24, real PO-400 Session #2, `20,175` samples /
+> `5h 36m 15s`, `archive/capture/po400-long-20261224.trace.json` and
+> `archive/capture/po400-long-offsets-20261224.trace.json`).**
+> - **Single-reply length:** `9D 04` at offset `0` returned all `20,175` samples (`483` `0xED` frames,
+>   `seqs 0..482`, `227` 64-byte reports) in **one** reply for both SpO2 and Pulse. Any per-reply
+>   device limit is therefore `>= 20,175` samples.
+> - **64-byte HID report framing (all real `hidraw` captures):** first `0xED` starts at byte `0`
+>   (`0` lead bytes), `0` inter-packet gap bytes, 30-byte `0xED` frames packed back-to-back across
+>   64-byte boundaries (`211/483` crossings; `2` or `3` frame starts per report across reports
+>   `0..225`, with report `226` holding the final 26 bytes of frame `482`), and final report padded
+>   with `0x00` (`38` zero bytes on the 227-report full reply; never `0xFF`). All short replies
+>   (`F0 70`, `F1`, `F2`, `FE`, `EC`) also start at byte `0` and are `0x00`-padded.
+> - **Offset byte `0x07` (`sub_top`) & end marker:** SpO2 offsets `16383`, `16384`, `16385`, `20000`,
+>   `20174` and Pulse offset `16384` matched `full[offset:]` byte-for-byte (`3,791/3,791` exact match
+>   at `16384` on both channels, vs. `1,039/3,791` SpO2 and `516/3,791` Pulse if wrapped at 14 bits).
+>   At `offset == 20175`, both SpO2 and Pulse returned one `0xED` frame
+>   (`ED 04 [series] 00 00 7B 7F 7F 7F 7F 0F 7F×18 [chk]`, reassembling to `FF FF 0F FF×18`, `0`
+>   samples).
+> - **Past-end reset quirk:** requesting SpO2 `offset == 20176` (`stored_samples + 1` with
+>   `sub_top = 1`) reproducibly caused USB disconnect/reset (`EIO` / `ENODEV`) on two runs (unlike
+>   the 214-sample `sub_top = 0` probe, which returned silence). Clients must stop at
+>   `target_records` or on a zero-sample reply and never request `offset > stored_samples`.
 > **Mask bytes of a reply's last frame.** The bytes after the end of the data are padding that
 > reassembles to `0xFF` (wire `0x7F` with its mask bit set), so the last frame's masks have a bit set for
 > each padding byte; how many depends on where the data ends: `70 7F 7F` and `78 7F 7F` in the CLI recordings, `00 00 60` in the vendor capture. Either way
-> `m2` is a mask byte, *not* a status flag (CHANGELOG.md T1).
+> `m2` is a mask byte, *not* a status flag.
 > **Finger-out is not yet seen in any storage recording.** The `SpO2.exe` disassembly
 > (`analysis/bum400_20260906_100516.md` §A.5) maps a *decoded* SpO2 outside 1..100 to `0x7F` (127) and a
 > pulse outside 1..254 to `0xFF` (255) in its own records; those are the host's sentinels (they are also
 > the `.SpO2` file's, §4), not proven wire values. `fiedle400` applies the same range check to the decoded
-> values. What the device actually stores for a finger-out second is open (CHANGELOG.md T1,
-> RELEASE_PLAN.md §3d).
+> values. What the device actually stores for a finger-out second is open (confirmed in Manual mode in v0.4.41, still unrecorded in Auto mode; see RELEASE_PLAN.md §3d).
 
 #### Device Response: Stored Data Sub-Frame (`0xED`, 30 Bytes each)
 
@@ -478,7 +499,7 @@ for msb, byte in zip(msb_bits, data_bytes):
 > [!IMPORTANT]
 > **A query below can be answered with a bare `COMMAND_ACK` (`0xF0 0x70`, see §2.2) instead of its
 > documented response** (confirmed: psytrap, 2026-10-15, on a real device for the `0xAD` and `9E 40 04`
-> variants of these queries, CHANGELOG.md T7; `80 00` likewise, in the vendor capture and
+> variants of these queries; `80 00` likewise, in the vendor capture and
 > `tests/fixtures/probe.trace.json`). This is not a framing error -- it is a valid,
 > differently-shaped reply, and a client must check the response's own opcode byte before parsing it as
 > the expected structure. Code that assumes the documented opcode and blindly parses whatever arrives
@@ -628,7 +649,7 @@ Used on serial-stream device models:
 - **Response**: Device returns `0xF0 0x70` ACK or begins streaming `0xEB` frames.
 
 Tested on this (flash-storage) PO-400 for session ids 1-3: neither command gets any reply, not even an
-ACK (CHANGELOG.md, "Manual-mode protocol"). Serial-stream devices are untested.
+ACK. Serial-stream devices are untested.
 
 These are the CMS50F v3.7 protocol's "session start time" and "session data" commands (OSCAR
 `cms50f37_loader.cpp`), not `SpO2.exe` commands; see `CMS50_COMPATIBILITY.md`.
@@ -703,8 +724,7 @@ Notes on the other candidates:
   `F0 70` only, T-074); `clear -s N` then says the device did not accept it. Then it
   lists them again and reports whether they are gone. Up to 0.4.28 it
   sent `0xAF`, `0xAB`, `0xAA`, `0xAC`, none of which the vendor sends (T-037).
-- Switching the device between Auto and Manual recording mode on the device itself erases its memory
-  (CHANGELOG.md, "Manual-mode protocol").
+- Switching the device between Auto and Manual recording mode on the device itself erases its memory.
 
 ---
 
