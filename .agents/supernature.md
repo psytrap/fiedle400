@@ -15,7 +15,7 @@ On-demand practices and verification index for `/supernature` sanity checks and 
 | :--- | :--- | :--- |
 | **Unit & Simulator** | `python3 -m unittest discover -s tests -t .` | Default suite (system `python3`, no hardware, stdlib only on Linux — enforces Gate G4); enforced in CI across Linux/Windows/macOS ([tests.yml](../.github/workflows/tests.yml)). |
 | **Static Check** | `.venv/bin/python -m ruff check fiedle400 tests scripts && .venv/bin/python -m mypy fiedle400` | Zero warnings/errors, exit code `0` (Windows: `.venv\Scripts\python -m ruff ...` / `mypy ...`); configured in `pyproject.toml` and enforced on Linux in CI ([tests.yml](../.github/workflows/tests.yml)). |
-| **Pre-flight Long Sim** | `FIEDLE400_PREFLIGHT=1 python3 -m unittest tests.test_preflight_long_t117` | Opt-in long simulated downloads (release gate G12; system `python3`). |
+| **Pre-flight Long Sim** | `FIEDLE400_PREFLIGHT=1 python3 -m unittest tests.test_preflight_long_t117 tests.test_serial_emulator` | Opt-in long simulated downloads & C++ host-sim long runs (release gate G12; system `python3`). |
 | **Binary Build (G5)** | `.venv/bin/python -m PyInstaller --clean -y fiedle400.spec` | Local standalone binary build (bundles `hidapi` + `tkinter`); verify `./dist/fiedle400 --version` and live device `info`. |
 | **Hardware Selftest** | `python3 -m fiedle400 selftest` (or `.venv/bin/python -m fiedle400 selftest` to include `hid`) | Local-only, read-only real-device check (detection, handshake, clock, sessions). |
 | **Live Hardware Suite** | `FIEDLE400_LIVE=1 .venv/bin/python -m unittest tests.test_device_live -v` | Local-only, opt-in real-device tests across both `hidraw` and `hid` backends (serialized via lock file). |

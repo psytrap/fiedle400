@@ -32,7 +32,7 @@ python3 -m unittest discover -s tests -t . -v                                   
 .venv/bin/python -m ruff check fiedle400 tests scripts && .venv/bin/python -m mypy fiedle400        # static check
 DISPLAY=:0 python3 -m unittest tests.test_wizard tests.test_wizard_gui tests.test_wizard_gui_mockup -v  # local GUI
 python3 -m fiedle400 --version && python3 -m fiedle400 --help                                      # G4 smoke
-FIEDLE400_PREFLIGHT=1 python3 -m unittest tests.test_preflight_long_t117 -v                        # G12 (a2)
+FIEDLE400_PREFLIGHT=1 python3 -m unittest tests.test_preflight_long_t117 tests.test_serial_emulator -v  # G12 (a2)
 git commit -m "chore(release): vX.Y.Z" && git status --porcelain                                   # clean committed tree required before G5/G6/G10
 .venv/bin/python -m PyInstaller --clean -y fiedle400.spec && ./dist/fiedle400 --version && ./dist/fiedle400 info && ./dist/fiedle400 sessions  # G5
 FIEDLE400_LIVE=1 .venv/bin/python -m unittest tests.test_device_live -v                            # G6

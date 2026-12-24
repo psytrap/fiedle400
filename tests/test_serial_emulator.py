@@ -25,10 +25,12 @@ import make_trace  # noqa: E402
 
 sys.path.insert(0, HERE)  # hwsim, for the long-recording model's data
 
-from fiedle400 import serial_engine  # noqa: E402
+from fiedle400 import config, serial_engine  # noqa: E402
 from fiedle400.hid_driver import PulsoxHidDevice  # noqa: E402
 
 CXX = shutil.which("g++") or shutil.which("c++")
+PREFLIGHT = config.getenv("FIEDLE400_PREFLIGHT") == "1"
+OPT_IN = "Long pre-flight run: set FIEDLE400_PREFLIGHT=1 (release gate G12)."
 
 
 class TestTraceData(unittest.TestCase):
@@ -157,6 +159,7 @@ class TestHostSim(unittest.TestCase):
         (session,) = self.quietly(engine.list_sessions)
         self.assertTrue(session.manual)
 
+    @unittest.skipUnless(PREFLIGHT, OPT_IN)
     def test_po300long_serves_two_consecutive_12_hour_recordings_and_20_small_ones(self):
         """psytrap, 2026-11-05: the emulator's long-recording model (`po300long`, sketch
         serial-emulator-po300-long) holds tests/hwsim.py's LONG_SESSIONS; every second of every
@@ -175,6 +178,7 @@ class TestHostSim(unittest.TestCase):
                           if (record["spo2"], record["heart_rate"]) != (spo2[second], pulse[second])), None)
             self.assertIsNone(wrong, f"recording {entry}: first wrong second")
 
+    @unittest.skipUnless(PREFLIGHT, OPT_IN)
     def test_po300longmanual_serves_a_12_hour_manual_recording_with_the_finger_out(self):
         """psytrap, 2026-11-05: model `po300longmanual` (sketch serial-emulator-po300-long-manual)
         holds tests/hwsim.py's 12 h Manual recording, finger out for an hour towards the end."""
