@@ -180,7 +180,7 @@ class TestExportSpO2(unittest.TestCase):
             try:
                 saved_path = export_records(self.sample_records, output_filename=None, format="spo2")
                 self.assertTrue(os.path.exists(saved_path))
-                self.assertEqual(os.path.dirname(saved_path), os.path.abspath(temporary_directory))
+                self.assertEqual(os.path.realpath(os.path.dirname(saved_path)), os.path.realpath(temporary_directory))
                 self.assertTrue(os.path.basename(saved_path).startswith("fiedle400_all_sessions_"))
                 self.assertTrue(saved_path.endswith(".spo2"))
             finally:
