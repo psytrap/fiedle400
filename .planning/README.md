@@ -5,14 +5,14 @@
 - **Roadmap:** Active below (sync on close).
 
 ## Roadmap
-- **Other PO-x00 models:** `P061`, `P102`, `P108`
 - **HTML viewer features & architecture:** `P023`, `P024`, `P045`, `P056`, `P058`, `P060`, `P067`, `P069`, `P076`
 - **Manual-mode & erase protocol:** `P072`, `P073`, `P074`, `P082`, `P085`
 - **SpO2 Assistant validation & decode coverage:** `P021`, `P035`, `P070`
 - **Release / CI infra debt:** `P053`, `P142`
 - **Process & docs:** `P059`, `P107`
 - **Codebase cleanup:** `P140`
-- **Long end:** `P071`, `P078`, `P080`, `P091`, `P119`
+- **Other PO-x00 models:** `P102`
+- **Long end:** `P071`, `P078`, `P080`, `P091`, `P108`, `P119`
 
 ## Open Plans
 
@@ -28,7 +28,6 @@
 | [P058](P058-html-viewer-username-display-and-edit.md) | Show and edit a username in the HTML viewer |
 | [P059](P059-funding-license-for-additional-devices.md) | A "coffee/beer" license + funding note -- money for additional test devices |
 | [P060](P060-reevaluate-spo2-viewer-architecture.md) | Re-evaluate `spo2_viewer.py`'s architecture |
-| [P061](P061-po250-po300-download-recordings.md) | PO-250 / PO-300 support: download stored recordings from the device |
 | [P067](P067-viewer-grey-out-no-signal-periods.md) | HTML viewer should grey out no-signal/probe-out periods on the chart |
 | [P069](P069-js-interactive-behavior-test-coverage.md) | Automated test coverage for the viewer's interactive JS behavior |
 | [P070](P070-fresh-spo2-assistant-desat-rerun.md) | Fresh real SpO2 Assistant run of the desaturation-event probe |

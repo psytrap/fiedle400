@@ -1,6 +1,6 @@
 # P102: The PO-300 owner (psytrap) runs fiedle400 on their device
 
-- **Parent:** [P061](P061-po250-po300-download-recordings.md)
+- **Parent:** `P061` (archived)
 - **Related:** `T-095` (finding
   users), [P059](P059-funding-license-for-additional-devices.md) (funding devices),
   [P108](P108-po300-bluetooth-support.md) (depends on this confirming the PO-300's protocol),

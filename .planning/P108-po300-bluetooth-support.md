@@ -1,6 +1,6 @@
 # P108: PO-300 Bluetooth support
 
-- **Parent:** [P061](P061-po250-po300-download-recordings.md)
+- **Parent:** `P061` (archived)
 - **Related:** `T-105` (protocol B engine, now being
   built for the PO-250), [P102](P102-po300-owner-test-run.md) (psytrap's own PO-300
   teardown), [docs/CMS50_COMPATIBILITY.md](../../docs/CMS50_COMPATIBILITY.md) findings 9-11
