@@ -61,9 +61,8 @@ class TestBuildViewerHtml(unittest.TestCase):
 
 
 class TestViewerControls(unittest.TestCase):
-    """Markup the T-008 controls rely on. The behaviour itself needs a browser,
-    which CI does not have; these only pin that the controls and the print
-    stylesheet are in the generated page (checked by hand in a real browser)."""
+    """HTML markup and CSS contracts for viewer controls (interactive JS
+    behaviour is tested under Node in tests/test_spo2_viewer_js.py)."""
 
     def setUp(self):
         self.html = spo2_viewer.build_viewer_html([])
@@ -74,7 +73,6 @@ class TestViewerControls(unittest.TestCase):
 
     def test_has_print_button_and_print_stylesheet(self):
         self.assertIn('id="printButton"', self.html)
-        self.assertIn("window.print()", self.html)
         self.assertIn("@media print", self.html)
 
     def test_time_below_level_has_no_input_of_its_own(self):
@@ -85,19 +83,6 @@ class TestViewerControls(unittest.TestCase):
         # level that classifies event severity (SPO2_FORMAT.md Sec7.1). Fixed
         # to match: no separate #desatLevel input any more.
         self.assertNotIn('id="desatLevel"', self.html)
-
-    def test_time_below_level_uses_the_criteria_level(self):
-        self.assertIn("analysis.parameters.criteria", self.html)
-
-    def test_probe_out_and_time_below_read_the_shared_summary_not_their_own_count(self):
-        # T-044: "No-signal / probe-out" and "Time below <criteria>%" used to be computed
-        # inline in stats() by filtering spo2Vals (null/undefined only), disagreeing with
-        # artifact_percent/time_below_criteria_seconds already computed by summarizeEvents a few
-        # lines above -- a raw 0 or any numeric sentinel counted as valid in one and not
-        # the other. Both rows must now read the shared summary values.
-        self.assertIn("summary.artifact_percent", self.html)
-        self.assertIn("summary.time_below_criteria_seconds", self.html)
-        self.assertNotIn("spo2Vals.filter", self.html)
 
     def test_page_loads_nothing_from_the_network(self):
         for needle in ("http://", "https://", "src=\"//"):
@@ -172,14 +157,10 @@ class TestViewerAcrossSessionGap(unittest.TestCase):
 
 
 class TestViewerConfigurableEventParameters(unittest.TestCase):
-    """T-025: the desaturation-event parameters (drop %, min duration, criteria
-    level) are adjustable inputs in the page, pre-filled from the same values
-    desaturation.py used to compute the page's initial `analysis` block -- not
-    hardcoded separately, which would let the two drift apart. The actual
-    live-recompute behaviour (detectEvents/summarizeEvents, a JS port of
-    desaturation.py) needs a browser and was verified by hand against the T-019
-    probe recording: drop=3 -> 8 events, min_time=8 -> 9 events, both an
-    exact match to the real SpO2 Assistant numbers from that ticket."""
+    """T-025: the desaturation-event parameter inputs in the HTML template
+    match SpO2 Assistant's bounds and carry no hardcoded value= defaults
+    (initial population and live recomputation are tested under Node in
+    tests/test_spo2_viewer_js.py)."""
 
     def setUp(self):
         self.html = spo2_viewer.build_viewer_html([])
@@ -200,12 +181,6 @@ class TestViewerConfigurableEventParameters(unittest.TestCase):
         # source of truth for the page's initial numbers.
         for input_id in ("dropPercent", "minimumTime", "criteriaLevel"):
             self.assertNotRegex(self.html, rf'id="{input_id}"[^>]*value=')
-        self.assertIn("document.getElementById('dropPercent').value = analysis.parameters.drop", self.html)
-        self.assertIn("document.getElementById('minimumTime').value = analysis.parameters.min_time", self.html)
-        self.assertIn("document.getElementById('criteriaLevel').value = analysis.parameters.criteria", self.html)
-
-    def test_inputs_recompute_on_change(self):
-        self.assertIn("addEventListener('input', recomputeEvents)", self.html)
 
 
 class TestViewerPulseRateEvents(unittest.TestCase):
@@ -239,8 +214,6 @@ class TestViewerPulseRateEvents(unittest.TestCase):
         from fiedle400 import desaturation
         for input_id in ("pulseDropBpm", "pulseMinimumTime"):
             self.assertNotRegex(self.html, rf'id="{input_id}"[^>]*value=')
-        self.assertIn("document.getElementById('pulseDropBpm').value = analysis.pulse.parameters.drop", self.html)
-        self.assertIn("document.getElementById('pulseMinimumTime').value = analysis.pulse.parameters.min_time", self.html)
         parameters = self._analysis([])["pulse"]["parameters"]
         self.assertEqual(
             parameters,
@@ -252,17 +225,6 @@ class TestViewerPulseRateEvents(unittest.TestCase):
         )
         self.assertEqual((parameters["drop"], parameters["min_time"], parameters["max_time"]), (6, 8, 180))  # the real program's defaults
 
-    def test_pulse_stats_row_uses_pulse_max_time(self):
-        from fiedle400 import desaturation
-        parameters = self._analysis([])["pulse"]["parameters"]
-        self.assertEqual(parameters["max_time"], desaturation.MAX_TIME)
-        self.assertIn("parameters: { drop: drop, min_time: minTime, max_time: EVENT_MAX_TIME }", self.html)
-        self.assertIn("pulseParameters.min_time + '-' + pulseParameters.max_time + ' s)'", self.html)
-        self.assertNotIn("pulseParameters.min_time + '-' + analysis.parameters.max_time", self.html)
-
-    def test_inputs_recompute_on_change(self):
-        self.assertIn("addEventListener('input', recomputePulse)", self.html)
-
     def test_pulse_events_and_summary_are_injected(self):
         def make_record(i, heart_rate):
             return {"timestamp": f"2026-10-20T22:{i // 60:02d}:{i % 60:02d}", "spo2": 97, "heart_rate": heart_rate, "flags": "ok"}
@@ -273,32 +235,13 @@ class TestViewerPulseRateEvents(unittest.TestCase):
         self.assertEqual(pulse["summary"]["total_event"], 1)
         self.assertEqual(pulse["summary"]["average_event_duration_seconds"], 10.0)
 
-    def test_drawn_and_listed(self):
-        self.assertIn("analysis.pulse.events.forEach", self.html)
-        self.assertIn("'Pulse-rate events'", self.html)
 
-
-class TestViewerNoSignalAndEventBandToggles(unittest.TestCase):
-    """P067 (grey no-signal bands) and P076 (independent event-band legend toggles)."""
+class TestViewerEventBandLegendMarkup(unittest.TestCase):
+    """P076 HTML legend markup (band drawing order and toggle gating are tested
+    under Node in tests/test_spo2_viewer_js.py)."""
 
     def setUp(self):
         self.html = spo2_viewer.build_viewer_html([])
-
-    def test_grey_no_signal_bands_drawn_before_event_bands_and_series(self):
-        grey_pos = self.html.index("context.fillStyle = 'rgba(160,160,160,0.22)'")
-        red_pos = self.html.index("context.fillStyle = 'rgba(197,48,48,0.18)'")
-        amber_pos = self.html.index("context.fillStyle = 'rgba(214,158,46,0.28)'")
-        series_pos = self.html.index("if (show.spo2) drawSeries('spo2'")
-        self.assertLess(grey_pos, red_pos)
-        self.assertLess(red_pos, amber_pos)
-        self.assertLess(amber_pos, series_pos)
-        self.assertIn(
-            "spo2Value === null || spo2Value === undefined || spo2Value < 1 || spo2Value > 100",
-            self.html,
-        )
-        self.assertIn("Math.max(2, gapEnd - gapStart)", self.html)
-        self.assertIn("Math.max(2, trailingEnd - trailingStart)", self.html)
-        self.assertIn("'No-signal / probe-out'", self.html)
 
     def test_event_band_legend_checkboxes_and_swatches(self):
         self.assertIn(
@@ -311,18 +254,6 @@ class TestViewerNoSignalAndEventBandToggles(unittest.TestCase):
             '<span class="dot" style="background:rgba(214,158,46,0.55)"></span>Pulse-rate events',
             self.html,
         )
-
-    def test_event_band_visibility_gating_and_listeners(self):
-        self.assertIn(
-            "var show = { spo2: true, heart_rate: true, desaturation_events: true, pulse_events: true };",
-            self.html,
-        )
-        self.assertIn("if (show.spo2 && show.desaturation_events)", self.html)
-        self.assertIn("if (show.heart_rate && show.pulse_events)", self.html)
-        self.assertIn("document.getElementById('showDesaturationEvents').addEventListener('change'", self.html)
-        self.assertIn("show.desaturation_events = changeEvent.target.checked; render();", self.html)
-        self.assertIn("document.getElementById('showPulseEvents').addEventListener('change'", self.html)
-        self.assertIn("show.pulse_events = changeEvent.target.checked; render();", self.html)
 
 
 if __name__ == "__main__":

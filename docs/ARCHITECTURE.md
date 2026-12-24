@@ -83,7 +83,7 @@ flowchart TD
 | :--- | :--- | :--- |
 | PO-400 Auto/Manual wire protocol | [PROTOCOL.md](PROTOCOL.md) (§0 walkthrough, §2 registry, §3.14 Manual) | `tests/fixtures/cli-exchange.trace.json`, `probe.trace.json`, `manual-download.trace.json` |
 | PO-250 protocol B / CMS50 matrix | [PROTOCOL_B.md](PROTOCOL_B.md), [CMS50_COMPATIBILITY.md](CMS50_COMPATIBILITY.md) | `tests/fixtures/cms50f37-download.trace.json`, `tests/test_protocol_b.py` |
-| `.SpO2` format, desaturation, HTML viewer | [SPO2_FORMAT.md](SPO2_FORMAT.md), [SPO2_ASSISTANT_CHECKS.md](SPO2_ASSISTANT_CHECKS.md) | `tests/test_desaturation_js_parity.py`, `tests/test_export_spo2.py` |
+| `.SpO2` format, desaturation, HTML viewer | [SPO2_FORMAT.md](SPO2_FORMAT.md), [SPO2_ASSISTANT_CHECKS.md](SPO2_ASSISTANT_CHECKS.md) | `tests/test_desaturation_js_parity.py`, `tests/test_spo2_viewer_js.py`, `tests/test_export_spo2.py` |
 | Wizard GUI design & implementation | [WIZARD_UI.md](WIZARD_UI.md) | `fiedle400/wizard.py`, `fiedle400/wizard_gui.py`, `scripts/wizard_gui_mockup.py` |
 | Testing, verification, DoD, reviews | [.agents/supernature.md](../.agents/supernature.md), [.agents/rules/code-review-standards.md](../.agents/rules/code-review-standards.md) | `tests/hwsim.py`, `tests/test_hwsim_realtrace.py` |
 | Packaging, versioning, release gates | [PACKAGING.md](PACKAGING.md), [RELEASE_PLAN.md](RELEASE_PLAN.md) (§1–§2), [WINDOWS_TESTING.md](WINDOWS_TESTING.md) | `scripts/bump_version.py`, `.github/workflows/build-release.yml` |
