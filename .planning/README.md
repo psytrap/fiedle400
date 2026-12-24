@@ -5,14 +5,12 @@
 - **Roadmap:** Active below (sync on close).
 
 ## Roadmap
-- **Next to execute:** `P135` — protocol & engine cleanup
-- **Codebase, CI & test hardening:** `P135`, `P136`
 - **Other PO-x00 models:** `P061`, `P102`, `P108`, `P109`
 - **HTML viewer features & architecture:** `P023`, `P024`, `P045`, `P056`, `P058`, `P060`, `P067`, `P069`, `P076`
 - **Manual-mode & erase protocol:** `P072`, `P073`, `P074`, `P082`, `P085`
 - **SpO2 Assistant validation & decode coverage:** `P021`, `P035`, `P070`
 - **Release / CI infra debt:** `P053`
-- **Process & docs:** `P059`, `P107`, `P137`
+- **Process & docs:** `P059`, `P107`
 - **Long end:** `P071`, `P078`, `P080`, `P091`, `P119`
 
 ## Open Plans
@@ -48,9 +46,6 @@
 | [P108](P108-po300-bluetooth-support.md) | PO-300 Bluetooth support |
 | [P109](P109-po250-owner-confirmation.md) | An owner of a real PO-250 confirms a download |
 | [P119](P119-hardware-emulator-bluetooth-hid.md) | Hardware emulator over Bluetooth and over USB HID |
-| [P135](P135-protocol-engine-cleanup.md) | Protocol & engine cleanup (`P132` follow-up) |
-| [P136](P136-packaging-ci-test-hardening.md) | Packaging, CI & test hardening (`P132` follow-up) |
-| [P137](P137-docs-protocol-nomenclature.md) | Harmonize Protocol A vs C nomenclature across docs (`P132` follow-up) |
 | `P138` | *(next ID)* |
 
 ## Plan Template

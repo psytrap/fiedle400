@@ -108,7 +108,7 @@ def get_usb_sysfs_info(device_path: str) -> Tuple[Optional[str], Optional[str], 
     real_path = os.path.realpath(sysfs_device_directory)
     current = real_path
     
-    manufacturer, prod, bus_id = None, None, None
+    manufacturer, product, bus_id = None, None, None
     
     # Traverse parent directory tree
     for _ in range(6):
@@ -116,7 +116,7 @@ def get_usb_sysfs_info(device_path: str) -> Tuple[Optional[str], Optional[str], 
             break
             
         manufacturer_file = os.path.join(current, "manufacturer")
-        prod_file = os.path.join(current, "product")
+        product_file = os.path.join(current, "product")
         
         if os.path.exists(manufacturer_file) and manufacturer is None:
             try:
@@ -125,23 +125,23 @@ def get_usb_sysfs_info(device_path: str) -> Tuple[Optional[str], Optional[str], 
             except Exception:
                 pass
                 
-        if os.path.exists(prod_file) and prod is None:
+        if os.path.exists(product_file) and product is None:
             try:
-                with open(prod_file, "r") as manufacturer_handle:
-                    prod = manufacturer_handle.read().strip()
+                with open(product_file, "r") as product_handle:
+                    product = product_handle.read().strip()
             except Exception:
                 pass
                 
-        if manufacturer and prod:
+        if manufacturer and product:
             bus_id = os.path.basename(current)
             break
-        elif manufacturer or prod:
+        elif manufacturer or product:
             if bus_id is None:
                 bus_id = os.path.basename(current)
             
         current = os.path.dirname(current)
 
-    return manufacturer, prod, bus_id
+    return manufacturer, product, bus_id
 
 
 class LinuxHidrawBackend:
@@ -200,13 +200,13 @@ class LinuxHidrawBackend:
 
     def get_descriptor_info(self) -> dict:
         """Extracts USB device descriptor and sysfs metadata on Linux."""
-        sysfs_manufacturer, sysfs_prod, sysfs_bus = None, None, None
+        sysfs_manufacturer, sysfs_product, sysfs_bus = None, None, None
         hid_id = None
         hid_name = None
         vid_hex, pid_hex = None, None
 
         if self.device_path and os.path.exists(self.device_path):
-            sysfs_manufacturer, sysfs_prod, sysfs_bus = get_usb_sysfs_info(self.device_path)
+            sysfs_manufacturer, sysfs_product, sysfs_bus = get_usb_sysfs_info(self.device_path)
             node_name = os.path.basename(self.device_path)
             uevent_file = os.path.join(SYSFS_HIDRAW_ROOT, node_name, "device", "uevent")
             if os.path.exists(uevent_file):
@@ -226,11 +226,11 @@ class LinuxHidrawBackend:
                 vid_hex, pid_hex = parts[1], parts[2]
 
         clean_manufacturer = sysfs_manufacturer.strip() if (sysfs_manufacturer and sysfs_manufacturer.strip()) else None
-        clean_prod = sysfs_prod.strip() if (sysfs_prod and sysfs_prod.strip()) else (hid_name.strip() if (hid_name and hid_name.strip()) else None)
+        clean_product = sysfs_product.strip() if (sysfs_product and sysfs_product.strip()) else (hid_name.strip() if (hid_name and hid_name.strip()) else None)
 
         return {
             "manufacturer": clean_manufacturer,
-            "product": clean_prod,
+            "product": clean_product,
             "serial_number": None,
             "release_number": None,
             "bus_path": sysfs_bus,
@@ -329,12 +329,12 @@ class HidBackend:
                         matched_list = entries
                         self._enum_info = self._entry_for_path(entries)
                         break
-            except Exception as e:
+            except Exception as error:
                 # A hidapi that cannot load its native library fails here. Keep
                 # going (the explicit-path case below may still work) but hold
                 # the error: reporting it as "no device found" sends people
                 # hunting for a cable when the real fault is the install.
-                enumerate_error = e
+                enumerate_error = error
 
             if hasattr(hid, "Device"):
                 # ctypes hid package (apmorton/pyhidapi)
@@ -377,10 +377,10 @@ class HidBackend:
             self._device = device
             self.device_path = connected_path or f"hid:{VENDOR_ID_HEX}:{PRODUCT_ID_HEX}"
             return self.device_path
-        except Exception as e:
-            if isinstance(e, RuntimeError):
+        except Exception as error:
+            if isinstance(error, RuntimeError):
                 raise
-            raise RuntimeError(f"Failed to open HID device via 'hid': {e}") from e
+            raise RuntimeError(f"Failed to open HID device via 'hid': {error}") from error
 
     def is_connected(self) -> bool:
         return self._device is not None
@@ -409,7 +409,7 @@ class HidBackend:
     def get_descriptor_info(self) -> dict:
         """Extracts USB device descriptor metadata via import hid."""
         manufacturer = None
-        prod = None
+        product = None
         serial = None
         release = None
         bus_path = None
@@ -420,7 +420,7 @@ class HidBackend:
         if hasattr(self, "_enum_info") and self._enum_info:
             info = self._enum_info
             manufacturer = info.get("manufacturer_string")
-            prod = info.get("product_string")
+            product = info.get("product_string")
             serial = info.get("serial_number")
             release = info.get("release_number")
             if "interface_number" in info:
@@ -437,11 +437,11 @@ class HidBackend:
                         manufacturer = self._device.get_manufacturer_string()
                     elif hasattr(self._device, "manufacturer"):
                         manufacturer = self._device.manufacturer
-                if not prod:
+                if not product:
                     if hasattr(self._device, "get_product_string"):
-                        prod = self._device.get_product_string()
+                        product = self._device.get_product_string()
                     elif hasattr(self._device, "product"):
-                        prod = self._device.product
+                        product = self._device.product
                 if not serial:
                     if hasattr(self._device, "get_serial_number_string"):
                         serial = self._device.get_serial_number_string()
@@ -451,7 +451,7 @@ class HidBackend:
                 pass
 
         clean_manufacturer = manufacturer.strip() if (manufacturer and isinstance(manufacturer, str) and manufacturer.strip()) else None
-        clean_prod = prod.strip() if (prod and isinstance(prod, str) and prod.strip()) else None
+        clean_product = product.strip() if (product and isinstance(product, str) and product.strip()) else None
         clean_serial = serial.strip() if (serial and isinstance(serial, str) and serial.strip()) else None
 
         release_text = None
@@ -460,12 +460,12 @@ class HidBackend:
 
         return {
             "manufacturer": clean_manufacturer,
-            "product": clean_prod,
+            "product": clean_product,
             "serial_number": clean_serial,
             "release_number": release_text,
             "bus_path": bus_path,
             "hid_id": f"0003:{vid_hex}:{pid_hex}" if (vid_hex and pid_hex) else None,
-            "hid_name": clean_prod,
+            "hid_name": clean_product,
             "vid_hex": vid_hex,
             "pid_hex": pid_hex,
             "metadata_source": "USB HID Descriptors (import hid)",
@@ -543,8 +543,8 @@ class PulsoxHidDevice:
             except Exception:
                 raise permission_error from None
             self.backend_name, self._backend, self.device_path = "serial", serial_backend, path
-        except RuntimeError as e:
-            if not (self._auto_backend and str(e).startswith("No ")):  # no HID device, not a broken one
+        except RuntimeError as error:
+            if not (self._auto_backend and str(error).startswith("No ")):  # no HID device, not a broken one
                 raise
             if not serial_port.find_serial_candidates():
                 raise

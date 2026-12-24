@@ -63,7 +63,7 @@ class FakeEngine:
     def __init__(self, device, sessions=None, protocol_name="po400", model="50F", erase_ok=True, set_time_ok=True):
         self.device = device
         self.protocol = protocol_name
-        self.sessions = list(sessions) if sessions is not None else _make_sessions()
+        self.sessions = sessions if sessions is not None else _make_sessions()
         self.model = model
         self.erase_ok = erase_ok
         self.set_time_ok = set_time_ok
@@ -114,7 +114,7 @@ class FakeEngine:
     def clear_memory(self, session_id=0, debug=0):
         self.clear_calls.append(session_id)
         if self.erase_ok:
-            self.sessions = []
+            self.sessions.clear()
         return self.erase_ok
 
     def set_rtc_time(self, target_date_time, debug=0):
@@ -323,6 +323,7 @@ class TestWizardController(WizardControllerTestBase):
         erase_ok, refreshed = controller.delete_all_recordings()
         self.assertTrue(erase_ok)
         self.assertTrue(refreshed.connected)
+        self.assertEqual(refreshed.sessions, [])
         self.assertEqual(engine_holder[1].clear_calls, [0])
 
     def test_delete_all_recordings_closes_engine_before_scan_when_erase_unsupported(self):
@@ -426,29 +427,7 @@ class TestWizardController(WizardControllerTestBase):
         self.assertIn("00:00:01", html_content)
 
 
-class TestCliUiDispatch(WizardControllerTestBase):
-    def test_default_ui_launches_gui(self):
-        from fiedle400 import wizard_gui
-
-        args = mock.MagicMock()
-        with mock.patch.object(wizard_gui, "run_wizard_gui", return_value=0) as mock_gui:
-            self.assertEqual(cli.run_default_ui(args), 0)
-        mock_gui.assert_called_once_with(args)
-
-    def test_gui_unavailable_prints_cli_hint_and_exits_1(self):
-        from fiedle400 import wizard_gui
-
-        args = mock.MagicMock()
-        output = io.StringIO()
-        with mock.patch.object(
-            wizard_gui, "run_wizard_gui", side_effect=wizard_gui.GuiUnavailableError("no display")
-        ), contextlib.redirect_stdout(output):
-            exit_code = cli.run_default_ui(args)
-        self.assertEqual(exit_code, 1)
-        self.assertIn("GUI unavailable", output.getvalue())
-        self.assertIn("fiedle400 --help", output.getvalue())
-        self.assertNotIn("Traceback", output.getvalue())
-
+class TestCliConfigUsername(WizardControllerTestBase):
     def test_config_command_sets_and_shows_username(self):
         args_set = mock.MagicMock(workdir=None, username="Alice")
         output = io.StringIO()

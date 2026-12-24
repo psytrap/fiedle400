@@ -51,3 +51,9 @@ For layer contracts and routing see [ARCHITECTURE.md](ARCHITECTURE.md); for hard
 - **Decision:** Retain legacy `PO400_*` environment variables, first-read `po400/config.json` settings migration in [config.py](../fiedle400/config.py), and the [serial_engine.py](../fiedle400/serial_engine.py) re-export module.
 - **Why:** Preserves upgrades and existing scripts from before the `po400` -> `fiedle400` rename and the `engine/` package split without breaking users.
 - **Consequence:** New internal code must import `fiedle400.engine` directly (not `fiedle400.serial_engine`) and prefer `FIEDLE400_*` environment variables.
+
+## D-09: Canonical Protocol A / B / C Nomenclature
+
+- **Decision:** Use one consistent three-protocol naming scheme across all docs and code comments: **Protocol A** = Legacy CMS50 (19200 8O1, older CMS50D+/E, unsupported); **Protocol B** = Contec V7.0 / CMS50F v3.7 (115200 8N1, `0x7D 0x81`, PO-250 read-only, [PROTOCOL_B.md](PROTOCOL_B.md)); **Protocol C** = PO-400 / SpO2 Assistant (USB HID `28E9:028A` or 115200 serial, `0x9D`/`0xED`, [PROTOCOL.md](PROTOCOL.md)).
+- **Why:** Matches [CMS50_COMPATIBILITY.md](CMS50_COMPATIBILITY.md) §1, [PROTOCOL_B.md](PROTOCOL_B.md), and Contec/OSCAR history, eliminating the collision where `README.md` and `ARCHITECTURE.md` previously called PO-400's protocol "Protocol A".
+- **Consequence:** Never refer to the PO-400 protocol as "Protocol A".

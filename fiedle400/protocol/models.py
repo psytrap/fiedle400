@@ -12,16 +12,6 @@ class Framing(IntEnum):
     HEADER_BYTE_0 = 0x7D
     HEADER_BYTE_1 = 0x81
     PADDING_BYTE = 0x80
-    SESSION_INDEX_HEADER = 0xEC  # Response report header byte for stored session index metadata
-    MAX_SESSION_SLOTS = 32       # Maximum stored session slot capacity in device EEPROM/Flash
-
-
-# --- Protocol Timing Constants ---
-# Microcontrollers over USB HID require small delays between writes to flush output buffers
-# and allow report state machines to transition without packet drops.
-HID_POLL_INTERVAL_SECONDS = 0.002   # 2ms poll interval to avoid high CPU utilization during HID reads
-HID_READ_TIMEOUT_SECONDS = 0.25     # 250ms maximum timeout when waiting for a specific HID response packet
-COMMAND_ACK_DELAY_SECONDS = 0.05    # 50ms settling time after issuing command reports before reading ACKs
 
 
 class Opcode(IntEnum):

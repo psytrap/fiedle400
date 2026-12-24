@@ -210,15 +210,19 @@ class SerialPacketDetector:
     ) -> DecodedPacket:
         """Fallback decoder for single-sample header / legacy stored subframes."""
         status_text = decode_status_flags(flags)
+        # Bit 4 (0x10) or low nibble 0x0F marks probe-out in legacy single-sample headers.
         is_probe_out = bool(flags & 0x10) or (flags & 0x0F == 0x0F)
 
         if sequence == 0:
+            # Legacy single-sample offsets: SpO2 = byte[5] - 18 (valid 30..100 -> raw 48..118),
+            # HR = byte[9] - 56 (valid 25..250 -> raw 81..306).
             spo2_value = (chunk[5] - 18) if (48 <= chunk[5] <= 118 and not is_probe_out) else None
             heart_rate_value = (chunk[9] - 56) if (81 <= chunk[9] <= 306) else None
             ppg_wave = 0
         else:
             spo2_value = None
             heart_rate_value = None
+            # 12-bit PPG waveform sample packed across byte[8] (high 8 bits) and byte[9] high nibble.
             ppg_wave = (chunk[8] << 4) | (chunk[9] >> 4)
 
         spo2_valid = spo2_value is not None and 30 <= spo2_value <= 100

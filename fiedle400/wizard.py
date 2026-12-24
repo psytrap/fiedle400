@@ -17,8 +17,7 @@ from fiedle400.hid_driver import PulsoxHidDevice
 from fiedle400.protocol.hardware import HID_USB_IDS
 
 NOT_REPORTED = "not reported by the device"
-ERASE_REFUSED = device_helpers.ERASE_REFUSED
-PROJECT_URL = device_helpers.PROJECT_URL
+STATUS_NOT_DETECTED = "Not detected — plug in USB and turn device on"
 
 
 @dataclass
@@ -68,13 +67,7 @@ class DownloadOutcome:
     error_message: Optional[str] = None
 
 
-def format_duration_clock(total_seconds: int) -> str:
-    """Format seconds as HH:MM:SS for the wizard recordings table and progress view."""
-    clamped = max(0, int(total_seconds))
-    hours = clamped // 3600
-    minutes = (clamped % 3600) // 60
-    seconds = clamped % 60
-    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+format_duration_clock = export.format_elapsed_timestamp
 
 
 def format_session_start(session: protocol.SessionInfo) -> str:
@@ -190,7 +183,7 @@ class WizardController:
         except Exception:
             return DeviceState(
                 connected=False,
-                status_text="Not detected — plug in USB and turn device on",
+                status_text=STATUS_NOT_DETECTED,
                 username=username,
             )
 
@@ -206,7 +199,7 @@ class WizardController:
         except Exception:
             return DeviceState(
                 connected=False,
-                status_text="Not detected — plug in USB and turn device on",
+                status_text=STATUS_NOT_DETECTED,
                 username=username,
             )
         finally:
@@ -228,12 +221,8 @@ class WizardController:
 
         clock_text = rtc_time_text if (rtc_time_text and rtc_time_text != "N/A") else NOT_REPORTED
         model_text = protocol.describe_model(hardware_id, protocol_name)
-        model_warning = ""
-        if not protocol.is_known_model(hardware_id, protocol_name):
-            model_warning = (
-                "This model has not been tested with fiedle400 yet. Downloading should work "
-                f"but is unconfirmed; please send the output of 'fiedle400 info' to {PROJECT_URL}/issues"
-            )
+        model_lines = device_helpers.model_lines(device, hardware_id)
+        model_warning = model_lines[1] if len(model_lines) > 1 else ""
 
         return DeviceState(
             connected=True,

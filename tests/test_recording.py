@@ -32,7 +32,7 @@ CLOCKLESS_RECORDS = [
 
 
 def _strip(records):
-    return [{k: record[k] for k in ("timestamp", "spo2", "heart_rate", "flags")} for record in records]
+    return [{key: record[key] for key in ("timestamp", "spo2", "heart_rate", "flags")} for record in records]
 
 
 class TestReaders(unittest.TestCase):

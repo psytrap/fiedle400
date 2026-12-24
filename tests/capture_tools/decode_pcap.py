@@ -27,7 +27,7 @@ from typing import List, Dict, Any, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
 from fiedle400.protocol import Parsers
-from fiedle400.serial_engine import SerialPacketDetector, SerialByteStreamBuffer
+from fiedle400.engine import SerialPacketDetector, SerialByteStreamBuffer
 
 
 def parse_pcap_file(filepath: str) -> List[Tuple[int, bytes]]:
@@ -115,15 +115,17 @@ def decode_pcap_reports(reports: List[Tuple[int, bytes]]) -> Tuple[List[Dict[str
             except Exception:
                 pass
 
-    # 2. Assemble continuous serial byte stream from Endpoint 0x81 / 0x01 HID IN payloads
-    buffer = SerialByteStreamBuffer()
-    for endpoint, report in reports:
-        if endpoint in (0x81, 0x01):
-            buffer.write(report)
+    # 2. Assemble continuous serial byte stream from Endpoint 0x81 (USB IN) payloads only
+    in_reports = [report for endpoint, report in reports if endpoint == 0x81]
+    total_in_bytes = sum(len(report) for report in in_reports)
+    buffer = SerialByteStreamBuffer(max_capacity=max(65536, total_in_bytes))
+    for report in in_reports:
+        buffer.write(report)
 
     base_timestamp = current_timestamp or datetime.now()
 
-    # 3. Decode 30-byte stream units using SerialPacketDetector
+    # 3. Decode 30-byte stream units using a fresh SerialPacketDetector state
+    SerialPacketDetector.reset_decoder_state()
     events = SerialPacketDetector.detect_and_decode_stream(buffer, base_timestamp=base_timestamp)
 
     active_spo2 = None

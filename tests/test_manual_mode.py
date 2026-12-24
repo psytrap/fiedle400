@@ -86,10 +86,10 @@ class ManualFlow(base.FlowCase):
 
 class TestManualSessions(ManualFlow):
     def test_lists_the_manual_recording_when_the_auto_list_is_empty(self):
-        (spo2_values,) = self.engine.list_sessions()
-        self.assertTrue(spo2_values.manual)
-        self.assertEqual((spo2_values.session_id, spo2_values.record_count, spo2_values.duration_text), (1, 59, "59s"))
-        self.assertEqual(spo2_values.timestamp.isoformat(), "2026-10-15T19:34:16")
+        (session,) = self.engine.list_sessions()
+        self.assertTrue(session.manual)
+        self.assertEqual((session.session_id, session.record_count, session.duration_text), (1, 59, "59s"))
+        self.assertEqual(session.timestamp.isoformat(), "2026-10-15T19:34:16")
         self.assertEqual(self.keys_sent(), [("unlock",), (0x9C, 0x80), (0x9C, 1), (0xA0, 0)])
 
 

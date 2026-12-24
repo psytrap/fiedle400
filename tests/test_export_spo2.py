@@ -173,14 +173,17 @@ class TestExportSpO2(unittest.TestCase):
             self.assertTrue(content.strip().startswith("["))
 
     def test_export_records_default_filename(self):
-        saved_path = export_records(self.sample_records, output_filename=None, format="spo2")
-        try:
-            self.assertTrue(os.path.exists(saved_path))
-            self.assertTrue(os.path.basename(saved_path).startswith("fiedle400_all_sessions_"))
-            self.assertTrue(saved_path.endswith(".spo2"))
-        finally:
-            if os.path.exists(saved_path):
-                os.remove(saved_path)
+        original_cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            os.chdir(temporary_directory)
+            try:
+                saved_path = export_records(self.sample_records, output_filename=None, format="spo2")
+                self.assertTrue(os.path.exists(saved_path))
+                self.assertEqual(os.path.dirname(saved_path), os.path.abspath(temporary_directory))
+                self.assertTrue(os.path.basename(saved_path).startswith("fiedle400_all_sessions_"))
+                self.assertTrue(saved_path.endswith(".spo2"))
+            finally:
+                os.chdir(original_cwd)
 
     def test_export_records_unsupported_format(self):
         with self.assertRaises(ValueError):

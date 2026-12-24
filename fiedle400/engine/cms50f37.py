@@ -12,7 +12,7 @@ against a PO-250), and replayed against a real CMS50F 3.7 download by SpO2 Assis
 
 import time
 from datetime import timedelta
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Collection, Dict, List, Optional, Tuple, Union
 
 from ..export import format_elapsed_timestamp
 from ..protocol import DeviceInfo, SessionInfo
@@ -90,7 +90,7 @@ class Cms50F37Engine:
             if int(debug) >= 2:
                 print("[DEBUG IN] protocol B: dropped a stale reply")
 
-    def _ask(self, opcode: int, want: int, session: int = 0, user: int = 0, count: int = 1,
+    def _ask(self, opcode: int, want: Union[int, Collection[int]], session: int = 0, user: int = 0, count: int = 1,
              debug: Union[bool, int] = 0) -> Frames:
         wanted = set(want) if isinstance(want, (set, frozenset, tuple, list)) else {want}
         self._drop_stale_frames(debug=debug)

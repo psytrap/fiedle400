@@ -36,7 +36,6 @@ REPLY_DATA_PI = 0x09
 REPLY_COUNT = 0x0A
 REPLY_HELLO = 0x0C
 REPLY_DATA = 0x0F
-REPLY_USER_COUNT = 0x10
 REPLY_TIME = 0x12
 
 BYTES_PER_SAMPLE = 2  # A4 counts bytes; one (SpO2, pulse) sample per second (kaivol, capture)

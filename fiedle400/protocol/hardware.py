@@ -64,9 +64,6 @@ def is_known_model(model_string: Optional[str], protocol: str = "po400") -> bool
     return bool(model_string) and model_string.strip().upper() in MODEL_STRINGS
 
 
-HARDWARE_PROFILES = KNOWN_DEVICES
-
-
 def decode_usb_vid_pid(vid_hex: str, pid_hex: str) -> Tuple[str, str]:
     """Decodes a USB Vendor & Product ID (VID:PID) into known pulse oximeter hardware architecture.
     

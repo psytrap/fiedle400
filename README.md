@@ -101,7 +101,7 @@ For dev `.venv` setup, pre-flight long-recording simulation, wire capture (`test
 
 - [docs/WIZARD_UI.md](docs/WIZARD_UI.md) — GUI wizard screen specification and screenshots
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Architecture, layer contracts, device/protocol matrix, and doc router
-- [docs/PROTOCOL.md](docs/PROTOCOL.md) — PO-400 / PO-300 wire protocol (Protocol A)
+- [docs/PROTOCOL.md](docs/PROTOCOL.md) — PO-400 / PO-300 wire protocol (Protocol C)
 - [docs/PROTOCOL_B.md](docs/PROTOCOL_B.md) — PO-250 wire protocol (Protocol B)
 - [docs/SPO2_FORMAT.md](docs/SPO2_FORMAT.md) — Binary `.SpO2` file format specification
 - [docs/CMS50_COMPATIBILITY.md](docs/CMS50_COMPATIBILITY.md) — Contec CMS50 compatibility matrix

@@ -86,29 +86,6 @@ class TestProtocol(unittest.TestCase):
         (session,) = Parsers.parse_session_index(report_ec)
         self.assertEqual((session.raw_samples, session.record_count, session.stored_duration_seconds), (243, 243, 243))
 
-    def test_parsers_hid_chunks(self):
-        chunk0 = [0xF0, 0x00, 0x10, 85, 0, 0]
-        chunk1 = [0xF0, 0x01, 0x10, 72, 98, 0]
-        raw_report = bytes(chunk0 + chunk1)
-        now = datetime.now()
-
-        datapoints, latest_spo2, latest_heart_rate, latest_ppg = Parsers.parse_hid_chunks(raw_report, now)
-        self.assertEqual(len(datapoints), 2)
-        self.assertEqual(latest_spo2, 98)
-        self.assertEqual(latest_heart_rate, 72)
-        self.assertEqual(latest_ppg, 85)
-
-    def test_parsers_stored_data_frames(self):
-        frame = bytes([0x81, 98, 72])
-        now = datetime.now()
-        datapoints = Parsers.parse_stored_data_frames(frame, now)
-        self.assertEqual(len(datapoints), 1)
-        self.assertEqual(datapoints[0].spo2, 98)
-
-        finger_off_frame = bytes([0xA0, 98, 72])
-        finger_off_points = Parsers.parse_stored_data_frames(finger_off_frame, now)
-        self.assertEqual(len(finger_off_points), 0)
-
     def test_commands_session_data(self):
         command = Commands.session_data(0x04, 0x01, 0x01)
         self.assertEqual(len(command), 64)
@@ -132,10 +109,10 @@ class TestProtocol(unittest.TestCase):
         self.assertEqual(command_block[1], 0x04)
         self.assertEqual(command_block[2], 0x01)
 
-        command_finish = Commands.storage_finalize()
-        self.assertEqual(len(command_finish), 64)
-        self.assertEqual(command_finish[0], 0x9D)
-        self.assertEqual(command_finish[1], 0x7F)
+        command_delete = Commands.delete_all()
+        self.assertEqual(len(command_delete), 64)
+        self.assertEqual(command_delete[0], 0x9D)
+        self.assertEqual(command_delete[1], 0x7F)
 
 
 
@@ -195,20 +172,6 @@ class TestProtocol(unittest.TestCase):
 
         empty_session = SessionInfo(session_id=0, user_id=1, record_count=0)
         self.assertEqual(empty_session.duration_text, "0s")
-
-    def test_parsers_stored_download_block(self):
-        # 0xED 0x04 report: Byte 5 = 115 (SpO2 = 115 - 18 = 97%), Byte 9 = 114 (HR = 114 - 56 = 58)
-        report = bytes([0xED, 0x04, 0x01, 0, 0, 115, 0, 0x00, 0, 114] + [0]*54)
-        data_points = Parsers.parse_stored_block(report)
-        self.assertEqual(len(data_points), 1)
-        self.assertEqual(data_points[0].spo2, 97)
-        self.assertEqual(data_points[0].heart_rate, 58)
-        self.assertEqual(data_points[0].status_flags, 0x00)
-
-        # Test out-of-bounds invalid block
-        invalid_report = bytes([0xED, 0x04, 0x01, 0, 0, 1, 0, 0x00, 10, 10] + [0]*54)
-        invalid_points = Parsers.parse_stored_block(invalid_report)
-        self.assertEqual(len(invalid_points), 0)
 
     def test_decode_ed_subframes_real_hardware_payload(self):
         first_subframe = bytes.fromhex("ed040100000300007672333322222333332333333333333322223222211e")

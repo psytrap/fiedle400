@@ -548,6 +548,8 @@ def build_viewer_html(records, username=None):
     Escapes `<` in the JSON so a value can never prematurely close the
     `<script>` tag it's embedded in -- defensive; none of this data can
     contain it today, but it costs nothing to not depend on that staying true.
+    When `username` is non-empty, it is stored as metadata in the inline
+    `spo2-events` JSON block (reserved for future viewer display, P058).
     """
     # One entry per elapsed second (T-022): the chart places records by list index and the
     # event detector treats neighbours as one second apart, so a pause between two stored

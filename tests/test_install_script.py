@@ -93,6 +93,49 @@ class TestInstall(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("FIEDLE400_BIN", result.stderr)
 
+    def test_default_install_copies_sibling_binary_and_creates_desktop_entry(self):
+        bundle_directory = os.path.join(self.temp_directory, "release-bundle")
+        os.makedirs(bundle_directory)
+        copied_script = os.path.join(bundle_directory, "install.sh")
+        shutil.copy2(SCRIPT, copied_script)
+        self._write_file(os.path.join(bundle_directory, "fiedle400"), "release-binary")
+        udev_script = self._write_file(os.path.join(bundle_directory, "fiedle400_setup-udev.sh"), "#!/bin/sh\n")
+
+        result = self._run_install(script_path=copied_script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+
+        installed_binary = os.path.join(self.home, ".local", "bin", "fiedle400")
+        with open(installed_binary, "r", encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "release-binary")
+        self.assertTrue(os.stat(installed_binary).st_mode & stat.S_IXUSR)
+
+        work_directory = os.path.join(self.home, "Documents", "fiedle400")
+        self.assertTrue(os.path.isdir(work_directory))
+
+        desktop_file = os.path.join(self.home, ".local", "share", "applications", "fiedle400.desktop")
+        self.assertTrue(os.stat(desktop_file).st_mode & stat.S_IXUSR)
+        with open(desktop_file, "r", encoding="utf-8") as handle:
+            desktop_content = handle.read()
+        self.assertIn(f'Exec="{installed_binary}"', desktop_content)
+        self.assertIn(f"Path={work_directory}", desktop_content)
+        self.assertIn("Terminal=false", desktop_content)
+
+        self.assertIn("not on your PATH yet", result.stdout)
+        self.assertIn(f"sudo {udev_script}", result.stdout)
+        self.assertIn("fiedle400 selftest", result.stdout)
+
+    def test_default_install_fails_without_sibling_or_override(self):
+        empty_directory = os.path.join(self.temp_directory, "empty-bundle")
+        os.makedirs(empty_directory)
+        copied_script = os.path.join(empty_directory, "install.sh")
+        shutil.copy2(SCRIPT, copied_script)
+
+        result = self._run_install(script_path=copied_script)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Cannot find a 'fiedle400' binary", result.stderr)
+        self.assertIn("FIEDLE400_BIN", result.stderr)
+
 
 @unittest.skipUnless(shutil.which("sh") and sys.platform != "win32", "needs a POSIX sh")
 class TestUninstall(unittest.TestCase):

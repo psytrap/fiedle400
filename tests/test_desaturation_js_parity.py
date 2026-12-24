@@ -28,13 +28,13 @@ var fs = require('fs');
 var block = process.argv[1];
 var port = new Function(block + '; return {detectEvents: detectEvents, summarizeEvents: summarizeEvents, summarizePulse: summarizePulse, PULSE_HIGH: PULSE_HIGH, PULSE_INVALID: PULSE_INVALID};')();
 var cases = JSON.parse(fs.readFileSync(0, 'utf8'));
-var out = cases.map(function (c) {
-  if (c.pulse) {
-    var pe = port.detectEvents(c.spo2, c.drop, c.min_time, port.PULSE_HIGH, port.PULSE_INVALID);
-    return {events: pe, summary: port.summarizePulse(c.spo2, pe)};
+var out = cases.map(function (testCase) {
+  if (testCase.pulse) {
+    var pulseEvents = port.detectEvents(testCase.spo2, testCase.drop, testCase.min_time, port.PULSE_HIGH, port.PULSE_INVALID);
+    return {events: pulseEvents, summary: port.summarizePulse(testCase.spo2, pulseEvents)};
   }
-  var events = port.detectEvents(c.spo2, c.drop, c.min_time);
-  return {events: events, summary: port.summarizeEvents(c.spo2, events, c.criteria)};
+  var events = port.detectEvents(testCase.spo2, testCase.drop, testCase.min_time);
+  return {events: events, summary: port.summarizeEvents(testCase.spo2, events, testCase.criteria)};
 });
 process.stdout.write(JSON.stringify(out));
 """

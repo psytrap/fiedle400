@@ -12,13 +12,11 @@ class StorageSubcommand(IntEnum):
     """Storage Transfer Sub-commands for 0x9D Reports."""
     INIT = 0x02
     READ_BLOCK = 0x04
-    FINALIZE = 0x7F
 
 
 # Legacy Storage Subcommand Aliases
 SUBCOMMAND_STORAGE_INIT = StorageSubcommand.INIT
 SUBCOMMAND_STORAGE_READ_BLOCK = StorageSubcommand.READ_BLOCK
-SUBCOMMAND_STORAGE_FINALIZE = StorageSubcommand.FINALIZE
 
 
 def build_hid_command(command_code: int, args: Optional[List[int]] = None) -> bytes:
@@ -55,12 +53,10 @@ def build_session_data_command(sub_command: int, block_id: int, session_id: int)
     """
     if sub_command == SUBCOMMAND_STORAGE_INIT:
         command = [0x9D, 0x02, 0x7F, 0x7F, 0x7F, 0x00, 0x00, 0x00, 0x1C]
-    elif sub_command == SUBCOMMAND_STORAGE_FINALIZE:
-        command = [0x9D, 0x7F, 0x7F, 0x7F, 0x7F, 0x00, 0x00, 0x00, 0x19]
     else:
         # 7-bit fields and checksum, like every other command (T-113 #11).
         base = [0x9D, sub_command & 0x7F, block_id & 0x7F, 0x01, session_id & 0x7F, 0x00, 0x00, 0x00]
-        checksum = sum(base) & 0x7F
+        checksum = calculate_checksum_7bit(base)
         command = base + [checksum]
     
     command.extend([0x00] * (64 - len(command)))
@@ -116,16 +112,6 @@ def build_storage_init_command() -> bytes:
     return build_session_data_command(SUBCOMMAND_STORAGE_INIT, 0x7F, 0x7F)
 
 
-def build_read_spo2_block_command(session_id: int = 1) -> bytes:
-    """Builds the 64-byte 0x9D 0x04 0x01 report to request the SpO2 data block (Block 1)."""
-    return build_session_data_command(SUBCOMMAND_STORAGE_READ_BLOCK, 0x01, session_id)
-
-
-def build_read_pulse_block_command(session_id: int = 1) -> bytes:
-    """Builds the 64-byte 0x9D 0x04 0x02 report to request the Pulse Rate data block (Block 2)."""
-    return build_session_data_command(SUBCOMMAND_STORAGE_READ_BLOCK, 0x02, session_id)
-
-
 def build_segment_ack_command() -> bytes:
     """Builds the 64-byte 0x9D 0x02 non-destructive segment acknowledgment report."""
     return build_session_data_command(SUBCOMMAND_STORAGE_INIT, 0x7F, 0x7F)
@@ -156,21 +142,6 @@ def build_delete_entry_command(user_id: int, entry: int, series: int = 2) -> byt
     return bytes(command + [0x00] * (64 - len(command)))
 
 
-def build_storage_finalize_command() -> bytes:
-    """Old name for `build_delete_all_command` (the bytes were once read as a "finalize")."""
-    return build_delete_all_command()
-
-
-def build_select_session_command(session_id: int) -> bytes:
-    """Builds the 64-byte 0xA5 HID report to select an active session index slot."""
-    return build_hid_command(0xA5, [session_id & 0xFF, 0x00])
-
-
-def build_download_session_command(session_id: int) -> bytes:
-    """Builds the 64-byte 0xA6 HID report to initiate session download handshake."""
-    return build_hid_command(0xA6, [session_id & 0xFF, 0x00])
-
-
 def build_set_time_command(date_time: Optional[datetime] = None) -> bytes:
     """Builds a 64-byte 0x83 HID report to set the device Real-Time Clock (RTC)."""
     if date_time is None:
@@ -182,6 +153,7 @@ def build_set_time_command(date_time: Optional[datetime] = None) -> bytes:
     minute = date_time.minute
     second = date_time.second
     buffer = [0x83, year, month, day, hour, minute, second]
+    # Vendor SET_RTC framing (PROTOCOL.md §3.3): complement checksum (0x133 - sum) followed by 0x01 0x34 trailer.
     checksum = (0x133 - sum(buffer)) & 0xFF
     payload = buffer + [checksum, 0x01, 0x34]
     padding_length = 64 - len(payload)
@@ -245,18 +217,6 @@ class Commands:
         return build_segment_ack_command()
 
     @staticmethod
-    def read_spo2_block(session_id: int = 1) -> bytes:
-        return build_read_spo2_block_command(session_id)
-
-    @staticmethod
-    def read_pulse_block(session_id: int = 1) -> bytes:
-        return build_read_pulse_block_command(session_id)
-
-    @staticmethod
-    def storage_finalize() -> bytes:
-        return build_storage_finalize_command()
-
-    @staticmethod
     def delete_all() -> bytes:
         return build_delete_all_command()
 
@@ -271,11 +231,3 @@ class Commands:
     @staticmethod
     def set_time(date_time: Optional[datetime] = None) -> bytes:
         return build_set_time_command(date_time)
-
-    @staticmethod
-    def select_session(session_id: int) -> bytes:
-        return build_select_session_command(session_id)
-
-    @staticmethod
-    def download_session(session_id: int) -> bytes:
-        return build_download_session_command(session_id)

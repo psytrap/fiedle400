@@ -68,8 +68,8 @@ class TestWithoutMatplotlib(unittest.TestCase):
             "from fiedle400 import cli\n"
             "try:\n"
             "    cli.main(['view', '--help'])\n"
-            "except SystemExit as e:\n"
-            "    sys.exit(e.code)\n"
+            "except SystemExit as error:\n"
+            "    sys.exit(error.code)\n"
         )
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         environment = dict(os.environ, PYTHONPATH=root)

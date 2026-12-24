@@ -12,6 +12,7 @@ from typing import Callable, Optional
 
 from fiedle400 import __version__, console
 from fiedle400.wizard import (
+    STATUS_NOT_DETECTED,
     DeviceState,
     DownloadOutcome,
     DownloadProgress,
@@ -257,7 +258,7 @@ class WizardApp:
             except Exception:
                 result = DeviceState(
                     connected=False,
-                    status_text="Not detected — plug in USB and turn device on",
+                    status_text=STATUS_NOT_DETECTED,
                     username=self.controller.get_username(),
                 )
             scan_queue.put(result)

@@ -10,7 +10,7 @@ to bump them: [RELEASE_PLAN.md](RELEASE_PLAN.md).
 `fiedle400.spec`; no Python is needed on the user's machine. PyInstaller cannot
 cross-compile, so CI builds one binary per OS. The binary no longer bundles `matplotlib` (T-006:
 `plot` was replaced by the stdlib-only `view`, about 35 MB smaller). The workflow smoke-tests every
-binary (`--version`, `--help`, `config`).
+binary (`--version`, `--help`, `config`, `convert` on `demo.SpO2`, plus a headless `tkinter` bundling check on Linux).
 
 | Artifact | Built on | Contents |
 |---|---|---|
@@ -31,7 +31,7 @@ Binaries are unsigned (RELEASE_PLAN D1); the release notes explain SmartScreen.
   `[Y/n]` to add your user to the `dialout` group for USB-serial models (`PO-250`, `PO-300`).
   Verify afterwards with `fiedle400 selftest`.
 - Minimum: Ubuntu 22.04 LTS (psytrap, 2026-11-02). CI builds on `ubuntu-22.04` and runs the
-  packaged asset in a clean `ubuntu:22.04` container (`--version`, `--help`, `config`; T-050).
+  packaged asset in a clean `ubuntu:22.04` container (`--version`, `--help`, `config`, plus headless `tkinter` check; T-050).
 - No AppImage: the PyInstaller binary already runs on any distro, so AppImage adds nothing.
 
 ## Windows

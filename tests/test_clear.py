@@ -7,7 +7,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from hwsim import command_key  # noqa: E402
+from hwsim import VirtualClock, command_key  # noqa: E402
 import test_hwsim_linux as base  # noqa: E402
 import test_manual_mode as manual_base  # noqa: E402
 
@@ -38,7 +38,8 @@ class TestEraseReply(unittest.TestCase):
         reports = [bytes.fromhex("ef 00 00 00 00 00 00 6f ed 7f 7f 7f 7f 00 69") + bytes(49)]
         engine = SerialDeviceEngine.__new__(SerialDeviceEngine)
         engine.device = type("D", (), {"read_report": lambda self, size: reports.pop(0) if reports else b""})()
-        self.assertEqual(engine._erase_status(), 0)
+        with VirtualClock().patch():
+            self.assertEqual(engine._erase_status(), 0)
 
 
 class TestClear(base.FlowCase):
@@ -108,10 +109,6 @@ class TestClearManual(manual_base.ManualFlow):
 
     def test_clear_all_also_takes_the_manual_path(self):
         self.engine.clear_memory(0)
-        self.assertEqual(self.fake.destructive, [manual.delete_step(0), manual.delete_step(1)])
-
-    def test_a1_04_is_never_sent(self):
-        self.engine.clear_memory(1)
         self.assertEqual(self.fake.destructive, [manual.delete_step(0), manual.delete_step(1)])
 
 

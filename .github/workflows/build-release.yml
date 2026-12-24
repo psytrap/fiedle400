@@ -84,6 +84,33 @@ jobs:
           esac
           "$BIN" --help > /dev/null
           "$BIN" config > /dev/null
+          # Exercise recording, spo2_viewer, desaturation, and export inside the frozen bundle.
+          smoke_dir="$(mktemp -d)"
+          smoke_html="$smoke_dir/demo.html"
+          "$BIN" convert packaging/windows/demo.SpO2 -o "$smoke_html"
+          test -s "$smoke_html"
+          grep -qi "<!DOCTYPE html>" "$smoke_html"
+          rm -rf "$smoke_dir"
+          # Verify tkinter/wizard_gui are bundled (headless Linux cleanly reports no display,
+          # rather than "tkinter is not installed" or an unexpected traceback).
+          if [ "${{ matrix.os }}" = "linux" ]; then
+            set +e
+            gui_out=$(DISPLAY= "$BIN" 2>&1)
+            gui_rc=$?
+            set -e
+            echo "headless GUI check (exit $gui_rc): $gui_out"
+            case "$gui_out" in
+              *"tkinter is not installed"*|*"unexpected error"*)
+                echo "frozen binary failed tkinter/wizard_gui check" >&2
+                exit 1
+                ;;
+              *"GUI unavailable"*) ;;
+              *)
+                echo "unexpected headless GUI output: $gui_out" >&2
+                exit 1
+                ;;
+            esac
+          fi
 
       - name: Package Release Asset
         shell: bash
@@ -199,6 +226,22 @@ jobs:
           ./fiedle400 --version
           ./fiedle400 --help > /dev/null
           ./fiedle400 config > /dev/null
+          set +e
+          gui_out=$(DISPLAY= ./fiedle400 2>&1)
+          gui_rc=$?
+          set -e
+          echo "headless GUI check (exit $gui_rc): $gui_out"
+          case "$gui_out" in
+            *"tkinter is not installed"*|*"unexpected error"*)
+              echo "frozen binary failed tkinter/wizard_gui check on Ubuntu 22.04" >&2
+              exit 1
+              ;;
+            *"GUI unavailable"*) ;;
+            *)
+              echo "unexpected headless GUI output: $gui_out" >&2
+              exit 1
+              ;;
+          esac
           echo "runs on $(grep VERSION_ID /etc/os-release)"
 
   installer-windows:
@@ -330,8 +373,9 @@ jobs:
           # The installed binary must actually run, not merely exist.
           $out = & $installed --version
           Write-Host "installed binary reports: $out"
-          if ($out -notmatch "${{ steps.ver.outputs.version }}") {
-            throw "version mismatch: expected ${{ steps.ver.outputs.version }}, got '$out'"
+          $expectedVersion = "${{ steps.ver.outputs.version }}"
+          if ($out -notmatch [regex]::Escape($expectedVersion)) {
+            throw "version mismatch: expected $expectedVersion, got '$out'"
           }
           & $installed --help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "--help exited $LASTEXITCODE" }

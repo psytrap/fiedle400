@@ -1,8 +1,23 @@
+import os
+import sys
 import unittest
-from fiedle400.serial_engine import (
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from hwsim import VirtualClock  # noqa: E402
+
+from fiedle400.protocol import Commands  # noqa: E402
+from fiedle400.serial_engine import (  # noqa: E402
     SerialByteStreamBuffer,
     SerialPacketDetector,
 )
+
+
+class _TickingClock(VirtualClock):
+    """Virtual clock advancing 10 ms per time() read so mock-device polling loops finish instantly."""
+
+    def time(self) -> float:
+        self.now += 0.01
+        return self.now
 
 
 class TestSerialEngine(unittest.TestCase):
@@ -11,6 +26,9 @@ class TestSerialEngine(unittest.TestCase):
         # The detector keeps its series state across calls (T-113 #4), as the engine resets it
         # before every page; each test here starts a new series.
         SerialPacketDetector.reset_decoder_state()
+        clock_patch = _TickingClock().patch()
+        clock_patch.start()
+        self.addCleanup(clock_patch.stop)
 
     def test_byte_stream_buffer(self):
         buffer = SerialByteStreamBuffer(max_capacity=100)
@@ -144,12 +162,22 @@ class TestSerialEngine(unittest.TestCase):
 
     def test_clear_memory_engine_mock(self):
         from fiedle400.serial_engine import SerialDeviceEngine
+        session_entry = bytes([0xEC, 0x40, 0x01, 0x01, 26, 9, 5, 14, 0, 0, 10, 0] + [0] * 52)
+        erase_done = bytes([0xED, 0x7F, 0x7F, 0x7F, 0x7F, 0x00, 0x69] + [0] * 57)
         mock_device = MockHidDevice(responses=[
-            bytes([0xF0, 0x70] + [0] * 62),
+            bytes([0xF0, 0x70, 0x01] + [0] * 61),  # before: unlock ACK
+            None,
+            bytes([0xF0, 0x70, 0x00] + [0] * 61),  # before: reset index ACK
+            None,
+            session_entry,                          # before: session #1 present
+            None,                                   # storage_init flush
+            erase_done,                             # delete_all reply (status=0)
+            # after: re-list returns no sessions
         ])
         engine = SerialDeviceEngine(mock_device)
-        result = engine.clear_memory(session_id=1)
+        result = engine.clear_memory(session_id=0)
         self.assertTrue(result)
+        self.assertIn(Commands.delete_all(), mock_device.written)
 
     def test_boundary_straddling_subchunks(self):
         buffer = SerialByteStreamBuffer()

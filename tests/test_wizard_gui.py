@@ -182,7 +182,6 @@ class TestWizardGui(unittest.TestCase):
             enable_polling=False,
             ask_string=lambda *_args, **_kwargs: "Alice",
             ask_yes_no=fake_yes_no,
-            ask_ok_cancel=lambda *_args, **_kwargs: True,
         )
         self._app = app
         app.set_username_button.invoke()
@@ -192,6 +191,8 @@ class TestWizardGui(unittest.TestCase):
         app.delete_button.invoke()
         self.assertEqual(captured_delete["default"], "no")
         self.assertEqual(captured_delete["icon"], "warning")
+        self.assertEqual(app.state.sessions, [])
+        self.assertEqual(str(app.download_button.cget("state")), "disabled")
 
     def test_convert_spo2_creates_html_when_disconnected(self):
         spo2_path = os.path.join(self.temp_dir.name, "input.spo2")
@@ -250,6 +251,26 @@ class TestWizardGui(unittest.TestCase):
         self.assertEqual(app.checked_sessions, {1})
         label_texts = [label.cget("text") for label in _widgets(app.body, ttk.Label)]
         self.assertIn("2026-12-24 14:30:00", label_texts)
+
+    def test_set_time_error_shows_dialog_and_leaves_clock_unchanged(self):
+        shown_errors = []
+        controller = wizard.WizardController(
+            device_factory=lambda **_kwargs: FakeDevice(),
+            engine_factory=lambda device, background_reader=True: FakeEngine(device, set_time_ok=False),
+            snapshot_function=lambda _backend: (),
+        )
+        app = wizard_gui.WizardApp(
+            self.root,
+            controller,
+            enable_polling=False,
+            ask_ok_cancel=lambda *_args, **_kwargs: True,
+            show_error=lambda title, message, **_kwargs: shown_errors.append((title, message)),
+        )
+        self._app = app
+        app.set_time_button.invoke()
+        self.assertEqual(len(shown_errors), 1)
+        self.assertEqual(shown_errors[0][0], "Set device time")
+        self.assertIn("0xF3", shown_errors[0][1])
 
     def test_async_scan_result_arriving_during_modal_applies_on_close(self):
         attempts = {"count": 0}

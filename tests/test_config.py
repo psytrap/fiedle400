@@ -32,7 +32,7 @@ class ConfigTestBase(unittest.TestCase):
         self.addCleanup(patcher.stop)
         # The developer's own FIEDLE400_*/PO400_* settings must not leak in
         # (patch.dict restores them afterwards).
-        for key in [k for k in os.environ if k.startswith(("FIEDLE400_", "PO400_"))]:
+        for key in [name for name in os.environ if name.startswith(("FIEDLE400_", "PO400_"))]:
             del os.environ[key]
 
 

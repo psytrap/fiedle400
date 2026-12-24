@@ -136,13 +136,13 @@ class TestViewerAcrossSessionGap(unittest.TestCase):
     event across the pause, in the chart data or in the statistics."""
 
     def _two_sessions(self):
-        def r(timestamp, spo2):
+        def make_record(timestamp, spo2):
             return {"timestamp": timestamp, "spo2": spo2, "heart_rate": 70, "flags": "ok"}
         first_series = [98] * 30 + [98, 98, 98, 98, 97, 97, 97, 97]
         second_series = [96, 96, 95, 95, 95, 94, 94] + [97] * 30
-        records = [r("2026-10-16T08:37:%02d" % (31 + i) if i < 29 else "2026-10-16T08:38:%02d" % (i - 29), value)
+        records = [make_record("2026-10-16T08:37:%02d" % (31 + i) if i < 29 else "2026-10-16T08:38:%02d" % (i - 29), value)
                 for i, value in enumerate(first_series)]
-        records += [r("2026-10-16T08:41:%02d" % (10 + i) if i < 50 else "2026-10-16T08:42:%02d" % (i - 50), value)
+        records += [make_record("2026-10-16T08:41:%02d" % (10 + i) if i < 50 else "2026-10-16T08:42:%02d" % (i - 50), value)
                  for i, value in enumerate(second_series)]
         return records
 
@@ -249,10 +249,10 @@ class TestViewerPulseRateEvents(unittest.TestCase):
         self.assertIn("addEventListener('input', recomputePulse)", self.html)
 
     def test_pulse_events_and_summary_are_injected(self):
-        def r(i, heart_rate):
+        def make_record(i, heart_rate):
             return {"timestamp": "2026-10-20T22:%02d:%02d" % (i // 60, i % 60), "spo2": 97, "heart_rate": heart_rate, "flags": "ok"}
         heart_rate = [80] * 30 + [80 - (6 * k + 9) // 10 for k in range(1, 11)] + [80] * 30
-        pulse = self._analysis([r(i, heart_rate_value) for i, heart_rate_value in enumerate(heart_rate)])["pulse"]
+        pulse = self._analysis([make_record(i, heart_rate_value) for i, heart_rate_value in enumerate(heart_rate)])["pulse"]
         self.assertEqual(len(pulse["events"]), 1)
         self.assertEqual((pulse["events"][0]["from_percent"], pulse["events"][0]["to_percent"]), (80, 74))
         self.assertEqual(pulse["summary"]["total_event"], 1)

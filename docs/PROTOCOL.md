@@ -1,6 +1,6 @@
 # Pulox PO-400 / Contec USB-HID Protocol Specification
 
-Bit- and byte-accurate wire protocol reference for the Pulox PO-400 (`VID_28E9&PID_028A`) pulse oximeter, reverse-engineered from `SpO2.exe` v2.0 and verified on USB bus captures and live hardware.
+Bit- and byte-accurate wire protocol reference for **Protocol C** (the Pulox PO-400 `VID_28E9&PID_028A` / SpO2 Assistant protocol; see [`CMS50_COMPATIBILITY.md`](CMS50_COMPATIBILITY.md) §1 for the A/B/C naming), reverse-engineered from `SpO2.exe` v2.0 and verified on USB bus captures and live hardware.
 
 ---
 
@@ -1101,7 +1101,7 @@ starts at offset 0 as it does on HID. Before a serial candidate (or the generic 
 as an oximeter only if a valid `0xF1` model frame (§3, eight ASCII bytes, checksum = sum of the
 first nine bytes mod 128) arrives within 0.3 s. Byte format beyond the baud rate and DTR/RTS handling are
 assumptions, not traced in `SpO2.exe`; `SerialBackend` is verified on a real PO-250 in Protocol B
-(`P130`), while Protocol A over serial (PO-300) remains untested (`P102`).
+(`P130`), while Protocol C over serial (PO-300) remains untested (`P102`).
 
 **Optional wrapper.** `0x57f0c8` appends a 16-bit check value and pads the frame to a multiple
 of 8 bytes. It runs only when the setting `CustomProtocolInfo` (section `YHJ`) is on

@@ -84,6 +84,10 @@ fi
     def _written_rules(self):
         return sorted(os.listdir(self.rules_directory))
 
+    def _read_rule(self, filename: str) -> str:
+        with open(os.path.join(self.rules_directory, filename), "r", encoding="utf-8") as handle:
+            return handle.read().strip()
+
     def _usermod_calls(self):
         if not os.path.exists(self.usermod_log):
             return []
@@ -132,6 +136,64 @@ fi
             ["99-pulsox-serial.rules", "99-pulsox-usb.rules", "99-pulsox.rules"],
         )
         self.assertEqual(self._usermod_calls(), [])
+
+    def test_written_rule_contents_include_vid_pid_and_uaccess(self):
+        script_result = self.run_script("n\n")
+        self.assertEqual(script_result.returncode, 0, script_result.stderr)
+
+        hidraw_rule = self._read_rule("99-pulsox.rules")
+        self.assertIn('SUBSYSTEM=="hidraw"', hidraw_rule)
+        self.assertIn('ATTRS{idVendor}=="28e9"', hidraw_rule)
+        self.assertIn('ATTRS{idProduct}=="028a"', hidraw_rule)
+        self.assertIn('TAG+="uaccess"', hidraw_rule)
+
+        usb_rule = self._read_rule("99-pulsox-usb.rules")
+        self.assertIn('SUBSYSTEM=="usb"', usb_rule)
+        self.assertIn('ATTR{idVendor}=="28e9"', usb_rule)
+        self.assertIn('ATTR{idProduct}=="028a"', usb_rule)
+        self.assertIn('TAG+="uaccess"', usb_rule)
+
+        serial_rule = self._read_rule("99-pulsox-serial.rules")
+        self.assertIn('SUBSYSTEM=="tty"', serial_rule)
+        self.assertIn('ATTRS{idVendor}=="28e9"', serial_rule)
+        self.assertIn('ATTRS{idProduct}=="028a"', serial_rule)
+        self.assertIn('GROUP="dialout"', serial_rule)
+
+    def test_existing_differing_rule_skips_on_default_or_no(self):
+        existing_content = 'SUBSYSTEM=="hidraw", ATTRS{idVendor}=="28e9", MODE="0600"'
+        rule_path = os.path.join(self.rules_directory, "99-pulsox.rules")
+        with open(rule_path, "w", encoding="utf-8") as handle:
+            handle.write(existing_content + "\n")
+
+        # Empty line declines overwrite ([y/N]), second line declines dialout.
+        script_result = self.run_script("\nn\n")
+        self.assertEqual(script_result.returncode, 0, script_result.stderr)
+        self.assertIn("Existing rule differs", script_result.stdout)
+        self.assertIn("Overwrite? [y/N]:", script_result.stdout)
+        self.assertIn("Skipped:", script_result.stdout)
+        self.assertEqual(self._read_rule("99-pulsox.rules"), existing_content)
+
+    def test_existing_differing_rule_overwrites_on_yes(self):
+        existing_content = 'SUBSYSTEM=="hidraw", ATTRS{idVendor}=="28e9", MODE="0600"'
+        rule_path = os.path.join(self.rules_directory, "99-pulsox.rules")
+        with open(rule_path, "w", encoding="utf-8") as handle:
+            handle.write(existing_content + "\n")
+
+        # "y" confirms overwrite, "n" declines dialout.
+        script_result = self.run_script("y\nn\n")
+        self.assertEqual(script_result.returncode, 0, script_result.stderr)
+        self.assertIn("Existing rule differs", script_result.stdout)
+        self.assertIn('TAG+="uaccess"', self._read_rule("99-pulsox.rules"))
+        self.assertIn('ATTRS{idProduct}=="028a"', self._read_rule("99-pulsox.rules"))
+
+    def test_identical_existing_rule_is_idempotent(self):
+        first_run = self.run_script("n\n")
+        self.assertEqual(first_run.returncode, 0, first_run.stderr)
+
+        second_run = self.run_script("n\n")
+        self.assertEqual(second_run.returncode, 0, second_run.stderr)
+        self.assertIn("Already up to date:", second_run.stdout)
+        self.assertNotIn("Overwrite?", second_run.stdout)
 
 
 if __name__ == "__main__":
