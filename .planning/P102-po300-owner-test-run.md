@@ -4,8 +4,7 @@
 - **Related:** `T-095` (finding
   users), [P059](P059-funding-license-for-additional-devices.md) (funding devices),
   [P108](P108-po300-bluetooth-support.md) (depends on this confirming the PO-300's protocol),
-  [P109](P109-po250-owner-confirmation.md) (the equivalent ticket for the PO-250, split off
-  separately since that needs an owner outside the project)
+  `P109` (archived; the equivalent ticket for the PO-250, completed via `P130`/`P133`)
 
 ---
 
@@ -13,7 +12,7 @@
 
 **Originally scoped to "a PO-250 or PO-300 owner" generically; split 2026-11-04** once it turned
 out psytrap owns a PO-300 -- the PO-250 side of the original ask (an outside owner, since nobody
-on the project has one) is now [P109](P109-po250-owner-confirmation.md).
+on the project has one) was tracked as `P109` (archived after `P130`/`P133`).
 
 T-104 and T-101 are built from `SpO2.exe` and the manuals, and only mock-tested.
 Only a real device proves them:
@@ -105,3 +104,12 @@ This doesn't resolve this ticket's own criteria yet (no `fiedle400 info`
 output gathered, no `sessions`/`download` run) -- it's a hardware-teardown
 side finding from the same device, kept here since T-102 is the owner
 most likely to also run the software-side checks.
+
+**2026-12-24 (`P143` CP210x narrowing):** Because the Rev E MSP430F247 has
+no on-chip USB peripheral, host communication must run over a USB-to-UART
+bridge (expected Silicon Labs CP210x `10C4:EA60`, not STM32 HID `0483:5751`).
+`fiedle400` now labels unconfirmed protocol-B strings neutrally (`Pulox PO-x00`)
+instead of assuming PO-250, and provides read-only `serial_port.probe_cp210x_port()`
+/ `probe_legacy_protocol_a()` so connecting the PO-300 can immediately distinguish
+Protocol C (`115200 8N1`), Protocol B (`115200 8N1`), and legacy Protocol A
+(`19200 8O1`).

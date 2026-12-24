@@ -48,7 +48,7 @@
 | [P119](P119-hardware-emulator-bluetooth-hid.md) | Hardware emulator over Bluetooth and over USB HID |
 | [P140](P140-detector-block-switch-state-bug.md) | Analyze and fix `has_active_series` block-type switch regression in `detector.py` |
 | [P142](P142-preflight-hw-emulator-gate.md) | Integrate Arduino hardware emulator tests into pre-flight with detection prompt |
-| `P143` | *(next ID)* |
+| `P144` | *(next ID)* |
 
 ## Plan Template
 

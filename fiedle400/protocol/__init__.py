@@ -38,6 +38,7 @@ from .hardware import (
     HID_USB_IDS,
     KNOWN_DEVICES,
     MODEL_STRINGS,
+    PROTOCOL_B_MODEL_STRINGS,
     SERIAL_USB_IDS,
     decode_usb_vid_pid,
     describe_model,
@@ -131,4 +132,5 @@ __all__ = [
     "HID_USB_IDS",
     "SERIAL_USB_IDS",
     "MODEL_STRINGS",
+    "PROTOCOL_B_MODEL_STRINGS",
 ]

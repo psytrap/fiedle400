@@ -191,11 +191,13 @@ real PO-250 in P130).** Every other protocol-B device is refused.
   model query (`A8`). The port counts as protocol B only if the hello comes back as `0C 80` and
   `AD` as a `0x10` frame, every byte after the code with bit 7 set
   (`split_frames(strict=True)`).
-- **Model gate** (`protocol/cms50f37.py::is_refused_model`, psytrap 2026-11-04): a device whose
-  `A8` reply starts with `CMS50` (CMS50F v3.7, CMS50I, CMS50H) is refused
-  (`SerialBackend._refuse_cms50f37`). Any other answer, or none, is taken as a PO-250 and shown as
-  "Pulox PO-250 (protocol B, …)" with its raw string. A real Pulox PO-250 (`10C4:EA60`) returns
-  `"50D(A)+"` (confirmed in P130).
+- **Model gate** (`protocol/cms50f37.py::is_refused_model`, `protocol/hardware.py::PROTOCOL_B_MODEL_STRINGS`):
+  a device whose `A8` reply starts with `CMS50` (CMS50F v3.7, CMS50I, CMS50H) is refused
+  (`SerialBackend._refuse_cms50f37`). Confirmed PO-250 string `"50D(A)+"` (real Pulox PO-250 on
+  CP210x `10C4:EA60`, confirmed in `P130`) resolves to `Pulox PO-250 (protocol B, model string "50D(A)+")`
+  with `is_known_model(...) == True`. Any other non-`CMS50*` answer, or none, is still accepted by
+  `Cms50F37Engine` but labeled neutrally as `Pulox PO-x00 (protocol B, ...)` (`is_known_model(...) == False`)
+  so an unconfirmed protocol-B PO-300 (`P102`) is not mislabeled as a PO-250.
 - **Engine** (`engine/cms50f37.py::Cms50F37Engine`, picked by `serial_engine.make_engine`):
   `info` (`A8`, `A3`), `sessions` (`A3`, then `A4` and `A5` per recording) and `download` (`A6`
   until the announced number of samples or 2 s of silence; a warning if fewer came, then `A7`).

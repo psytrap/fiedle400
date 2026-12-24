@@ -32,21 +32,34 @@ HID_USB_IDS: list[tuple[int, int]] = [(0x28E9, 0x028A), (0x0483, 0x5751)]
 SERIAL_USB_IDS: list[tuple[int, int]] = [(0x10C4, 0xEA60), (0x1CBE, 0x0002), (0x0483, 0x5740)]
 
 # Model strings the device reports in its 0xF1 reply (PROTOCOL.md §3, `81 01`), mapped to the
-# product name. Only strings seen on a real device go here; PO-250/PO-300 strings are still
-# unknown (T-102), so those devices are shown with their raw string.
+# product name. Only strings seen on a real device go here; PO-300's string is still unknown
+# (P102), so unconfirmed devices are shown with their raw string.
 MODEL_STRINGS: dict[str, str] = {
     "50F": "Pulox PO-400",
 }
 
+# Model strings reported by protocol-B `A8` replies (PROTOCOL_B.md §7), mapped to the product
+# name. Only real-hardware-confirmed strings go here (PO-250 confirmed in P130).
+PROTOCOL_B_MODEL_STRINGS: dict[str, str] = {
+    "50D(A)+": "Pulox PO-250",
+}
+
 
 def describe_model(model_string: str | None, protocol: str = "po400") -> str:
-    """Product name for a 0xF1 model string, never a guess (T-104).
+    """Product name for a 0xF1 or protocol-B A8 model string, never a guess (T-104, P143).
 
-    protocol "cms50f37" is a protocol-B device the serial probe accepted as a PO-250 (T-105:
-    it did not name itself CMS50*); its `A8` model string, if any, is shown raw."""
+    On protocol "cms50f37" (protocol B), confirmed model strings such as PO-250's `"50D(A)+"`
+    (P130) resolve to their product name; unknown or missing strings receive a neutral PO-x00
+    label so an unconfirmed protocol-B PO-300 is not mislabeled as a PO-250.
+    """
     if protocol == "cms50f37":
-        reported = f"model string \"{model_string.strip()}\"" if model_string else "model not reported"
-        return f"Pulox PO-250 (protocol B, {reported})"
+        cleaned = model_string.strip() if model_string else ""
+        if cleaned:
+            name = PROTOCOL_B_MODEL_STRINGS.get(cleaned.upper())
+            if name:
+                return f"{name} (protocol B, model string \"{cleaned}\")"
+            return f"Pulox PO-x00 (protocol B, model string \"{cleaned}\")"
+        return "Pulox PO-x00 (protocol B, model not reported)"
     if not model_string:
         return "PO-x00 family device (model not reported)"
     name = MODEL_STRINGS.get(model_string.strip().upper())
@@ -56,11 +69,16 @@ def describe_model(model_string: str | None, protocol: str = "po400") -> str:
 
 
 def is_known_model(model_string: str | None, protocol: str = "po400") -> bool:
-    """True only for a model fiedle400 was tested with on real hardware (the PO-250 in
-    protocol B is not, T-105)."""
-    if protocol != "po400":
+    """True only for a model fiedle400 was tested with on real hardware (PO-400 `"50F"` in
+    protocol C, PO-250 `"50D(A)+"` in protocol B per P130; PO-300 remains unconfirmed)."""
+    if model_string is None:
         return False
-    return model_string is not None and model_string.strip().upper() in MODEL_STRINGS
+    normalized = model_string.strip().upper()
+    if protocol == "po400":
+        return normalized in MODEL_STRINGS
+    if protocol == "cms50f37":
+        return normalized in PROTOCOL_B_MODEL_STRINGS
+    return False
 
 
 def decode_usb_vid_pid(vid_hex: str, pid_hex: str) -> tuple[str, str]:

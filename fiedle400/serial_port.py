@@ -6,10 +6,9 @@ gives `SerialBackend` the same interface as the HID backends in `hid_driver.py`,
 engine runs on it unchanged. Standard library only (the shipped binary has no dependencies):
 termios on Linux/macOS, the Win32 COM API through ctypes on Windows.
 
-A device that does not answer the PO-x00 probe but answers in protocol B is used as a PO-250
-(T-105, `probe_cms50f37`), with `engine.cms50f37.Cms50F37Engine` instead of the PO-400 engine.
-
-Untested on real hardware: nobody on the project owns a serial model yet (T-102, T-105).
+A device that does not answer the PO-x00 probe but answers in protocol B is handled by
+`engine.cms50f37.Cms50F37Engine` instead of the PO-400 engine (confirmed on a real Pulox
+PO-250 over CP210x `10C4:EA60` in P130; PO-300 remains unconfirmed until P102).
 """
 
 import os
@@ -18,7 +17,7 @@ import time
 from typing import Any
 
 from .protocol import cms50f37, manual
-from .protocol.checksums import SEVEN_BIT_MASK, calculate_checksum_7bit
+from .protocol.checksums import MSB_BIT, SEVEN_BIT_MASK, calculate_checksum_7bit
 from .protocol.commands import (
     STORAGE_DELETE_SUBCOMMAND,
     build_hid_command,
@@ -28,6 +27,11 @@ from .protocol.hardware import SERIAL_USB_IDS
 from .protocol.models import Framing, Opcode, ResponseHeader
 
 BAUD_RATE = 115200  # SpO2.exe's connect routine, PROTOCOL.md §5
+PROTOCOL_A_BAUD_RATE = 19200  # CMS50 legacy Protocol A (CMS50_COMPATIBILITY.md §1)
+PROTOCOL_A_LIVE_QUERY = b"\xf6\xf6\xf6"  # Read-only Protocol A hello/live query (OSCAR cms50_loader.cpp)
+PROTOCOL_A_FRAME_LENGTH = 5  # Bit-7-synced 5-byte live frame (byte 0 MSB set, bytes 1..4 clear)
+PROTOCOL_A_PROBE_TIMEOUT_SECONDS = 0.5
+CP210X_USB_ID = ("10C4", "EA60")
 REPORT_SIZE = Framing.REPORT_LENGTH
 # A reply arrives as one burst (64 bytes take about 5.6 ms at 115200 baud). A gap this long
 # ends a "report", so each reply starts at offset 0 like a HID report does.
@@ -56,8 +60,11 @@ WIN32_GENERIC_READ = 0x80000000
 WIN32_GENERIC_WRITE = 0x40000000
 WIN32_OPEN_EXISTING = 3
 WIN32_DCB_BINARY = 0x0001
+WIN32_DCB_PARITY_ENABLE = 0x0002
 WIN32_DCB_DTR_ENABLE = 0x0010
 WIN32_DCB_RTS_ENABLE = 0x1000
+WIN32_PARITY_NONE = 0
+WIN32_PARITY_ODD = 1
 WIN32_MAXDWORD = 0xFFFFFFFF
 WIN32_WRITE_TIMEOUT_MS = 1000
 WIN32_PURGE_TXCLEAR = 0x0004
@@ -315,8 +322,9 @@ def read_report_blocking(self, max_bytes: int = REPORT_SIZE, timeout_seconds: fl
 
 def probe_any(backend) -> tuple[str | None, str | None]:
     """(model, protocol): the PO-x00 protocol first, then protocol B. protocol is "po400",
-    "cms50f37" (protocol B; a PO-250 unless `cms50f37.is_refused_model(model)`), or None if
-    neither answered. The model can be None for a protocol-B device that gave no `A8` reply."""
+    "cms50f37" (protocol B; PO-250 or another non-CMS50* protocol-B unit unless
+    `cms50f37.is_refused_model(model)`), or None if neither answered. The model can be None
+    for a protocol-B device that gave no `A8` reply."""
     model = probe_model(backend)
     if model is not None:
         return model, "po400"
@@ -326,12 +334,102 @@ def probe_any(backend) -> tuple[str | None, str | None]:
     return None, None
 
 
+def has_protocol_a_frame(data: bytes) -> bool:
+    """True if `data` contains a valid 5-byte CMS50 Protocol A bit-7-synced frame
+    (byte 0 has bit 7 set; bytes 1..4 have bit 7 clear; CMS50_COMPATIBILITY.md §1)."""
+    if len(data) < PROTOCOL_A_FRAME_LENGTH:
+        return False
+    for i in range(len(data) - PROTOCOL_A_FRAME_LENGTH + 1):
+        frame = data[i:i + PROTOCOL_A_FRAME_LENGTH]
+        if (frame[0] & MSB_BIT) and all((byte & MSB_BIT) == 0 for byte in frame[1:]):
+            return True
+    return False
+
+
+def probe_legacy_protocol_a(
+    port_path: str,
+    timeout: float = PROTOCOL_A_PROBE_TIMEOUT_SECONDS,
+) -> tuple[bool, str]:
+    """Read-only diagnostic check for legacy CMS50 Protocol A at 19200 8O1 (P143).
+
+    Opens `port_path` at 19200 8O1, sends the read-only Protocol A live/hello query
+    (`F6 F6 F6`), and checks whether any 5-byte bit-7-synced frame arrives before `timeout`.
+    Returns `(detected, diagnostic_message)`. Never sends erase or write commands.
+    """
+    port = open_port(port_path, baud_rate=PROTOCOL_A_BAUD_RATE, odd_parity=True)
+    try:
+        port.write(PROTOCOL_A_LIVE_QUERY)
+        received = b""
+        start = time.time()
+        while time.time() - start < timeout:
+            chunk = port.read(READ_CHUNK_SIZE)
+            if chunk:
+                received += chunk
+                if has_protocol_a_frame(received):
+                    return (
+                        True,
+                        f"{port_path} answered at {PROTOCOL_A_BAUD_RATE} 8O1 "
+                        "(legacy CMS50 Protocol A, not supported by fiedle400; "
+                        "see docs/CMS50_COMPATIBILITY.md)",
+                    )
+            else:
+                time.sleep(PROBE_POLL_SLEEP)
+        return (
+            False,
+            f"{port_path} did not answer at {PROTOCOL_A_BAUD_RATE} 8O1 (legacy CMS50 Protocol A)",
+        )
+    finally:
+        port.close()
+
+
+def probe_cp210x_port(
+    port_path: str,
+    timeout: float = PROBE_TIMEOUT_SECONDS,
+) -> tuple[str | None, str | None, str]:
+    """Read-only multi-protocol diagnostic probe for a CP210x (`10C4:EA60`) serial port (P143).
+
+    Checks 115200 8N1 (Protocol C, then Protocol B) first, and if silent checks 19200 8O1
+    (legacy CMS50 Protocol A). Returns `(protocol, model_string, diagnostic_message)` where
+    `protocol` is `"po400"`, `"cms50f37"`, `"protocol_a"`, or `None`.
+    """
+    backend = SerialBackend(port_path)
+    backend._open(port_path)
+    try:
+        model = probe_model(backend, timeout=timeout)
+        if model is not None:
+            return "po400", model, f"{port_path} answered Protocol C at {BAUD_RATE} 8N1 (model \"{model}\")"
+        answered, model = probe_cms50f37(backend, timeout=timeout)
+        if answered:
+            label = f"model \"{model}\"" if model else "model not reported"
+            return "cms50f37", model, f"{port_path} answered Protocol B at {BAUD_RATE} 8N1 ({label})"
+    finally:
+        backend.close()
+    detected_a, message_a = probe_legacy_protocol_a(
+        port_path,
+        timeout=max(timeout, PROTOCOL_A_PROBE_TIMEOUT_SECONDS),
+    )
+    if detected_a:
+        return "protocol_a", None, message_a
+    return (
+        None,
+        None,
+        f"{port_path} did not answer at {BAUD_RATE} 8N1 (Protocol C/B) or "
+        f"{PROTOCOL_A_BAUD_RATE} 8O1 (Protocol A)",
+    )
+
+
 class _PosixPort:
     """A raw, non-blocking serial port via termios."""
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, baud_rate: int = BAUD_RATE, odd_parity: bool = False):
         import termios
         self._termios = termios
+        if baud_rate == BAUD_RATE:
+            speed = termios.B115200
+        elif baud_rate == PROTOCOL_A_BAUD_RATE:
+            speed = termios.B19200
+        else:
+            raise ValueError(f"unsupported serial baud rate: {baud_rate}")
         self.file_descriptor = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
         try:
             attributes = termios.tcgetattr(self.file_descriptor)
@@ -341,14 +439,15 @@ class _PosixPort:
                        | termios.IXOFF | termios.IXANY)
             oflag &= ~termios.OPOST
             lflag &= ~(termios.ECHO | termios.ECHONL | termios.ICANON | termios.ISIG | termios.IEXTEN)
-            cflag &= ~(termios.CSIZE | termios.PARENB | termios.CSTOPB)
+            cflag &= ~(termios.CSIZE | termios.PARENB | termios.PARODD | termios.CSTOPB)
             cflag |= termios.CS8 | termios.CREAD | termios.CLOCAL
+            if odd_parity:
+                cflag |= termios.PARENB | termios.PARODD
             if hasattr(termios, "CRTSCTS"):
                 cflag &= ~termios.CRTSCTS
             cc = list(cc)
             cc[termios.VMIN] = 0
             cc[termios.VTIME] = 0
-            speed = termios.B115200
             termios.tcsetattr(self.file_descriptor, termios.TCSANOW, [iflag, oflag, cflag, lflag, speed, speed, cc])
             termios.tcflush(self.file_descriptor, termios.TCIOFLUSH)
             if hasattr(termios, "TIOCEXCL"):  # keep other programs (e.g. ModemManager) off the port
@@ -391,9 +490,11 @@ class _WindowsPort:
     _get_last_error: Any
     handle: Any
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, baud_rate: int = BAUD_RATE, odd_parity: bool = False):
         if sys.platform != "win32":
             raise RuntimeError("_WindowsPort is only supported on Windows")
+        if baud_rate not in (BAUD_RATE, PROTOCOL_A_BAUD_RATE):
+            raise ValueError(f"unsupported serial baud rate: {baud_rate}")
         import ctypes
         from ctypes import wintypes
         self._ctypes = ctypes
@@ -448,10 +549,14 @@ class _WindowsPort:
         if not kernel32.GetCommState(handle, ctypes.byref(dcb)):
             self.close()
             raise OSError(ctypes.get_last_error(), f"GetCommState failed on {path}")
-        dcb.BaudRate = BAUD_RATE
-        dcb.ByteSize, dcb.Parity, dcb.StopBits = 8, 0, 0  # 8N1
-        # fBinary, DTR and RTS on (as a POSIX open leaves them), no flow control, no parity check.
+        dcb.BaudRate = baud_rate
+        dcb.ByteSize = 8
+        dcb.Parity = WIN32_PARITY_ODD if odd_parity else WIN32_PARITY_NONE
+        dcb.StopBits = 0
+        # fBinary, DTR and RTS on (as a POSIX open leaves them), no flow control.
         dcb.fBits = WIN32_DCB_BINARY | WIN32_DCB_DTR_ENABLE | WIN32_DCB_RTS_ENABLE
+        if odd_parity:
+            dcb.fBits |= WIN32_DCB_PARITY_ENABLE
         if not kernel32.SetCommState(handle, ctypes.byref(dcb)):
             self.close()
             raise OSError(ctypes.get_last_error(), f"SetCommState failed on {path}")
@@ -483,11 +588,11 @@ class _WindowsPort:
             self.handle = None
 
 
-def open_port(path: str):
+def open_port(path: str, baud_rate: int = BAUD_RATE, odd_parity: bool = False):
     """Opens a serial port for the backend. Tests replace this with a simulated port."""
     if sys.platform == "win32":
-        return _WindowsPort(path)
-    return _PosixPort(path)
+        return _WindowsPort(path, baud_rate=baud_rate, odd_parity=odd_parity)
+    return _PosixPort(path, baud_rate=baud_rate, odd_parity=odd_parity)
 
 
 def no_serial_device_message() -> str:
@@ -569,7 +674,13 @@ class SerialBackend:
         if chosen is None:
             if refused is not None:
                 self._refuse_cms50f37(*refused)
-            raise RuntimeError("No oximeter answered on the serial port(s) found: " + "; ".join(skipped))
+            hint = ""
+            if any((vid.upper(), pid.upper()) == CP210X_USB_ID for _, vid, pid in candidates):
+                hint = (
+                    " (CP210x 10C4:EA60 did not answer at 115200 8N1; for an unconfirmed "
+                    "PO-300, use probe_cp210x_port() to check legacy 19200 8O1 Protocol A)"
+                )
+            raise RuntimeError("No oximeter answered on the serial port(s) found: " + "; ".join(skipped) + hint)
         other, port, vid, pid, model, found = chosen
         self._port, other._port = other._port, None
         self.device_path, self._usb_id, self.model_string, self.protocol = port, (vid, pid), model, found

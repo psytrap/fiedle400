@@ -202,7 +202,16 @@ mode, no file formats). Each claim carries its evidence:
      evidence that a real PO-300 owner needed protocol-B software (Smart Device Assistant) to
      connect at all.
    Still open: no PO-300 has been read from directly by anyone on this project. Psytrap's own
-   PO-300 (T-102) is the first opportunity to actually confirm this rather than infer it.
+   PO-300 (`P102`) is the first opportunity to actually confirm this rather than infer it.
+12. **PO-300 Rev E teardown narrows transport to USB-serial (CP210x `10C4:EA60`), ruling out
+   native USB HID on that revision** (`P102`, `P143`). Psytrap's PO-300 Rev E PCB carries a TI
+   **MSP430F247** (plus MSP430F2132) — a microcontroller with UART/SPI/I2C and **no on-chip USB
+   peripheral** — so host communication must pass through an external USB-to-UART bridge (matching
+   the CP210x `10C4:EA60` cable/VCP reports and finding 8a's `COM3` screenshot) rather than a
+   generic STM32 HID (`0483:5751`). `fiedle400` keeps `115200 8N1` (Protocol C → Protocol B) as
+   its default serial probe, registers PO-250's `"50D(A)+"` explicitly so unknown Protocol B
+   strings are labeled neutrally (`Pulox PO-x00`), and provides `serial_port.probe_cp210x_port()`
+   / `probe_legacy_protocol_a()` to check `19200 8O1` (Protocol A) read-only during `P102`.
 ## 3. Compatibility matrix
 
 | Model | Pulox name | USB link | Vendor software | Protocol | OSCAR downloads it? | What `fiedle400` would need |
@@ -215,7 +224,7 @@ mode, no file formats). Each claim carries its evidence:
 | CMS50H | unknown | unknown | unknown | B (Src: model-string check) | Yes (Src) | Protocol B |
 | PO-400 (psytrap's) | -- | HID `28E9:028A` (Cap) | SpO2 Assistant 3.1.0.4 (Cap) | C (Cap) | No, HID (finding 5) | Nothing, supported |
 | PO-250 | -- | USB-serial (`10C4:EA60`, confirmed P130) | SpO2 Assistant (T-098: manual, forum); a third-party Rust CLI also exists (finding 10) | **Protocol B (confirmed, P130):** verified read-only & clockless on a real Pulox PO-250 (`10C4:EA60`, `A8` model `"50D(A)+"`), matching `kaivol/pulox` (finding 10) and V7.0 (finding 9) | unknown | Supported read-only (T-105, verified on real PO-250 in P130; clockless) |
-| PO-300 | CMS50EW, per a 2017 forum owner report (finding 6) and the name of the repo hosting the vendor protocol doc (finding 9); CMS-50EA per an eBay listing photo, unconfirmed (finding 8a) | unknown; non-standard cable (T-098); one eBay listing photo shows `COM3` (finding 8a); Bluetooth as a virtual COM port on some units, per the vendor protocol doc and the PO-300 manual (finding 9) | unknown; conflicting direct reports name both SpO2 Assistant and Smart Device Assistant (finding 6) | **leaning protocol B**: finding 9's vendor protocol doc (hosted in a `Contec-CMS50EW` repo) matches finding 1's protocol B exactly, and resolves finding 6's two "contradicting" owner reports without needing different hardware (SpO2 Assistant 2.x speaks B, 3.1.0.4 doesn't -- finding 1). Still not device-confirmed for any specific PO-300 unit. The PO-300=CMS50E mapping some forums cite is itself unconfirmed (finding 7), though finding 8a's `50E(A)` device name is a lead connecting the PO-300 to the specific CMS-50EA model finding 7 flagged as otherwise untracked | unknown | C: nothing beyond 0036; B: on hold (T-105), now vendor-documented (finding 9); A: not implemented |
+| PO-300 | CMS50EW, per a 2017 forum owner report (finding 6) and the name of the repo hosting the vendor protocol doc (finding 9); CMS-50EA per an eBay listing photo, unconfirmed (finding 8a) | **USB-serial CP210x (`10C4:EA60`) narrowed** (Rev E uses TI MSP430F247 with no on-chip USB, finding 12 / `P102`); non-standard cable (T-098); one eBay listing photo shows `COM3` (finding 8a); Bluetooth as a virtual COM port on some units, per the vendor protocol doc and the PO-300 manual (finding 9) | unknown; conflicting direct reports name both SpO2 Assistant and Smart Device Assistant (finding 6) | **leaning protocol B** (C / B / A pending `P102`): finding 9's vendor protocol doc (hosted in a `Contec-CMS50EW` repo) matches finding 1's protocol B exactly, and resolves finding 6's two "contradicting" owner reports without needing different hardware (SpO2 Assistant 2.x speaks B, 3.1.0.4 doesn't -- finding 1). Still not device-confirmed for any specific PO-300 unit. The PO-300=CMS50E mapping some forums cite is itself unconfirmed (finding 7), though finding 8a's `50E(A)` device name is a lead connecting the PO-300 to the specific CMS-50EA model finding 7 flagged as otherwise untracked | unknown | C/B: default `115200 8N1` serial probe (`SerialBackend`); A: read-only `19200 8O1` diagnostic check (`probe_cp210x_port()` / `probe_legacy_protocol_a()`, `P143`), full download deferred until `P102` |
 | PO-200 | CMS50D+ (Forum: luke.lol) | as CMS50D+ (inferred) | SpO2 Review (inferred) | A (inferred) | Yes if it is a CMS50D+ (inferred) | Protocol A |
 
 ## 4. SpO2 Review

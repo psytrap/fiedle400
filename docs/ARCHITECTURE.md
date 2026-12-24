@@ -65,8 +65,9 @@ flowchart TD
 | :--- | :--- | :--- | :---: | :--- |
 | **PO-400 (Auto)** | HID `28E9:028A` (`hidraw` / `hid`) | Protocol C (`SerialDeviceEngine`) | Yes (all; `-s N` unsupported) | Real-hardware verified (`cli-exchange.trace.json`, `probe.trace.json`, `analysis/bum400_*.pcap`) |
 | **PO-400 (Manual)** | HID `28E9:028A` | `protocol/manual.py` (fallback when Auto list empty) | Yes (`A1`/`D1`, confirmed `T-073`) | Partial capture (`manual-download.trace.json`; download & `A1`/`D1` erase confirmed on real PO-400, `PROTOCOL.md` §3.14) |
-| **PO-300 / generic HID** | HID `0483:5751` or Serial (`10C4:EA60`, `1CBE:0002`, `0483:5740`) | Protocol C (`SerialDeviceEngine`) | Disabled | Untested on real hardware (simulated only) |
-| **PO-250** | Serial (same VID:PIDs) | Protocol B (`Cms50F37Engine`, `PROTOCOL_B.md`) | Disabled | Real-hardware verified read-only & clockless (`P130`; `info`/`sessions`/`download` on `10C4:EA60` / `"50D(A)+"`, `cms50f37-download.trace.json`) |
+| **PO-300** | Serial CP210x (`10C4:EA60`; Rev E uses MSP430F247, no on-chip USB) | Protocol B / C / A pending `P102` (default `115200 8N1` C→B probe; `probe_cp210x_port()` checks `19200 8O1` A) | Disabled | Untested on real hardware (`P102`) |
+| **Generic `SpO2.exe` IDs** | HID `0483:5751`, Serial `1CBE:0002`, `0483:5740` | Protocol C (`SerialDeviceEngine`) | Disabled | Kept for `SpO2.exe` scan parity (`PROTOCOL.md` §5); never seen on real hardware |
+| **PO-250** | Serial CP210x (`10C4:EA60`) | Protocol B (`Cms50F37Engine`, `PROTOCOL_B.md`) | Disabled | Real-hardware verified read-only & clockless (`P130`; `info`/`sessions`/`download` on `10C4:EA60` / `"50D(A)+"`, `cms50f37-download.trace.json`) |
 | **Contec CMS50\*** | Any | Refused by model name | No | Unsupported (`CMS50_COMPATIBILITY.md`) |
 
 ## 3. Platform & Repo Traps

@@ -583,10 +583,28 @@ class TestProbe(unittest.TestCase):
 
 
 class TestUnknownModel(unittest.TestCase):
-    def test_describe_model_never_guesses(self):
+    def test_describe_model_and_is_known_model(self):
         self.assertEqual(protocol.describe_model("50F"), "Pulox PO-400")
+        self.assertTrue(protocol.is_known_model("50F", "po400"))
+        self.assertEqual(
+            protocol.describe_model("50D(A)+", protocol="cms50f37"),
+            'Pulox PO-250 (protocol B, model string "50D(A)+")',
+        )
+        self.assertTrue(protocol.is_known_model("50D(A)+", "cms50f37"))
+        self.assertEqual(
+            protocol.describe_model("50E(A)", protocol="cms50f37"),
+            'Pulox PO-x00 (protocol B, model string "50E(A)")',
+        )
+        self.assertFalse(protocol.is_known_model("50E(A)", "cms50f37"))
+        self.assertEqual(
+            protocol.describe_model(None, protocol="cms50f37"),
+            "Pulox PO-x00 (protocol B, model not reported)",
+        )
+        self.assertFalse(protocol.is_known_model(None, "cms50f37"))
         self.assertIn('"50D"', protocol.describe_model("50D"))
+        self.assertFalse(protocol.is_known_model("50D", "po400"))
         self.assertIn("not reported", protocol.describe_model(None))
+        self.assertFalse(protocol.is_known_model(None, "po400"))
 
     def test_unknown_model_asks_for_the_info_output(self):
         device = mock.MagicMock(backend_name="hid")
@@ -601,6 +619,90 @@ class TestUnknownModel(unittest.TestCase):
         device.get_descriptor_info.return_value = {"vid_hex": "28E9", "pid_hex": "028A"}
         self.assertTrue(device_helpers.erase_supported(device))
         self.assertEqual(device_helpers.model_lines(device, "50F"), ["Pulox PO-400  (USB HID, 28E9:028A)"])
+
+
+class ProtocolAPort:
+    """Simulated serial port answering legacy CMS50 Protocol A (`F6 F6 F6` at 19200 8O1)."""
+
+    def __init__(self, reply: bytes = b""):
+        self.reply = reply
+        self.written = []
+        self.closed = False
+        self._output = b""
+
+    def write(self, data: bytes) -> int:
+        self.written.append(bytes(data))
+        if data == serial_port.PROTOCOL_A_LIVE_QUERY:
+            self._output += self.reply
+        return len(data)
+
+    def read(self, size: int) -> bytes:
+        output, self._output = self._output[:size], self._output[size:]
+        return output
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class TestCp210xDiagnosticProbe(unittest.TestCase):
+    """Read-only CP210x multi-protocol diagnostic probe (115200 8N1 C/B -> 19200 8O1 A)."""
+
+    def setUp(self):
+        self.clock = VirtualClock()
+        patcher = mock.patch.object(serial_port, "time", self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_has_protocol_a_frame_validation(self):
+        self.assertTrue(serial_port.has_protocol_a_frame(b"\x81\x40\x3c\x62\x00"))
+        self.assertTrue(serial_port.has_protocol_a_frame(b"\x00\x01\x80\x10\x20\x30\x40"))
+        self.assertFalse(serial_port.has_protocol_a_frame(b"\x81\x40\x3c\x62"))
+        self.assertFalse(serial_port.has_protocol_a_frame(b"hello world\r\n"))
+        self.assertFalse(serial_port.has_protocol_a_frame(b"\x80" * 10))
+        self.assertFalse(serial_port.has_protocol_a_frame(b"\x0c\x80\x10\x80\x81"))
+
+    def test_probe_legacy_protocol_a_detects_19200_8o1_device(self):
+        opened_settings = []
+        protocol_a_port = ProtocolAPort(b"\x81\x40\x3c\x62\x00")
+
+        def fake_open_port(path, baud_rate=serial_port.BAUD_RATE, odd_parity=False):
+            opened_settings.append((path, baud_rate, odd_parity))
+            return protocol_a_port
+
+        with mock.patch.object(serial_port, "open_port", fake_open_port):
+            detected, message = serial_port.probe_legacy_protocol_a("/dev/ttyUSB0")
+        self.assertTrue(detected)
+        self.assertIn("19200 8O1", message)
+        self.assertIn("Protocol A", message)
+        self.assertEqual(opened_settings, [("/dev/ttyUSB0", 19200, True)])
+        self.assertEqual(protocol_a_port.written, [serial_port.PROTOCOL_A_LIVE_QUERY])
+        self.assertTrue(protocol_a_port.closed)
+
+    def test_probe_cp210x_port_distinguishes_c_b_a_and_silent(self):
+        def run_probe(port_115200, port_19200=None):
+            def fake_open_port(path, baud_rate=serial_port.BAUD_RATE, odd_parity=False):
+                if baud_rate == serial_port.PROTOCOL_A_BAUD_RATE and odd_parity:
+                    return port_19200 if port_19200 is not None else ProtocolAPort()
+                return port_115200
+
+            with mock.patch.object(serial_port, "open_port", fake_open_port):
+                return serial_port.probe_cp210x_port("/dev/ttyUSB0")
+
+        proto_c, model_c, msg_c = run_probe(ScriptedPort(MODEL_REPLY))
+        self.assertEqual((proto_c, model_c), ("po400", "50F"))
+        self.assertIn("Protocol C", msg_c)
+
+        proto_b, model_b, msg_b = run_probe(Cms50f37Port("50D(A)+"))
+        self.assertEqual((proto_b, model_b), ("cms50f37", "50D(A)+"))
+        self.assertIn("Protocol B", msg_b)
+
+        proto_a, model_a, msg_a = run_probe(ScriptedPort(), ProtocolAPort(b"\x81\x40\x3c\x62\x00"))
+        self.assertEqual((proto_a, model_a), ("protocol_a", None))
+        self.assertIn("19200 8O1", msg_a)
+
+        proto_none, model_none, msg_none = run_probe(ScriptedPort(), ProtocolAPort())
+        self.assertEqual((proto_none, model_none), (None, None))
+        self.assertIn("did not answer", msg_none)
 
 
 if __name__ == "__main__":

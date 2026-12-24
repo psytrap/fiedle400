@@ -253,10 +253,10 @@ def run_cli(argv):
 
 
 class TestCli(Po250Case):
-    def test_info_names_the_po250_as_untested(self):
+    def test_info_names_unreported_protocol_b_model_neutrally_as_untested(self):
         exit_code, output = run_cli(["info", "-d", "/dev/ttyUSB0"])
         self.assertEqual(exit_code, 0, output)
-        self.assertIn("Pulox PO-250 (protocol B, model not reported)", output)
+        self.assertIn("Pulox PO-x00 (protocol B, model not reported)", output)
         self.assertIn("has not been tested", output)
 
     def test_sessions(self):
@@ -441,6 +441,12 @@ class TestClocklessPo250(Po250Case):
         patcher = mock.patch.object(self.port, "REPLIES", original_replies)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def test_info_recognizes_confirmed_po250_model_string(self):
+        exit_code, output = run_cli(["info", "-d", "/dev/ttyUSB0"])
+        self.assertEqual(exit_code, 0, output)
+        self.assertIn('Pulox PO-250 (protocol B, model string "50D(A)+")', output)
+        self.assertNotIn("has not been tested", output)
 
     def test_sessions_prints_zero_clock_instead_of_na(self):
         exit_code, output = run_cli(["sessions", "-d", "/dev/ttyUSB0"])
