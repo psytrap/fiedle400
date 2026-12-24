@@ -20,6 +20,7 @@ from ..protocol import (
     SessionInfo,
     calculate_checksum_7bit,
     manual,
+    validate_device_id,
 )
 from ..protocol.commands import SERIES_PULSE, SERIES_SPO2
 from .buffer import SerialByteStreamBuffer
@@ -48,6 +49,7 @@ SLOT_READ_ATTEMPTS = 3
 # from that one check.
 ERASE_SETTLE_SECONDS = 3.0
 SET_TIME_REPLY_TIMEOUT = 0.5  # seconds to wait for the F3 reply to a clock-set (T-111)
+SET_DEVICE_ID_REPLY_TIMEOUT = 0.5  # seconds to wait for the FF reply to a Device ID write (P146)
 
 # T-112: a page reply ends after 0.25 s without a new stored frame. This cap only stops a
 # runaway loop; it used to be 2 s from the request, which cut off a long reply mid-stream.
@@ -707,8 +709,47 @@ class SerialDeviceEngine:
         if serial_from_reply:
             info.serial_number = serial_from_reply
         if profile_from_reply:
+            info.device_id = profile_from_reply
             info.user_profile = profile_from_reply
         self._sleep(COMMAND_PACE_SECONDS)
+
+    def read_device_id(self, debug: bool | int = 0) -> str | None:
+        """Queries 8E 03 11 and returns the stripped PO-400 Device ID, or None if not reported."""
+        info = DeviceInfo()
+        self._query_serial_and_profile(info, debug=debug)
+        return info.device_id
+
+    def set_device_id(self, device_id: str, debug: bool | int = 0) -> str:
+        """Writes the 7-character PO-400 Device ID via 0x8F 0x03, verifies 0xFF 0x00 ACK,
+        and re-reads 8E 03 11 to confirm persistence."""
+        validated = validate_device_id(device_id)
+
+        unlock_command = Commands.unlock_handshake()
+        if int(debug) >= 1:
+            print(f"[DEBUG OUT] Serial Engine Unlock Handshake: {unlock_command[:16].hex()}")
+        self._write_report(unlock_command, "Unlock Handshake (0xA7/0xA2)")
+        self._sleep(HANDSHAKE_PACE_SECONDS)
+        self._flush_before_command(debug=debug)
+
+        set_command = Commands.set_device_id(validated)
+        if int(debug) >= 1:
+            print(f"[DEBUG OUT] Serial Engine Set Device ID (0x8F 0x03): {set_command[:16].hex()}")
+        self._write_report(set_command, "Set Device ID (0x8F 0x03)")
+
+        ack_event = self.wait_for_packet(
+            "SET_DEVICE_INFO_ACK",
+            timeout=SET_DEVICE_ID_REPLY_TIMEOUT,
+            debug=debug,
+        )
+        if ack_event is None:
+            raise RuntimeError("The device did not confirm the new Device ID (no 0xFF ACK).")
+        if ack_event.status_flags != 0:
+            raise RuntimeError(
+                f"The device rejected the Device ID change (0xFF status=0x{ack_event.status_flags:02X})."
+            )
+
+        confirmed = self.read_device_id(debug=debug)
+        return confirmed or validated.strip()
 
     def read_device_info(self, debug: bool | int = 0) -> dict[str, Any]:
         """Queries and returns device hardware, firmware, RTC clock, user profile, and geometry info."""

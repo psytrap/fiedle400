@@ -196,7 +196,7 @@ class TestViewCommand(unittest.TestCase):
         self.assertEqual(os.listdir(self.directory), ["night.spo2"])
 
     def test_convert_writes_html_next_to_the_recording_without_opening(self):
-        with mock.patch("fiedle400.cli.config.get_username", return_value="Alice"):
+        with mock.patch("fiedle400.cli.config.get_device_id", return_value="Alice"):
             code, output = self._convert([self.record])
         self.assertEqual(code, 0)
         page = os.path.join(self.directory, "night.html")
@@ -204,7 +204,7 @@ class TestViewCommand(unittest.TestCase):
         with open(page, encoding="utf-8") as file:
             page_text = file.read()
         self.assertIn("2026-10-01T22:00:03", page_text)
-        self.assertIn('"username": "Alice"', page_text)
+        self.assertIn('"device_id": "Alice"', page_text)
 
     def test_convert_with_output(self):
         target = os.path.join(self.directory, "sub", "x.html")

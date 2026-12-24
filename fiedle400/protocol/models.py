@@ -30,6 +30,7 @@ class Opcode(IntEnum):
     READ_RTC = 0x82
     SET_RTC = 0x83
     DEVICE_INFO = 0x8E
+    SET_DEVICE_INFO = 0x8F
     SESSION_INDEX_QUERY = 0x9C
     DATA_STREAM_QUERY = 0x9B
     STORAGE_READ = 0x9D
@@ -52,6 +53,7 @@ class ResponseHeader(IntEnum):
     RTC_RESPONSE = 0xF2
     SET_RTC_ACK = 0xF3
     USER_PROFILE = 0xFE
+    SET_DEVICE_INFO_ACK = 0xFF
 
 
 @dataclass
@@ -117,6 +119,7 @@ class DeviceInfo:
     vendor_id: str | None = None
     product_id: str | None = None
     serial_number: str | None = None
+    device_id: str | None = None
     user_profile: str | None = None
     flash_geometry: str | None = None
 

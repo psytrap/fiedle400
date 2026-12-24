@@ -154,8 +154,8 @@ var elements = {
   'spo2-data': makeElement('spo2-data', { textContent: spec.dataJson }),
   'spo2-events': makeElement('spo2-events', { textContent: spec.eventsJson }),
   'spo2-state': makeElement('spo2-state', { textContent: spec.stateJson || '' }),
-  'userNameInput': makeElement('userNameInput'),
-  'userNameStatic': makeElement('userNameStatic'),
+  'deviceIdInput': makeElement('deviceIdInput'),
+  'deviceIdStatic': makeElement('deviceIdStatic'),
   'stateBadge': makeElement('stateBadge', { textContent: 'Report (read-only)' }),
   'saveEditedButton': makeElement('saveEditedButton'),
   'saveReportButton': makeElement('saveReportButton'),
@@ -216,8 +216,8 @@ var document = {
       var cloneReset = makeElement('resetZoom', { style: Object.assign({}, elements.resetZoom.style) });
       var cloneMeta = makeElement('meta', { textContent: elements.meta.textContent });
       var cloneFrozenSummary = makeElement('frozenParametersSummary', { textContent: elements.frozenParametersSummary.textContent });
-      var cloneInput = makeElement('userNameInput');
-      var cloneStatic = makeElement('userNameStatic', { textContent: elements.userNameStatic.textContent });
+      var cloneInput = makeElement('deviceIdInput');
+      var cloneStatic = makeElement('deviceIdStatic', { textContent: elements.deviceIdStatic.textContent });
       var cloneState = makeElement('spo2-state', { textContent: elements['spo2-state'].textContent });
       var selectorMap = {
         'body': cloneBody,
@@ -228,8 +228,8 @@ var document = {
         '#resetZoom': cloneReset,
         '#meta': cloneMeta,
         '#frozenParametersSummary': cloneFrozenSummary,
-        '#userNameInput': cloneInput,
-        '#userNameStatic': cloneStatic,
+        '#deviceIdInput': cloneInput,
+        '#deviceIdStatic': cloneStatic,
         '#spo2-state': cloneState
       };
       return {
@@ -239,8 +239,8 @@ var document = {
           var inputVal = cloneInput.getAttribute('value');
           return '<html><head><title>' + cloneTitle.textContent + '</title></head>' +
             '<body class="' + bodyClasses + '">' +
-            '<input id="userNameInput" value="' + (inputVal === null ? '' : inputVal) + '">' +
-            '<span id="userNameStatic">' + cloneStatic.textContent + '</span>' +
+            '<input id="deviceIdInput" value="' + (inputVal === null ? '' : inputVal) + '">' +
+            '<span id="deviceIdStatic">' + cloneStatic.textContent + '</span>' +
             '<div id="meta">' + cloneMeta.textContent + '</div>' +
             '<div id="tooltip" style="display:' + cloneTooltip.style.display + '">' + cloneTooltip.innerHTML + '</div>' +
             '<table id="stats">' + cloneStats.innerHTML + '</table>' +
@@ -323,11 +323,11 @@ function takeSnapshot() {
   return {
     title: document.title,
     bodyClasses: bodyElement.classList.list(),
-    userNameInput: {
-      value: String(elements.userNameInput.value),
-      disabled: Boolean(elements.userNameInput.disabled)
+    deviceIdInput: {
+      value: String(elements.deviceIdInput.value),
+      disabled: Boolean(elements.deviceIdInput.disabled)
     },
-    userNameStatic: elements.userNameStatic.textContent,
+    deviceIdStatic: elements.deviceIdStatic.textContent,
     frozenParametersSummary: elements.frozenParametersSummary.textContent,
     meta: elements.meta.textContent,
     statsHtml: elements.stats.innerHTML,
@@ -410,9 +410,9 @@ function flushMicrotasks() {
 """
 
 
-def _extract_viewer_parts(records, username=None):
+def _extract_viewer_parts(records, device_id=None):
     """Extract inline JSON payloads and JS script from build_viewer_html."""
-    html = spo2_viewer.build_viewer_html(records, username=username)
+    html = spo2_viewer.build_viewer_html(records, device_id=device_id)
     data_tag = '<script id="spo2-data" type="application/json">'
     events_tag = '<script id="spo2-events" type="application/json">'
     state_tag = '<script id="spo2-state" type="application/json">'
@@ -508,8 +508,8 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
     AXIS_COLOR = "#ccc"
     TICK_COLOR = "#666"
 
-    def _run_viewer(self, records, steps=None, options=None, username=None, state_override=None):
-        data_json, events_json, state_json, script = _extract_viewer_parts(records, username=username)
+    def _run_viewer(self, records, steps=None, options=None, device_id=None, state_override=None):
+        data_json, events_json, state_json, script = _extract_viewer_parts(records, device_id=device_id)
         if state_override is not None:
             state_json = state_override if isinstance(state_override, str) else json.dumps(state_override)
         payload = {
@@ -865,10 +865,10 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
             "styleHeight": "420px",
         })
 
-    def test_username_live_edit_title_sync_and_edited_round_trip(self):
+    def test_device_id_live_edit_title_sync_and_edited_round_trip(self):
         records = _make_sample_recording()
         steps = [
-            {"action": "set_value", "id": "userNameInput", "value": "  Dr. Bob / 2  "},
+            {"action": "set_value", "id": "deviceIdInput", "value": "  Dr. Bob / 2 — Schlaf  "},
             {"action": "set_value", "id": "dropPercent", "value": "3"},
             {"action": "set_value", "id": "criteriaLevel", "value": "94"},
             {"action": "set_value", "id": "pulseDropBpm", "value": "4"},
@@ -877,21 +877,21 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
             {"action": "dispatch", "target": "saveEditedButton", "type": "click"},
             {"action": "snapshot", "name": "after_save_edited"},
         ]
-        snaps = self._run_viewer(records, steps=steps, username="Alice")
+        snaps = self._run_viewer(records, steps=steps, device_id="Alice")
         self.assertEqual(snaps["initial"]["title"], "Recording - Alice")
-        self.assertEqual(snaps["initial"]["userNameStatic"], "Alice")
+        self.assertEqual(snaps["initial"]["deviceIdStatic"], "Alice")
         self.assertEqual(snaps["initial"]["bodyClasses"], [])
 
-        self.assertEqual(snaps["edited_live"]["title"], "Recording - Dr. Bob / 2")
-        self.assertEqual(snaps["edited_live"]["userNameStatic"], "Dr. Bob / 2")
+        self.assertEqual(snaps["edited_live"]["title"], "Recording - Dr. Bob / 2 — Schlaf")
+        self.assertEqual(snaps["edited_live"]["deviceIdStatic"], "Dr. Bob / 2 — Schlaf")
 
         downloads = snaps["after_save_edited"]["savedDownloads"]
         self.assertEqual(len(downloads), 1)
         self.assertEqual(downloads[0]["via"], "blob")
-        self.assertEqual(downloads[0]["filename"], "Dr._Bob_2_2026-10-20T220000_edited.html")
+        self.assertEqual(downloads[0]["filename"], "Dr._Bob_2_—_Schlaf_2026-10-20T220000_edited.html")
         saved_html = downloads[0]["html"]
         self.assertTrue(saved_html.startswith("<!doctype html>\n"))
-        self.assertIn("<title>Recording - Dr. Bob / 2</title>", saved_html)
+        self.assertIn("<title>Recording - Dr. Bob / 2 — Schlaf</title>", saved_html)
         self.assertNotIn('id="zoomSelection"', saved_html)
         self.assertIn('<table id="stats"></table>', saved_html)
 
@@ -901,7 +901,7 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
         saved_state = json.loads(saved_state_json)
         self.assertEqual(saved_state["state"], "edited")
         self.assertFalse(saved_state["frozen"])
-        self.assertEqual(saved_state["user_name"], "Dr. Bob / 2")
+        self.assertEqual(saved_state["device_id"], "Dr. Bob / 2 — Schlaf")
         self.assertEqual(saved_state["parameters"]["drop"], 3)
         self.assertEqual(saved_state["parameters"]["criteria"], 94)
         self.assertEqual(saved_state["pulse_parameters"]["drop"], 4)
@@ -909,8 +909,8 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
 
         # Round-trip reload of the saved _edited.html state restores all edits
         reloaded = self._run_viewer(records, state_override=saved_state_json)["initial"]
-        self.assertEqual(reloaded["title"], "Recording - Dr. Bob / 2")
-        self.assertEqual(reloaded["userNameInput"], {"value": "Dr. Bob / 2", "disabled": False})
+        self.assertEqual(reloaded["title"], "Recording - Dr. Bob / 2 — Schlaf")
+        self.assertEqual(reloaded["deviceIdInput"], {"value": "Dr. Bob / 2 — Schlaf", "disabled": False})
         self.assertEqual(reloaded["bodyClasses"], [])
         self.assertEqual(reloaded["inputs"]["dropPercent"], "3")
         self.assertEqual(reloaded["inputs"]["criteriaLevel"], "94")
@@ -920,15 +920,28 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
         self.assertEqual(len(_fill_rects(reloaded["ops"], self.AMBER_BAND)), 0)
         self.assertIn("Events below 94%", reloaded["statsHtml"])
 
+    def test_legacy_user_name_state_hydrates_cleanly(self):
+        records = _make_sample_recording()
+        legacy_state = json.dumps({
+            "version": 1,
+            "state": "edited",
+            "frozen": False,
+            "user_name": "Legacy Alice",
+        })
+        reloaded = self._run_viewer(records, state_override=legacy_state)["initial"]
+        self.assertEqual(reloaded["title"], "Recording - Legacy Alice")
+        self.assertEqual(reloaded["deviceIdInput"], {"value": "Legacy Alice", "disabled": False})
+        self.assertEqual(reloaded["deviceIdStatic"], "Legacy Alice")
+
     def test_save_report_and_frozen_read_only_mode(self):
         records = _make_sample_recording()
         steps = [
-            {"action": "set_value", "id": "userNameInput", "value": "   "},
+            {"action": "set_value", "id": "deviceIdInput", "value": "   "},
             {"action": "set_value", "id": "dropPercent", "value": "3"},
             {"action": "dispatch", "target": "saveReportButton", "type": "click"},
             {"action": "snapshot", "name": "after_save_report"},
         ]
-        snaps = self._run_viewer(records, steps=steps, username="Alice")
+        snaps = self._run_viewer(records, steps=steps, device_id="Alice")
         downloads = snaps["after_save_report"]["savedDownloads"]
         self.assertEqual(len(downloads), 1)
         self.assertEqual(downloads[0]["filename"], "fiedle400_2026-10-20T220000_report.html")
@@ -939,11 +952,11 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
         saved_state = json.loads(saved_state_json)
         self.assertEqual(saved_state["state"], "report")
         self.assertTrue(saved_state["frozen"])
-        self.assertEqual(saved_state["user_name"], "")
+        self.assertEqual(saved_state["device_id"], "")
 
         # Reloading frozen _report.html activates body.frozen, disables edits, keeps zoom/hover active
         frozen_steps = [
-            {"action": "set_value", "id": "userNameInput", "value": "Hacker"},
+            {"action": "set_value", "id": "deviceIdInput", "value": "Hacker"},
             {"action": "set_value", "id": "dropPercent", "value": "10"},
             {"action": "dispatch", "target": "chart", "type": "mousemove", "event": {"clientX": 70, "clientY": 160}},
             {"action": "snapshot", "name": "frozen_after_edit_attempt"},
@@ -952,8 +965,8 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
         init = frozen_snaps["initial"]
         self.assertEqual(init["bodyClasses"], ["frozen"])
         self.assertEqual(init["title"], "fiedle400 recording")
-        self.assertEqual(init["userNameStatic"], "fiedle400 recording")
-        self.assertTrue(init["userNameInput"]["disabled"])
+        self.assertEqual(init["deviceIdStatic"], "fiedle400 recording")
+        self.assertTrue(init["deviceIdInput"]["disabled"])
         self.assertTrue(init["inputs"]["disabled"])
         self.assertIn("Desaturation: fall ≥ 3% over 10–180 s", init["frozenParametersSummary"])
         self.assertIn("Pulse-rate: fall ≥ 6 bpm over 8–180 s", init["frozenParametersSummary"])
@@ -968,7 +981,7 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
         # Picker success + repeat save reuses lastSavedHandle as startIn
         snaps = self._run_viewer(
             records,
-            username="Alice",
+            device_id="Alice",
             options={"pickerMode": "ok"},
             steps=[
                 {"action": "dispatch", "target": "saveEditedButton", "type": "click"},
@@ -985,7 +998,7 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
         # AbortError cancels cleanly without falling back to Blob download
         aborted = self._run_viewer(
             records,
-            username="Alice",
+            device_id="Alice",
             options={"pickerMode": "abort"},
             steps=[
                 {"action": "dispatch", "target": "saveEditedButton", "type": "click"},
@@ -998,7 +1011,7 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
         # SecurityError (e.g. file:// restriction) falls back to Blob download
         fallback = self._run_viewer(
             records,
-            username="Alice",
+            device_id="Alice",
             options={"pickerMode": "security_error"},
             steps=[
                 {"action": "dispatch", "target": "saveEditedButton", "type": "click"},

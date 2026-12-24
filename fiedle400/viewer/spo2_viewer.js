@@ -10,13 +10,21 @@
   if (stateElement && stateElement.textContent) {
     try { initialState = JSON.parse(stateElement.textContent) || {}; } catch (_error) { initialState = {}; }
   }
+  var resolvedDeviceId = '';
+  if (typeof initialState.device_id === 'string') {
+    resolvedDeviceId = initialState.device_id;
+  } else if (typeof initialState.user_name === 'string') {
+    resolvedDeviceId = initialState.user_name;
+  } else if (typeof analysis.device_id === 'string') {
+    resolvedDeviceId = analysis.device_id;
+  } else if (typeof analysis.username === 'string') {
+    resolvedDeviceId = analysis.username;
+  }
   var state = {
     version: 1,
     state: initialState.state || 'original',
     frozen: Boolean(initialState.frozen),
-    user_name: typeof initialState.user_name === 'string'
-      ? initialState.user_name
-      : (typeof analysis.username === 'string' ? analysis.username : ''),
+    device_id: resolvedDeviceId,
     parameters: Object.assign({}, analysis.parameters, initialState.parameters || {}),
     pulse_parameters: Object.assign({}, analysis.pulse.parameters, initialState.pulse_parameters || {}),
     show: Object.assign(
@@ -25,22 +33,22 @@
     ),
   };
 
-  var userNameInput = document.getElementById('userNameInput');
-  var userNameStatic = document.getElementById('userNameStatic');
-  function syncUsername(rawName) {
-    var trimmed = String(rawName || '').trim();
-    state.user_name = trimmed;
+  var deviceIdInput = document.getElementById('deviceIdInput');
+  var deviceIdStatic = document.getElementById('deviceIdStatic');
+  function syncDeviceId(rawId) {
+    var trimmed = String(rawId || '').trim();
+    state.device_id = trimmed;
     document.title = trimmed ? ('Recording - ' + trimmed) : 'fiedle400 recording';
-    if (userNameStatic) userNameStatic.textContent = trimmed || 'fiedle400 recording';
+    if (deviceIdStatic) deviceIdStatic.textContent = trimmed || 'fiedle400 recording';
   }
-  if (userNameInput) {
-    userNameInput.value = state.user_name;
-    userNameInput.addEventListener('input', function (inputEvent) {
+  if (deviceIdInput) {
+    deviceIdInput.value = state.device_id;
+    deviceIdInput.addEventListener('input', function (inputEvent) {
       if (state.frozen) return;
-      syncUsername(inputEvent.target.value);
+      syncDeviceId(inputEvent.target.value);
     });
   }
-  syncUsername(state.user_name);
+  syncDeviceId(state.device_id);
 
   var meta = document.getElementById('meta');
   var recordCount = records.length;
@@ -596,7 +604,7 @@
   }
 
   function suggestedFilename(frozen) {
-    return sanitizeFilenamePrefix(state.user_name) + '_' + recordingStartStamp() + (frozen ? '_report' : '_edited') + '.html';
+    return sanitizeFilenamePrefix(state.device_id) + '_' + recordingStartStamp() + (frozen ? '_report' : '_edited') + '.html';
   }
 
   function buildNextState(frozen) {
@@ -604,7 +612,7 @@
       version: 1,
       state: frozen ? 'report' : 'edited',
       frozen: Boolean(frozen),
-      user_name: state.user_name,
+      device_id: state.device_id,
       parameters: {
         drop: analysis.parameters.drop,
         min_time: analysis.parameters.min_time,
@@ -645,15 +653,15 @@
     if (clonedMeta) clonedMeta.textContent = '';
     var clonedFrozenSummary = clone.querySelector('#frozenParametersSummary');
     if (clonedFrozenSummary) clonedFrozenSummary.textContent = '';
-    var clonedInput = clone.querySelector('#userNameInput');
+    var clonedInput = clone.querySelector('#deviceIdInput');
     if (clonedInput && typeof clonedInput.setAttribute === 'function') {
-      clonedInput.setAttribute('value', nextState.user_name);
+      clonedInput.setAttribute('value', nextState.device_id);
     }
-    var clonedStatic = clone.querySelector('#userNameStatic');
-    if (clonedStatic) clonedStatic.textContent = nextState.user_name || 'fiedle400 recording';
+    var clonedStatic = clone.querySelector('#deviceIdStatic');
+    if (clonedStatic) clonedStatic.textContent = nextState.device_id || 'fiedle400 recording';
     var clonedTitle = clone.querySelector('title');
     if (clonedTitle) {
-      clonedTitle.textContent = nextState.user_name ? ('Recording - ' + nextState.user_name) : 'fiedle400 recording';
+      clonedTitle.textContent = nextState.device_id ? ('Recording - ' + nextState.device_id) : 'fiedle400 recording';
     }
     var clonedState = clone.querySelector('#spo2-state');
     if (clonedState) {
@@ -715,7 +723,7 @@
 
   if (state.frozen) {
     if (document.body && document.body.classList) document.body.classList.add('frozen');
-    if (userNameInput) userNameInput.disabled = true;
+    if (deviceIdInput) deviceIdInput.disabled = true;
     ['dropPercent', 'minimumTime', 'criteriaLevel', 'pulseDropBpm', 'pulseMinimumTime'].forEach(function (id) {
       var input = document.getElementById(id);
       if (input) input.disabled = true;

@@ -1,4 +1,4 @@
-"""Tests for shared filename collision postfixing (P057) and HTML username embedding (P093)."""
+"""Tests for shared filename collision postfixing (P057) and HTML Device ID embedding (P093, P146)."""
 
 import json
 import os
@@ -61,14 +61,14 @@ class TestExportCollision(unittest.TestCase):
             with open(second_path, encoding="utf-8") as second_file:
                 self.assertIn("95,70", second_file.read())
 
-    def test_export_records_html_embeds_username(self):
+    def test_export_records_html_embeds_device_id(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             output_path = os.path.join(temporary_directory, "report.html")
             saved_path = export.export_records(
                 self.sample_records,
                 output_filename=output_path,
                 format="html",
-                username="Alice",
+                device_id="Alice",
             )
             with open(saved_path, encoding="utf-8") as report_file:
                 html_text = report_file.read()
@@ -77,9 +77,9 @@ class TestExportCollision(unittest.TestCase):
         start_index = html_text.index(marker) + len(marker)
         end_index = html_text.index("</script>", start_index)
         analysis = json.loads(html_text[start_index:end_index])
-        self.assertEqual(analysis.get("username"), "Alice")
+        self.assertEqual(analysis.get("device_id"), "Alice")
 
-    def test_export_records_html_omits_username_when_none_or_blank(self):
+    def test_export_records_html_omits_device_id_when_none_or_blank(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             for label, value in (("none", None), ("blank", "   ")):
                 output_path = os.path.join(temporary_directory, f"report_{label}.html")
@@ -87,7 +87,7 @@ class TestExportCollision(unittest.TestCase):
                     self.sample_records,
                     output_filename=output_path,
                     format="html",
-                    username=value,
+                    device_id=value,
                 )
                 with open(saved_path, encoding="utf-8") as report_file:
                     html_text = report_file.read()
@@ -95,7 +95,7 @@ class TestExportCollision(unittest.TestCase):
                 start_index = html_text.index(marker) + len(marker)
                 end_index = html_text.index("</script>", start_index)
                 analysis = json.loads(html_text[start_index:end_index])
-                self.assertNotIn("username", analysis)
+                self.assertNotIn("device_id", analysis)
 
     def test_generate_iso_filename(self):
         sessions = [
@@ -170,7 +170,7 @@ class TestExportCollision(unittest.TestCase):
             self.assertEqual(get_next_available_filename(base_path), second_postfix)
             self.assertEqual(get_next_available_filename(first_postfix), second_postfix)
 
-    def test_username_prefix_applies_to_all_export_formats_and_sanitizes(self):
+    def test_device_id_prefix_applies_to_all_export_formats_and_sanitizes(self):
         self.assertEqual(export.sanitize_filename_prefix("Alice"), "Alice")
         self.assertEqual(export.sanitize_filename_prefix(' Alice / Bob : *?"<>| '), "Alice_Bob")
         self.assertEqual(export.sanitize_filename_prefix("   ...___   "), "fiedle400")
@@ -187,15 +187,15 @@ class TestExportCollision(unittest.TestCase):
 
         for ext in ("html", "spo2", "csv", "json"):
             self.assertEqual(
-                generate_iso_filename(sessions, extension=ext, username="Alice"),
+                generate_iso_filename(sessions, extension=ext, device_id="Alice"),
                 f"Alice_2026-09-06T100516_2026-09-06T100716.{ext}",
             )
             self.assertEqual(
-                export.default_filename_for_records(clocked, extension=ext, username="Dr. Jane / Doe"),
+                export.default_filename_for_records(clocked, extension=ext, device_id="Dr. Jane / Doe"),
                 f"Dr._Jane_Doe_2026-09-06T100516_2026-09-06T100716.{ext}",
             )
             self.assertEqual(
-                export.default_filename_for_records(clocked, extension=ext, username="   "),
+                export.default_filename_for_records(clocked, extension=ext, device_id="   "),
                 f"fiedle400_2026-09-06T100516_2026-09-06T100716.{ext}",
             )
 
@@ -206,11 +206,11 @@ class TestExportCollision(unittest.TestCase):
 
         with mock.patch("fiedle400.export.datetime", FixedDatetime):
             self.assertEqual(
-                export.default_filename_for_records(clockless, extension="html", username="Alice"),
+                export.default_filename_for_records(clockless, extension="html", device_id="Alice"),
                 "Alice_download_2026-12-23T120000.html",
             )
             self.assertEqual(
-                export.default_filename_for_records(clockless, extension="spo2", username="Alice"),
+                export.default_filename_for_records(clockless, extension="spo2", device_id="Alice"),
                 "Alice_download_2026-12-23T120000.spo2",
             )
             with tempfile.TemporaryDirectory() as temporary_directory:
@@ -219,7 +219,7 @@ class TestExportCollision(unittest.TestCase):
                         self.sample_records,
                         format=ext,
                         output_directory=temporary_directory,
-                        username="Alice",
+                        device_id="Alice",
                     )
                     self.assertEqual(
                         os.path.basename(saved_path),

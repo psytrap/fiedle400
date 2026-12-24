@@ -7,13 +7,13 @@
   body { font-family: system-ui, sans-serif; margin: 2em; background: #fafafa; color: #222; }
   .headerRow { display: flex; align-items: center; gap: 0.75em; flex-wrap: wrap; margin-bottom: 0.2em; }
   h1 { font-size: 1.1em; margin: 0; display: flex; align-items: center; gap: 0.35em; }
-  #userNameInput {
+  #deviceIdInput {
     font: inherit; font-weight: inherit; color: inherit; background: transparent;
     border: 1px solid transparent; border-bottom: 1px dashed #bbb; border-radius: 3px;
     padding: 1px 4px; min-width: 10em;
   }
-  #userNameInput:hover, #userNameInput:focus { border-color: #2b6cb0; background: #fff; outline: none; }
-  #userNameStatic { display: none; }
+  #deviceIdInput:hover, #deviceIdInput:focus { border-color: #2b6cb0; background: #fff; outline: none; }
+  #deviceIdStatic { display: none; }
   .stateBadge {
     display: none; font-size: 0.78em; font-weight: 600; padding: 2px 8px;
     border-radius: 999px; background: #edf2f7; color: #2d3748; border: 1px solid #cbd5e0;
@@ -54,16 +54,16 @@
   .parameterGroup:first-of-type { border-top: none; }
   #frozenParametersSummary { display: none; margin-top: 0.8em; font-size: 0.85em; color: #444; }
   body.frozen .stateBadge { display: inline-block; }
-  body.frozen #userNameInput { display: none; }
-  body.frozen #userNameStatic { display: inline; }
+  body.frozen #deviceIdInput { display: none; }
+  body.frozen #deviceIdStatic { display: inline; }
   body.frozen #saveEditedButton, body.frozen #saveReportButton { display: none; }
   body.frozen .parameterGroup { display: none; }
   body.frozen #frozenParametersSummary { display: block; }
   @page { size: landscape; margin: 10mm; }
   @media print {
     body { margin: 0.5em; background: #fff; }
-    .actionBar, .stateBadge, #userNameInput, #resetZoom, #legend input[type=checkbox] { display: none !important; }
-    #userNameStatic { display: inline !important; }
+    .actionBar, .stateBadge, #deviceIdInput, #resetZoom, #legend input[type=checkbox] { display: none !important; }
+    #deviceIdStatic { display: inline !important; }
     .dot { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     #tooltip { display: none !important; }
     canvas { border: 1px solid #999; }
@@ -72,7 +72,7 @@
 </head>
 <body>
 <div class="headerRow">
-  <h1>User: <input type="text" id="userNameInput" value="%%USERNAME_ATTR%%" placeholder="fiedle400 recording" aria-label="User name"><span id="userNameStatic">%%USERNAME_TEXT%%</span></h1>
+  <h1>ID: <input type="text" id="deviceIdInput" value="%%DEVICE_ID_ATTR%%" placeholder="fiedle400 recording" aria-label="Device ID"><span id="deviceIdStatic">%%DEVICE_ID_TEXT%%</span></h1>
   <span id="stateBadge" class="stateBadge">Report (read-only)</span>
 </div>
 <div id="meta"></div>

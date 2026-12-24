@@ -25,7 +25,7 @@ def _load_assets() -> tuple[str, str]:
     return html_template, viewer_script
 
 
-def build_viewer_html(records, username=None):
+def build_viewer_html(records, device_id=None):
     """Builds a self-contained HTML page with `records` injected as inline JSON.
 
     `records` is the list of dicts fiedle400's engine/export already produce
@@ -34,8 +34,8 @@ def build_viewer_html(records, username=None):
     Escapes `<` in the JSON so a value can never prematurely close the
     `<script>` tag it's embedded in -- defensive; none of this data can
     contain it today, but it costs nothing to not depend on that staying true.
-    When `username` is non-empty, it is stored as metadata in the inline
-    `spo2-events` JSON block (reserved for future viewer display, P058).
+    When `device_id` is non-empty, it is stored in `#spo2-state` and `#spo2-events`
+    and displayed in the page heading and `<title>`.
     """
     # One entry per elapsed second (T-022): the chart places records by list index and the
     # event detector treats neighbours as one second apart, so a pause between two stored
@@ -74,22 +74,22 @@ def build_viewer_html(records, username=None):
             },
         },
     }
-    clean_username = username.strip() if isinstance(username, str) else ""
-    if clean_username:
-        analysis["username"] = clean_username
-        escaped_username = html.escape(clean_username, quote=True)
-        tab_title = f"Recording - {escaped_username}"
-        username_attr = escaped_username
-        username_text = escaped_username
+    clean_device_id = device_id.strip() if isinstance(device_id, str) else ""
+    if clean_device_id:
+        analysis["device_id"] = clean_device_id
+        escaped_device_id = html.escape(clean_device_id, quote=True)
+        tab_title = f"Recording - {escaped_device_id}"
+        device_id_attr = escaped_device_id
+        device_id_text = escaped_device_id
     else:
         tab_title = "fiedle400 recording"
-        username_attr = ""
-        username_text = "fiedle400 recording"
+        device_id_attr = ""
+        device_id_text = "fiedle400 recording"
     state = {
         "version": 1,
         "state": "original",
         "frozen": False,
-        "user_name": clean_username,
+        "device_id": clean_device_id,
         "parameters": analysis["parameters"],
         "pulse_parameters": analysis["pulse"]["parameters"],
         "show": {
@@ -104,8 +104,8 @@ def build_viewer_html(records, username=None):
     html_template, viewer_script = _load_assets()
     return (
         html_template.replace("%%TAB_TITLE%%", tab_title)
-        .replace("%%USERNAME_ATTR%%", username_attr)
-        .replace("%%USERNAME_TEXT%%", username_text)
+        .replace("%%DEVICE_ID_ATTR%%", device_id_attr)
+        .replace("%%DEVICE_ID_TEXT%%", device_id_text)
         .replace("%%SCRIPT%%", viewer_script.rstrip("\n"))
         .replace("%%DATA%%", data_json)
         .replace("%%EVENTS%%", events_json)

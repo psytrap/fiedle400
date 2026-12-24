@@ -536,7 +536,7 @@ class TestFaults(unittest.TestCase):
         self.assertNotIn("v2.0", output)
         self.assertNotIn("50F", output)
         self.assertNotIn("Sub-chunk", output)
-        for label in ("Firmware Version", "Serial Number", "User Profile String", "Storage Memory Geometry"):
+        for label in ("Firmware Version", "Serial Number", "Device ID", "Storage Memory Geometry"):
             self.assertRegex(output, rf"{label}\s*: not reported by the device")
 
     def test_frame_with_a_bad_checksum_is_rejected(self):

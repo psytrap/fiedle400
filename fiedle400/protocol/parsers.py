@@ -23,6 +23,9 @@ from .models import (
 
 SERIAL_REPORT_MIN_LENGTH = 12
 USER_PROFILE_EXTENDED_LENGTH = 15
+PROFILE_INFO_DEVICE_ID_LENGTH = 10
+PROFILE_INFO_DEVICE_ID_SUBINDEX = 0x03
+SET_DEVICE_INFO_ACK_LENGTH = 3
 GEOMETRY_REPORT_MIN_LENGTH = 4
 DEVICE_INFO_MIN_LENGTH = 5
 SESSION_INDEX_MIN_LENGTH = 4
@@ -45,9 +48,42 @@ _INDEX_TABLE_HEADERS = (ResponseHeader.COMMAND_ACK, Framing.HEADER_BYTE_0)
 _DATA_FRAME_HEADERS = (ResponseHeader.STORED_DATA, ResponseHeader.LIVE_STREAM)
 
 
+def parse_device_id_response(report_bytes: bytes) -> str | None:
+    """Parses a 10-byte 0xFE 0x03 PROFILE_INFO reply into a stripped Device ID string.
+
+    Wire layout: [0xFE, 0x03, b0..b6 (left-padded 0x20), chk] where chk = sum[:9] & 0x7F.
+    """
+    if (
+        len(report_bytes) < PROFILE_INFO_DEVICE_ID_LENGTH
+        or report_bytes[0] != ResponseHeader.USER_PROFILE
+        or report_bytes[1] != PROFILE_INFO_DEVICE_ID_SUBINDEX
+    ):
+        return None
+    if calculate_checksum_7bit(report_bytes[:9]) != report_bytes[9]:
+        return None
+    raw_text = report_bytes[2:9].decode("ascii", errors="ignore").strip()
+    clean = "".join(char for char in raw_text if char.isalnum() or char in "-_+ ").strip()
+    return clean or None
+
+
+def parse_set_device_info_ack(report_bytes: bytes) -> int | None:
+    """Parses a 3-byte 0xFF ACK frame ([0xFF, status, chk]) and returns status (0 = OK), or None."""
+    if (
+        len(report_bytes) < SET_DEVICE_INFO_ACK_LENGTH
+        or report_bytes[0] != ResponseHeader.SET_DEVICE_INFO_ACK
+    ):
+        return None
+    if calculate_checksum_7bit(report_bytes[:2]) != report_bytes[2]:
+        return None
+    return report_bytes[1]
+
+
 def parse_serial_response(report_bytes: bytes) -> tuple[str | None, str | None]:
-    """Parses 0xFE / 0xF1 device info input report to extract (serial_number, user_profile)."""
-    serial_number, user_profile = None, None
+    """Parses 0xFE / 0xF1 device info input report to extract (serial_number, device_id)."""
+    serial_number, device_id = None, None
+    if len(report_bytes) >= PROFILE_INFO_DEVICE_ID_LENGTH and report_bytes[0] == ResponseHeader.USER_PROFILE:
+        if report_bytes[1] == PROFILE_INFO_DEVICE_ID_SUBINDEX:
+            return None, parse_device_id_response(report_bytes)
     if len(report_bytes) >= SERIAL_REPORT_MIN_LENGTH:
         if report_bytes[0] == ResponseHeader.MODEL_DESCRIPTOR:
             # Bytes 1..8 are the model string, byte 9 the checksum (T-113 #9; device.py reads [1:9] too).
@@ -61,10 +97,10 @@ def parse_serial_response(report_bytes: bytes) -> tuple[str | None, str | None]:
                 if len(report_bytes) >= USER_PROFILE_EXTENDED_LENGTH
                 else report_bytes[1:SERIAL_REPORT_MIN_LENGTH].decode("ascii", errors="ignore").strip()
             )
-            clean = "".join(char for char in raw_text if char.isalnum() or char in "-_ ")
+            clean = "".join(char for char in raw_text if char.isalnum() or char in "-_+ ")
             if clean:
-                user_profile = clean.strip()
-    return serial_number, user_profile
+                device_id = clean.strip()
+    return serial_number, device_id
 
 
 def parse_storage_architecture_response(report_bytes: bytes) -> str | None:
@@ -296,6 +332,14 @@ class Parsers:
     @staticmethod
     def parse_serial(report_bytes: bytes) -> tuple[str | None, str | None]:
         return parse_serial_response(report_bytes)
+
+    @staticmethod
+    def parse_device_id(report_bytes: bytes) -> str | None:
+        return parse_device_id_response(report_bytes)
+
+    @staticmethod
+    def parse_set_device_info_ack(report_bytes: bytes) -> int | None:
+        return parse_set_device_info_ack(report_bytes)
 
     @staticmethod
     def parse_geometry(report_bytes: bytes) -> str | None:

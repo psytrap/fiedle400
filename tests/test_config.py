@@ -64,25 +64,33 @@ class TestConfigPaths(ConfigTestBase):
         self.assertEqual(config.load_config().get("unrelated"), "keep me")
 
 
-class TestUsernamePersistence(ConfigTestBase):
-    def test_get_username_defaults_to_user(self):
-        self.assertEqual(config.get_username(), "user")
+class TestDeviceIdPersistence(ConfigTestBase):
+    def test_get_device_id_defaults_to_user(self):
+        self.assertEqual(config.get_device_id(), "user")
 
-    def test_set_username_round_trips_and_preserves_workdir(self):
+    def test_set_device_id_round_trips_and_preserves_workdir(self):
         workdir_path = os.path.join(self.temporary_directory.name, "recordings")
         config.set_workdir(workdir_path)
-        saved_path = config.set_username("Alice")
+        saved_path = config.set_device_id("Alice")
         self.assertIsNotNone(saved_path)
-        self.assertEqual(config.get_username(), "Alice")
+        self.assertEqual(config.get_device_id(), "Alice")
         self.assertEqual(config.get_workdir(), workdir_path)
 
-    def test_set_username_blank_resets_to_default(self):
-        config.set_username("Alice")
-        config.set_username("")
-        self.assertEqual(config.get_username(), "user")
-        config.set_username("Bob")
-        config.set_username("   ")
-        self.assertEqual(config.get_username(), "user")
+    def test_set_device_id_blank_resets_to_default(self):
+        config.set_device_id("Alice")
+        config.set_device_id("")
+        self.assertEqual(config.get_device_id(), "user")
+        config.set_device_id("Bob")
+        config.set_device_id("   ")
+        self.assertEqual(config.get_device_id(), "user")
+
+    def test_get_device_id_falls_back_to_legacy_username_key(self):
+        config.save_config({"username": "LegacyUser"})
+        self.assertEqual(config.get_device_id(), "LegacyUser")
+        config.set_device_id("NewID")
+        stored = config.load_config()
+        self.assertEqual(stored.get("device_id"), "NewID")
+        self.assertNotIn("username", stored)
 
 
 class TestEnsureUsableDir(ConfigTestBase):

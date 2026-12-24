@@ -32,6 +32,9 @@ from .buffer import SerialByteStreamBuffer
 
 COMMAND_ACK_SECOND_BYTE = 0x70
 COMMAND_ACK_LENGTH = 2
+SET_DEVICE_INFO_ACK_LENGTH = 3
+PROFILE_INFO_DEVICE_ID_LENGTH = 10
+PROFILE_INFO_DEVICE_ID_SUBINDEX = 0x03
 RTC_RESPONSE_LENGTH = 8
 SESSION_INDEX_LENGTH = 16
 LIVE_STREAM_LENGTH = 6
@@ -93,6 +96,38 @@ class SerialPacketDetector:
             packet_type="COMMAND_ACK",
             timestamp=base_timestamp,
             status_text="ack_success",
+            raw_payload=bytes(chunk),
+        )
+
+    @staticmethod
+    def _decode_set_device_info_ack(chunk: bytes, base_timestamp: datetime) -> DecodedPacket:
+        """Decodes a 3-byte 0xFF Set Device Info ACK frame ([0xFF, status, chk])."""
+        status = Parsers.parse_set_device_info_ack(chunk)
+        if status is None:
+            return DecodedPacket(
+                packet_type="CORRUPT_FRAME",
+                timestamp=base_timestamp,
+                status_text="bad-checksum",
+                raw_payload=bytes(chunk),
+            )
+        return DecodedPacket(
+            packet_type="SET_DEVICE_INFO_ACK",
+            timestamp=base_timestamp,
+            status_flags=status,
+            status_text="ack_success" if status == 0 else f"ack_error_{status}",
+            raw_payload=bytes(chunk),
+        )
+
+    @staticmethod
+    def _decode_device_id_profile(chunk: bytes, base_timestamp: datetime) -> DecodedPacket | None:
+        """Decodes a 10-byte 0xFE 0x03 PROFILE_INFO Device ID response."""
+        device_id = Parsers.parse_device_id(chunk)
+        if not device_id:
+            return None
+        return DecodedPacket(
+            packet_type="SERIAL_PROFILE",
+            timestamp=base_timestamp,
+            device_info=DeviceInfo(device_id=device_id, user_profile=device_id),
             raw_payload=bytes(chunk),
         )
 
@@ -169,7 +204,11 @@ class SerialPacketDetector:
         return DecodedPacket(
             packet_type="SERIAL_PROFILE",
             timestamp=base_timestamp,
-            device_info=DeviceInfo(serial_number=serial_number, user_profile=user_profile),
+            device_info=DeviceInfo(
+                serial_number=serial_number,
+                device_id=user_profile,
+                user_profile=user_profile,
+            ),
             raw_payload=bytes(chunk),
         )
 
@@ -396,6 +435,13 @@ class SerialPacketDetector:
             if byte == ResponseHeader.LIVE_STREAM:
                 next_sync_index = index
                 break
+            if (
+                byte == ResponseHeader.SET_DEVICE_INFO_ACK
+                and index + SET_DEVICE_INFO_ACK_LENGTH <= len(buffer)
+                and calculate_checksum_7bit(buffer[index:index + 2]) == buffer[index + 2]
+            ):
+                next_sync_index = index
+                break
             if byte in _SINGLE_BYTE_SYNC_HEADERS:
                 next_sync_index = index
                 break
@@ -426,6 +472,36 @@ class SerialPacketDetector:
             ):
                 events.append(cls._decode_command_ack(stream_buffer.consume(COMMAND_ACK_LENGTH), base_timestamp))
                 continue
+
+            # 1b. SET_DEVICE_INFO_ACK (0xFF [status] [chk], 3 B)
+            # Only consume when the 7-bit checksum matches so stray 0xFF noise/padding
+            # bytes cannot swallow the start of a following 0xED stored subframe.
+            if header == ResponseHeader.SET_DEVICE_INFO_ACK:
+                if len(buffer) < SET_DEVICE_INFO_ACK_LENGTH:
+                    break
+                if Parsers.parse_set_device_info_ack(bytes(buffer[:SET_DEVICE_INFO_ACK_LENGTH])) is not None:
+                    events.append(
+                        cls._decode_set_device_info_ack(
+                            stream_buffer.consume(SET_DEVICE_INFO_ACK_LENGTH),
+                            base_timestamp,
+                        )
+                    )
+                    continue
+
+            # 1c. PROFILE_INFO Device ID (0xFE 0x03 [7B] [chk], 10 B)
+            if header == ResponseHeader.USER_PROFILE:
+                if len(buffer) < 2:
+                    break
+                if buffer[1] == PROFILE_INFO_DEVICE_ID_SUBINDEX:
+                    if len(buffer) < PROFILE_INFO_DEVICE_ID_LENGTH:
+                        break
+                    packet = cls._decode_device_id_profile(
+                        stream_buffer.consume(PROFILE_INFO_DEVICE_ID_LENGTH),
+                        base_timestamp,
+                    )
+                    if packet is not None:
+                        events.append(packet)
+                    continue
 
             # 2. Clock reply (0xF2, 8 B)
             if header == ResponseHeader.RTC_RESPONSE:

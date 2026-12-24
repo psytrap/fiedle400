@@ -1,5 +1,6 @@
 """Outbound 64-byte USB HID report builders and Commands factory."""
 
+import re
 from datetime import datetime
 from enum import IntEnum
 
@@ -35,6 +36,46 @@ DATA_STREAM_STOP_ARGS = [0x80, 0x00]
 SET_RTC_CHECKSUM_BASE = 0x133
 SET_RTC_TRAILER = [0x01, 0x34]
 READ_RTC_SUBCOMMAND = 0x02
+
+DEVICE_ID_MAX_LEN = 7
+DEVICE_ID_ALLOWED_DESCRIPTION = "1–7 ASCII characters: A–Z, a–z, 0–9, space, _, -, +"
+SET_DEVICE_ID_SUBINDEX = 0x03
+_DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9 _+-]{1,7}$")
+
+
+def validate_device_id(value: str) -> str:
+    """Validate a PO-400 Device ID against SpO2.exe's character and length rules.
+
+    Matches SpO2.exe (`0x0045393d` + `0x00453e2c`): 1–7 characters from
+    A–Z, a–z, 0–9, space, '_', '-', '+'. Rejects empty or whitespace-only
+    strings so callers do not accidentally blank the stored ID.
+    """
+    if (
+        not isinstance(value, str)
+        or not (1 <= len(value) <= DEVICE_ID_MAX_LEN)
+        or not value.strip()
+        or not _DEVICE_ID_RE.match(value)
+    ):
+        raise ValueError(
+            f"Invalid Device ID {value!r}. Must be {DEVICE_ID_ALLOWED_DESCRIPTION} "
+            "(at least 1 non-space character)."
+        )
+    return value
+
+
+def build_set_device_id_command(device_id: str) -> bytes:
+    """Builds a 64-byte 0x8F 0x03 HID report to write the 7-character PO-400 Device ID.
+
+    Frame (10 B, zero-padded to 64 B):
+        [0x8F, 0x03, *padded_7_bytes, chk]
+    where `padded_7_bytes` is `device_id.rjust(7, " ").encode("ascii")` masked to 7 bits
+    and `chk = sum(frame[:9]) & 0x7F` (SpO2.exe static analysis, PROTOCOL.md §3.8).
+    """
+    validated = validate_device_id(device_id)
+    padded = [byte & SEVEN_BIT_MASK for byte in validated.rjust(DEVICE_ID_MAX_LEN, " ").encode("ascii")]
+    frame = [Opcode.SET_DEVICE_INFO, SET_DEVICE_ID_SUBINDEX, *padded]
+    frame.append(calculate_checksum_7bit(frame))
+    return bytes(frame + [BARE_REPORT_PADDING] * (Framing.REPORT_LENGTH - len(frame)))
 
 
 def build_hid_command(command_code: int, args: list[int] | None = None) -> bytes:
@@ -293,3 +334,7 @@ class Commands:
     @staticmethod
     def set_time(date_time: datetime | None = None) -> bytes:
         return build_set_time_command(date_time)
+
+    @staticmethod
+    def set_device_id(device_id: str) -> bytes:
+        return build_set_device_id_command(device_id)

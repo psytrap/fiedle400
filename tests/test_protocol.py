@@ -297,5 +297,57 @@ class Finding12ManualResync(unittest.TestCase):
         self.assertEqual(rest, b"")
 
 
+class TestDeviceIdProtocol(unittest.TestCase):
+    def test_validate_device_id_accepts_allowed_chars_and_lengths(self):
+        from fiedle400.protocol import validate_device_id
+
+        for valid in ("a", "user", "A-1_2+3", "Dr 1", "1234567"):
+            self.assertEqual(validate_device_id(valid), valid)
+
+    def test_validate_device_id_rejects_empty_spaces_too_long_and_illegal_chars(self):
+        from fiedle400.protocol import validate_device_id
+
+        for invalid in ("", "   ", "12345678", "user!", "üser", "a/b", "a.b"):
+            with self.assertRaises(ValueError) as caught:
+                validate_device_id(invalid)
+            self.assertIn("1–7 ASCII characters", str(caught.exception))
+
+    def test_build_set_device_id_command_matches_verified_wire_bytes(self):
+        from fiedle400.protocol import Commands, Framing, build_set_device_id_command
+
+        report = build_set_device_id_command("user")
+        self.assertEqual(len(report), Framing.REPORT_LENGTH)
+        self.assertEqual(report[:10], bytes.fromhex("8f032020207573657231"))
+        self.assertEqual(report[10:], bytes(Framing.REPORT_LENGTH - 10))
+        self.assertEqual(Commands.set_device_id("user"), report)
+
+        full_len = build_set_device_id_command("A-1_2+3")
+        self.assertEqual(full_len[:9], bytes([0x8F, 0x03]) + b"A-1_2+3")
+        self.assertEqual(full_len[9], sum(full_len[:9]) & 0x7F)
+
+    def test_parse_device_id_response_and_ack(self):
+        from fiedle400.protocol import (
+            parse_device_id_response,
+            parse_set_device_info_ack,
+        )
+
+        recorded = bytes.fromhex("fe032020207573657220")
+        self.assertEqual(parse_device_id_response(recorded), "user")
+        self.assertEqual(parse_serial_response(recorded + bytes(54)), (None, "user"))
+
+        seven_char = bytearray([0xFE, 0x03]) + bytearray(b"A-1_2+3")
+        seven_char.append(sum(seven_char) & 0x7F)
+        self.assertEqual(parse_device_id_response(bytes(seven_char)), "A-1_2+3")
+
+        bad_checksum = bytearray(recorded)
+        bad_checksum[9] ^= 0x01
+        self.assertIsNone(parse_device_id_response(bytes(bad_checksum)))
+
+        self.assertEqual(parse_set_device_info_ack(bytes.fromhex("ff007f")), 0)
+        self.assertEqual(parse_set_device_info_ack(bytes([0xFF, 0x01, (0xFF + 0x01) & 0x7F])), 1)
+        self.assertIsNone(parse_set_device_info_ack(bytes.fromhex("ff0000")))
+        self.assertIsNone(parse_set_device_info_ack(bytes.fromhex("f070")))
+
+
 if __name__ == "__main__":
     unittest.main()

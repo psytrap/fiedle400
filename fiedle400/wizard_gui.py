@@ -11,7 +11,7 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
-from fiedle400 import __version__, console
+from fiedle400 import __version__, console, protocol
 from fiedle400.wizard import (
     STATUS_NOT_DETECTED,
     DeviceState,
@@ -136,14 +136,14 @@ class WizardApp:
         self.show_error = show_error or messagebox_module.showerror
         self.ask_overwrite = ask_overwrite or messagebox_module.askyesno
 
-        self.state = DeviceState(connected=False, status_text="Scanning…", username=self.controller.get_username())
+        self.state = DeviceState(connected=False, status_text="Scanning…", device_id=self.controller.get_device_id())
         self.body: Any = None
         self.tree: Any = None
         self.checked_sessions: set[int] = set()
         self.download_button: Any = None
         self.delete_button: Any = None
         self.set_time_button: Any = None
-        self.set_username_button: Any = None
+        self.set_id_button: Any = None
         self.convert_button: Any = None
         self.scan_button: Any = None
         self.progress_bar: Any = None
@@ -262,7 +262,7 @@ class WizardApp:
                 result = DeviceState(
                     connected=False,
                     status_text=STATUS_NOT_DETECTED,
-                    username=self.controller.get_username(),
+                    device_id=self.controller.get_device_id(),
                 )
             scan_queue.put(result)
 
@@ -360,7 +360,7 @@ class WizardApp:
                 ("Firmware", state.firmware),
                 ("Serial", state.serial),
                 ("Clock", state.clock_text),
-                ("User", f"#{state.user_id} (profile: {state.username})"),
+                ("ID", state.device_id),
             )
         else:
             self.scan_button = ttk.Button(
@@ -375,7 +375,7 @@ class WizardApp:
                 ("Firmware", "—"),
                 ("Serial", "—"),
                 ("Clock", "—"),
-                ("User", "—"),
+                ("ID", "—"),
             )
 
         for index, (label, value) in enumerate(detail_rows):
@@ -461,7 +461,7 @@ class WizardApp:
         row_two.pack(fill="x", pady=(8, 0))
         delete_state = "normal" if (state.connected and state.can_erase) else "disabled"
         set_time_state = "normal" if (state.connected and state.can_set_time) else "disabled"
-        username_state = "normal" if state.connected else "disabled"
+        set_id_state = "normal" if (state.connected and state.can_set_device_id) else "disabled"
 
         self.delete_button = ttk.Button(
             row_two,
@@ -477,13 +477,13 @@ class WizardApp:
             command=self.open_set_time_dialog,
         )
         self.set_time_button.pack(side="left", padx=(8, 0))
-        self.set_username_button = ttk.Button(
+        self.set_id_button = ttk.Button(
             row_two,
-            text="Set username",
-            state=username_state,
-            command=self.open_set_username_dialog,
+            text="Set ID",
+            state=set_id_state,
+            command=self.open_set_id_dialog,
         )
-        self.set_username_button.pack(side="left", padx=(8, 0))
+        self.set_id_button.pack(side="left", padx=(8, 0))
         self.convert_button = ttk.Button(
             row_two,
             text="Convert SpO2 file to HTML",
@@ -593,7 +593,7 @@ class WizardApp:
         self.download_button = None
         self.delete_button = None
         self.set_time_button = None
-        self.set_username_button = None
+        self.set_id_button = None
         self.convert_button = None
         self.scan_button = None
 
@@ -795,21 +795,41 @@ class WizardApp:
         refreshed = self.controller.scan()
         self.apply_device_state(refreshed, preserve_selection=True)
 
-    # --- screen 2.7: set username --------------------------------------------------
-    def open_set_username_dialog(self) -> None:
+    # --- screen 2.7: set Device ID -------------------------------------------------
+    def open_set_id_dialog(self) -> None:
         entered = self._call_modal(
             self.ask_string,
-            "Set username",
-            "Username:",
-            initialvalue=self.controller.get_username(),
+            "Set ID",
+            "ID (1–7 chars: A–Z, a–z, 0–9, space, _, -, +):",
+            initialvalue=self.state.device_id,
             parent=self.root,
         )
         if entered is None:
             return
 
-        updated_username = self.controller.set_username(entered)
-        self.state.username = updated_username
-        self.apply_device_state(self.state, preserve_selection=True)
+        try:
+            protocol.validate_device_id(entered)
+        except ValueError as error:
+            self._call_modal(
+                self.show_error,
+                "Set ID",
+                str(error),
+                parent=self.root,
+            )
+            return
+
+        ok, _updated_id, error_message = self.controller.set_device_id(entered)
+        if not ok:
+            self._call_modal(
+                self.show_error,
+                "Set ID",
+                error_message or "Failed to set Device ID.",
+                parent=self.root,
+            )
+            return
+
+        refreshed = self.controller.scan()
+        self.apply_device_state(refreshed, preserve_selection=True)
 
     # --- screen 2.8: convert SpO2 file to HTML -------------------------------------
     def start_convert_flow(self) -> None:

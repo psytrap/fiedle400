@@ -11,6 +11,8 @@ from .checksums import (
     unpack_7bit_le_28bit,
 )
 from .commands import (
+    DEVICE_ID_ALLOWED_DESCRIPTION,
+    DEVICE_ID_MAX_LEN,
     SUBCOMMAND_STORAGE_INIT,
     SUBCOMMAND_STORAGE_READ_BLOCK,
     Commands,
@@ -23,11 +25,13 @@ from .commands import (
     build_session_data_command,
     build_session_index_query_command,
     build_session_page_command,
+    build_set_device_id_command,
     build_set_time_command,
     build_stop_data_stream_command,
     build_storage_block_command,
     build_storage_init_command,
     build_unlock_negotiate_handshake,
+    validate_device_id,
 )
 from .decompression import (
     decode_ed_subframes,
@@ -62,11 +66,13 @@ from .models import (
 )
 from .parsers import (
     Parsers,
+    parse_device_id_response,
     parse_device_info,
     parse_eb_data_frames,
     parse_ed_data_frames,
     parse_serial_response,
     parse_session_index_table,
+    parse_set_device_info_ack,
     parse_storage_architecture_response,
     parse_user_id_descriptor,
 )
@@ -99,6 +105,10 @@ __all__ = [
     "decode_ed_subframes",
     # Commands
     "Commands",
+    "DEVICE_ID_MAX_LEN",
+    "DEVICE_ID_ALLOWED_DESCRIPTION",
+    "validate_device_id",
+    "build_set_device_id_command",
     "StorageSubcommand",
     "SUBCOMMAND_STORAGE_INIT",
     "SUBCOMMAND_STORAGE_READ_BLOCK",
@@ -117,6 +127,8 @@ __all__ = [
     "build_read_time_command",
     # Parsers
     "Parsers",
+    "parse_device_id_response",
+    "parse_set_device_info_ack",
     "parse_serial_response",
     "parse_storage_architecture_response",
     "parse_device_info",

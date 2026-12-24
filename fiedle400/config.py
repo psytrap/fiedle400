@@ -32,8 +32,9 @@ LEGACY_ENVIRONMENT_PREFIX = "PO400_"
 CONFIG_FILENAME = "config.json"
 WORKDIR_KEY = "workdir"
 WORKDIR_ENVIRONMENT = "FIEDLE400_WORKDIR"
-USERNAME_KEY = "username"
-DEFAULT_USERNAME = "user"
+DEVICE_ID_KEY = "device_id"
+LEGACY_USERNAME_KEY = "username"
+DEFAULT_DEVICE_ID = "user"
 
 
 class WorkdirError(ValueError):
@@ -154,16 +155,21 @@ def set_workdir(path: str) -> str | None:
     return save_config(data)
 
 
-def get_username() -> str:
-    """Return the configured local username, or DEFAULT_USERNAME when unset or blank."""
-    value = load_config().get(USERNAME_KEY)
-    return value.strip() if isinstance(value, str) and value.strip() else DEFAULT_USERNAME
-
-
-def set_username(username: str | None) -> str | None:
-    """Store the local username (resetting blanks to DEFAULT_USERNAME), preserving other settings."""
+def get_device_id() -> str:
+    """Return the configured fallback Device ID, falling back to legacy 'username' or DEFAULT_DEVICE_ID."""
     data = load_config()
-    data[USERNAME_KEY] = (username or "").strip() or DEFAULT_USERNAME
+    for key in (DEVICE_ID_KEY, LEGACY_USERNAME_KEY):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return DEFAULT_DEVICE_ID
+
+
+def set_device_id(device_id: str | None) -> str | None:
+    """Store the fallback Device ID (resetting blanks to DEFAULT_DEVICE_ID), preserving other settings."""
+    data = load_config()
+    data[DEVICE_ID_KEY] = (device_id or "").strip() or DEFAULT_DEVICE_ID
+    data.pop(LEGACY_USERNAME_KEY, None)
     return save_config(data)
 
 

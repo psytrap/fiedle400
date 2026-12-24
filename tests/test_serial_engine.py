@@ -1022,6 +1022,51 @@ class Finding13EveryCommandIsInTheDump(unittest.TestCase):
         self.assertGreaterEqual(len(out_lines), 11)
 
 
+class TestSetDeviceIdEngine(unittest.TestCase):
+    def _fe03_reply(self, text: str) -> bytes:
+        frame = bytearray([0xFE, 0x03]) + bytearray(text.rjust(7, " ").encode("ascii"))
+        frame.append(sum(frame) & 0x7F)
+        return bytes(frame) + bytes(64 - len(frame))
+
+    def test_detector_decodes_ff_ack_and_fe03_profile(self):
+        events = SerialPacketDetector.detect_and_decode(bytes.fromhex("ff007f") + bytes(61))
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].packet_type, "SET_DEVICE_INFO_ACK")
+        self.assertEqual(events[0].status_flags, 0)
+
+        profile_events = SerialPacketDetector.detect_and_decode(self._fe03_reply("Alice"))
+        self.assertEqual(len(profile_events), 1)
+        self.assertEqual(profile_events[0].packet_type, "SERIAL_PROFILE")
+        self.assertEqual(profile_events[0].device_info.device_id, "Alice")
+
+    def test_set_device_id_writes_verifies_ack_and_rereads(self):
+        ack = bytes.fromhex("ff007f") + bytes(61)
+        reread = self._fe03_reply("Alice")
+        # Replies: unlock flush (None), 0xFF ACK, read_device_id flush (None), 0xFE 03 reply
+        device = ScriptedDevice([None, ack, None, reread])
+        engine = SerialDeviceEngine(device)
+        confirmed = engine.set_device_id("Alice")
+        self.assertEqual(confirmed, "Alice")
+        writes = [data for kind, data in device.log if kind == "write"]
+        self.assertTrue(any(w[:2] == bytes([0x8F, 0x03]) for w in writes))
+        set_write = next(w for w in writes if w[:2] == bytes([0x8F, 0x03]))
+        self.assertEqual(set_write[2:9], b"  Alice")
+        self.assertEqual(set_write[9], sum(set_write[:9]) & 0x7F)
+
+    def test_set_device_id_raises_on_nack_or_timeout(self):
+        nack = bytes([0xFF, 0x01, (0xFF + 0x01) & 0x7F]) + bytes(61)
+        engine_nack = SerialDeviceEngine(ScriptedDevice([None, nack]))
+        with self.assertRaises(RuntimeError) as caught:
+            engine_nack.set_device_id("Alice")
+        self.assertIn("rejected", str(caught.exception))
+
+        clock = hwsim.VirtualClock()
+        engine_timeout = SerialDeviceEngine(ScriptedDevice([], clock=clock, step=0.2))
+        with clock.patch(), self.assertRaises(RuntimeError) as caught_timeout:
+            engine_timeout.set_device_id("Alice")
+        self.assertIn("no 0xFF ACK", str(caught_timeout.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
 

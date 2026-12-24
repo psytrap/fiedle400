@@ -1,9 +1,10 @@
 """Headless controller for the fiedle400 graphical wizard (P127, docs/WIZARD_UI.md).
 
 Coordinates passive OS device enumeration polling, read-only device inspection,
-session downloads with progress and cancellation, local username and save-folder
-preferences, RTC synchronization, PO-400 flash erase, and .spo2-to-HTML conversion.
-Contains zero GUI toolkit imports so it stays testable without a display server.
+session downloads with progress and cancellation, PO-400 Device ID read/write,
+save-folder preferences, RTC synchronization, PO-400 flash erase, and .spo2-to-HTML
+conversion. Contains zero GUI toolkit imports so it stays testable without a
+display server.
 """
 
 import os
@@ -43,10 +44,11 @@ class DeviceState:
     serial: str = "—"
     clock_text: str = "—"
     user_id: int = 1
-    username: str = "user"
+    device_id: str = "user"
     sessions: list[protocol.SessionInfo] = field(default_factory=list)
     can_erase: bool = False
     can_set_time: bool = False
+    can_set_device_id: bool = False
     protocol_name: str = "po400"
     model_warning: str = ""
 
@@ -168,6 +170,7 @@ class WizardController:
         self.snapshot_function = snapshot_function
         self.browser_opener = browser_opener
         self.last_snapshot: tuple | None = None
+        self.current_device_id: str | None = None
 
     def _open_engine(self):
         device = self.device_factory(device_path=self.device_path, backend=self.backend)
@@ -182,20 +185,22 @@ class WizardController:
     def scan(self) -> DeviceState:
         """Connect briefly to inspect device metadata and sessions, then close the handle."""
         self.last_snapshot = self.snapshot_function(self.backend)
-        username = self.get_username()
+        fallback_device_id = config.get_device_id()
         try:
             device, node_path, engine = self._open_engine()
         except PermissionError as error:
+            self.current_device_id = None
             if sys.platform.startswith("linux"):
                 status_text = f"Permission denied — run sudo ./fiedle400_setup-udev.sh ({error})"
             else:
                 status_text = f"Permission denied — {error}"
-            return DeviceState(connected=False, status_text=status_text, username=username)
+            return DeviceState(connected=False, status_text=status_text, device_id=fallback_device_id)
         except Exception:
+            self.current_device_id = None
             return DeviceState(
                 connected=False,
                 status_text=STATUS_NOT_DETECTED,
-                username=username,
+                device_id=fallback_device_id,
             )
 
         try:
@@ -207,11 +212,13 @@ class WizardController:
             if not isinstance(protocol_name, str):
                 protocol_name = "po400"
             can_set_time = protocol_name != "cms50f37"
+            can_set_device_id = protocol_name != "cms50f37"
         except Exception:
+            self.current_device_id = None
             return DeviceState(
                 connected=False,
                 status_text=STATUS_NOT_DETECTED,
-                username=username,
+                device_id=fallback_device_id,
             )
         finally:
             engine.close()
@@ -220,6 +227,17 @@ class WizardController:
         hardware_id = getattr(device_info, "hardware_id", None) if device_info is not None else None
         firmware_value = getattr(device_info, "firmware_version", None) if device_info is not None else None
         serial_value = getattr(device_info, "serial_number", None) if device_info is not None else None
+        raw_device_id = (
+            getattr(device_info, "device_id", None) or getattr(device_info, "user_profile", None)
+            if device_info is not None
+            else None
+        )
+        active_device_id = (
+            raw_device_id.strip()
+            if isinstance(raw_device_id, str) and raw_device_id.strip()
+            else fallback_device_id
+        )
+        self.current_device_id = active_device_id
         rtc_time_text = info_result.get("rtc_time_text") if isinstance(info_result, dict) else None
         active_user_id = info_result.get("active_user_id") if isinstance(info_result, dict) else None
 
@@ -244,10 +262,11 @@ class WizardController:
             serial=serial_value or NOT_REPORTED,
             clock_text=clock_text,
             user_id=active_user_id,
-            username=username,
+            device_id=active_device_id,
             sessions=list(sessions or []),
             can_erase=can_erase,
             can_set_time=can_set_time,
+            can_set_device_id=can_set_device_id,
             protocol_name=protocol_name,
             model_warning=model_warning,
         )
@@ -260,14 +279,37 @@ class WizardController:
             return True
         return False
 
-    def get_username(self) -> str:
-        """Return the configured local username for User #1 exports."""
-        return config.get_username()
+    def get_device_id(self) -> str:
+        """Return the active device's ID when connected, falling back to config."""
+        return self.current_device_id or config.get_device_id()
 
-    def set_username(self, username: str | None) -> str:
-        """Persist the local username for User #1 exports and return the normalized value."""
-        config.set_username(username)
-        return config.get_username()
+    def set_device_id(self, device_id: str) -> tuple[bool, str, str]:
+        """Validate and write the 7-character Device ID directly to the connected PO-400.
+
+        Returns `(ok, confirmed_device_id, error_message)`.
+        """
+        try:
+            validated = protocol.validate_device_id(device_id)
+        except ValueError as error:
+            return False, "", str(error)
+
+        try:
+            _device, _node_path, engine = self._open_engine()
+        except Exception as error:
+            return False, "", str(error)
+
+        try:
+            if getattr(engine, "protocol", "po400") == "cms50f37":
+                return False, "", "Setting the Device ID is not supported for the PO-250 (protocol B)."
+            confirmed = engine.set_device_id(validated, debug=self.verbose)
+        except Exception as error:
+            return False, "", str(error)
+        finally:
+            engine.close()
+
+        config.set_device_id(confirmed)
+        self.current_device_id = confirmed
+        return True, confirmed, ""
 
     def default_open_directory(self) -> str:
         """Resolve the default folder for file dialogs (env override > saved > default/cwd)."""
@@ -299,7 +341,7 @@ class WizardController:
         filename = export.generate_iso_filename(
             selected_sessions,
             extension=extension,
-            username=self.get_username(),
+            device_id=self.get_device_id(),
         )
         available_path = export.get_next_available_filename(os.path.join(folder, filename))
         return folder, os.path.basename(available_path)
@@ -320,7 +362,7 @@ class WizardController:
         return export.export_records(
             records,
             output_filename=target_path,
-            username=self.get_username(),
+            device_id=self.get_device_id(),
         )
 
     @staticmethod
@@ -561,7 +603,7 @@ class WizardController:
     def convert_spo2_to_html(self, source_path: str, target_path: str) -> str:
         """Load an on-disk recording file and write a standalone HTML viewer report."""
         _start_time, records = recording.load_session_file(source_path)
-        html_content = spo2_viewer.build_viewer_html(records, username=self.get_username())
+        html_content = spo2_viewer.build_viewer_html(records, device_id=self.get_device_id())
         output_path = os.path.abspath(target_path)
         with open(output_path, "w", encoding="utf-8") as html_file:
             html_file.write(html_content)

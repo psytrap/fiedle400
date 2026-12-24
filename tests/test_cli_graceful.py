@@ -103,11 +103,12 @@ class TestDownloadDefaultFormat(unittest.TestCase):
         self.addCleanup(temporary_directory.cleanup)
         engine = mock.MagicMock()
         engine.download_all_sessions.return_value = list(self.RECORDS)
+        engine.read_device_id.return_value = None
         output = io.StringIO()
         with mock.patch.dict(os.environ), mock.patch("fiedle400.cli.PulsoxHidDevice"), \
                 mock.patch("fiedle400.engine.SerialDeviceEngine", return_value=engine), \
                 mock.patch("fiedle400.browser.open_in_viewer") as opener, \
-                mock.patch.object(config, "get_username", return_value="Alice"), \
+                mock.patch.object(config, "get_device_id", return_value="Alice"), \
                 redirect_stdout(output), self.assertRaises(SystemExit) as caught:
             scrub_environment()
             cli.main(["download", "--workdir", temporary_directory.name, *extra])
@@ -121,7 +122,7 @@ class TestDownloadDefaultFormat(unittest.TestCase):
         with open(os.path.join(folder, files[0]), encoding="utf-8") as file:
             html = file.read()
         self.assertIn("2026-10-01T22:00:01", html)
-        self.assertIn('"username": "Alice"', html)
+        self.assertIn('"device_id": "Alice"', html)
 
     def test_format_flag_still_writes_spo2(self):
         _, files = self._download(["-f", "spo2"])
@@ -565,6 +566,68 @@ class Finding13SharedConnectHelper(unittest.TestCase):
             for handler in (cli.command_info, cli.command_sessions, cli.command_set_time):
                 self.assertEqual(handler(MagicMock(device=None, backend=None, verbose=0, timestamp=None)), 1)
         self.assertEqual(output.getvalue().count("Error connecting: no device"), 3)
+
+
+class TestCliSetIdAndDownloadDeviceId(unittest.TestCase):
+    def test_set_id_rejects_invalid_id_before_connecting(self):
+        with patch("fiedle400.cli.PulsoxHidDevice") as device_cls, \
+                patch("sys.stdout", new_callable=io.StringIO) as output, \
+                self.assertRaises(SystemExit) as caught:
+            cli.main(["set-id", "TOO_LONG_ID"])
+        self.assertEqual(caught.exception.code, 1)
+        device_cls.assert_not_called()
+        self.assertIn("1–7 ASCII characters", output.getvalue())
+
+    def test_set_id_writes_to_po400_and_updates_config(self):
+        engine = MagicMock()
+        engine.protocol = "po400"
+        engine.set_device_id.return_value = "A+B-1"
+        with tempfile.TemporaryDirectory() as temporary_directory, \
+                mock.patch.dict(os.environ, {"APPDATA": temporary_directory, "XDG_CONFIG_HOME": temporary_directory}):
+            with patch("fiedle400.cli.PulsoxHidDevice"), \
+                    patch("fiedle400.serial_engine.make_engine", return_value=engine), \
+                    patch("sys.stdout", new_callable=io.StringIO) as output, \
+                    self.assertRaises(SystemExit) as caught:
+                cli.main(["set-id", "A+B-1"])
+            self.assertEqual(config.get_device_id(), "A+B-1")
+        self.assertEqual(caught.exception.code, 0)
+        engine.set_device_id.assert_called_once_with("A+B-1", debug=0)
+        self.assertIn("A+B-1", output.getvalue())
+
+    def test_set_id_rejects_protocol_b(self):
+        engine = MagicMock()
+        engine.protocol = "cms50f37"
+        with patch("fiedle400.cli.PulsoxHidDevice"), \
+                patch("fiedle400.serial_engine.make_engine", return_value=engine), \
+                patch("sys.stdout", new_callable=io.StringIO) as output, \
+                self.assertRaises(SystemExit) as caught:
+            cli.main(["set-id", "Alice"])
+        self.assertEqual(caught.exception.code, 1)
+        engine.set_device_id.assert_not_called()
+        self.assertIn("protocol B", output.getvalue())
+
+    def test_download_prefers_hardware_device_id_over_config(self):
+        engine = MagicMock()
+        engine.protocol = "po400"
+        engine.download_all_sessions.return_value = [
+            {"timestamp": "2026-10-01T22:00:00", "spo2": 98, "heart_rate": 65, "flags": "ok"},
+        ]
+        engine.read_device_id.return_value = "HW_ID"
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            with mock.patch.dict(os.environ), \
+                    patch("fiedle400.cli.PulsoxHidDevice"), \
+                    patch("fiedle400.engine.SerialDeviceEngine", return_value=engine), \
+                    patch.object(config, "get_device_id", return_value="ConfigFallback"), \
+                    redirect_stdout(io.StringIO()), \
+                    self.assertRaises(SystemExit) as caught:
+                scrub_environment()
+                cli.main(["download", "--workdir", temporary_directory])
+            files = sorted(os.listdir(temporary_directory))
+            with open(os.path.join(temporary_directory, files[0]), encoding="utf-8") as handle:
+                html_text = handle.read()
+        self.assertEqual(caught.exception.code, 0)
+        self.assertEqual(files, ["HW_ID_2026-10-01T220000_2026-10-01T220000.html"])
+        self.assertIn('"device_id": "HW_ID"', html_text)
 
 
 if __name__ == "__main__":

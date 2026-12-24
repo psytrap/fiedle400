@@ -257,7 +257,7 @@ class TestInfo(RealFlow):
         """The 0xF1 reply to 0x81 is the hardware model descriptor ('50F', PROTOCOL.md)."""
         lines = self.info_lines()
         self.assertEqual(lines["Device Model Descriptor"], "50F")
-        self.assertEqual(lines["User Profile String"], "user")
+        self.assertEqual(lines["Device ID"], "user")
         self.assertEqual(lines["Device Clock"], "not reported by the device")
 
     def test_the_probe_recording_shows_80_00_is_also_only_acknowledged(self):

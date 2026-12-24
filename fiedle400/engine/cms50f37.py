@@ -281,6 +281,10 @@ class Cms50F37Engine:
         print("Setting the clock is not supported for the PO-250 (protocol B).")
         return False
 
+    def set_device_id(self, device_id: str, debug: bool | int = 0) -> str:
+        """Never writes Device ID: Protocol B (PO-250) does not support 0x8F 0x03."""
+        raise NotImplementedError("Setting the Device ID is not supported for the PO-250 (protocol B).")
+
     def clear_memory(self, session_id: int = 0, debug: bool | int = 0) -> bool:
         """Never erases: the PO-250 is download-only in fiedle400 (`AE` is never sent)."""
         print("Erase is not supported for the PO-250; erase recordings on the device itself.")

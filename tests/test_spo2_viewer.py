@@ -255,18 +255,18 @@ class TestViewerEventBandLegendMarkup(unittest.TestCase):
             self.html,
         )
 
-    def test_title_and_heading_use_escaped_username_or_default(self):
+    def test_title_and_heading_use_escaped_device_id_or_default(self):
         self.assertIn("<title>fiedle400 recording</title>", self.html)
-        self.assertIn('id="userNameInput" value="" placeholder="fiedle400 recording"', self.html)
-        self.assertIn('<span id="userNameStatic">fiedle400 recording</span>', self.html)
+        self.assertIn('<h1>ID: <input type="text" id="deviceIdInput" value="" placeholder="fiedle400 recording" aria-label="Device ID"><span id="deviceIdStatic">fiedle400 recording</span></h1>', self.html)
+        self.assertNotRegex(self.html, r'id="deviceIdInput"[^>]*\bmaxlength=')
 
-        named_html = spo2_viewer.build_viewer_html([], username=' Alice <1> & "Co" ')
-        self.assertIn("<title>Recording - Alice &lt;1&gt; &amp; &quot;Co&quot;</title>", named_html)
+        named_html = spo2_viewer.build_viewer_html([], device_id=' Alice <1> & "Co" — Ümlaut ')
+        self.assertIn("<title>Recording - Alice &lt;1&gt; &amp; &quot;Co&quot; — Ümlaut</title>", named_html)
         self.assertIn(
-            'id="userNameInput" value="Alice &lt;1&gt; &amp; &quot;Co&quot;" placeholder="fiedle400 recording"',
+            'id="deviceIdInput" value="Alice &lt;1&gt; &amp; &quot;Co&quot; — Ümlaut" placeholder="fiedle400 recording"',
             named_html,
         )
-        self.assertIn('<span id="userNameStatic">Alice &lt;1&gt; &amp; &quot;Co&quot;</span>', named_html)
+        self.assertIn('<span id="deviceIdStatic">Alice &lt;1&gt; &amp; &quot;Co&quot; — Ümlaut</span>', named_html)
 
     def test_action_bar_state_badge_and_spo2_state_block(self):
         self.assertIn('<div class="actionBar">', self.html)
@@ -277,7 +277,7 @@ class TestViewerEventBandLegendMarkup(unittest.TestCase):
         self.assertIn('<span id="stateBadge" class="stateBadge">Report (read-only)</span>', self.html)
         self.assertIn("@page { size: landscape; margin: 10mm; }", self.html)
 
-        named_html = spo2_viewer.build_viewer_html([], username="</script><script>x")
+        named_html = spo2_viewer.build_viewer_html([], device_id="</script><script>x")
         tag = '<script id="spo2-state" type="application/json">'
         start = named_html.index(tag) + len(tag)
         end = named_html.index("</script>", start)
@@ -287,7 +287,7 @@ class TestViewerEventBandLegendMarkup(unittest.TestCase):
         self.assertEqual(state["version"], 1)
         self.assertEqual(state["state"], "original")
         self.assertFalse(state["frozen"])
-        self.assertEqual(state["user_name"], "</script><script>x")
+        self.assertEqual(state["device_id"], "</script><script>x")
         self.assertEqual(state["parameters"], {"drop": 4, "min_time": 10, "max_time": 180, "criteria": 88})
         self.assertEqual(state["pulse_parameters"], {"drop": 6, "min_time": 8, "max_time": 180})
         self.assertEqual(

@@ -69,9 +69,9 @@ hypothesis until a recording shows it.
 | **0x81** | `QUERY_DEVICE_INFO` | `81 01` | `0xF1` | Vendor, CLI | Hardware model descriptor `"50F"` (§3.6) |
 | **0xAD** | (device info, variant) | `AD` | `F0 70` | CLI | Bare ACK on this device (T7 note before §3.6) |
 | **0x80** | `FIRMWARE_QUERY` | `80 00` | `F0 70` | Vendor, CLI | Bare ACK on this device; the documented `0xCF` reply is *RE only* (§3.7) |
-| **0x8E** | `SERIAL_PROFILE_QUERY` | `8E 03 11`, `8E 06 14`, `8E 07 15` | `0xFE` | Vendor (03, 06, 07), CLI (03) | Profile string and two short replies (§3.8) |
+| **0x8E** | `SERIAL_PROFILE_QUERY` | `8E 03 11`, `8E 06 14`, `8E 07 15` | `0xFE` | Vendor (03, 06, 07), CLI (03) | Device ID (`03`) and two short replies (§3.8) |
 | **0x9F** | `FLASH_GEOMETRY_QUERY` | `9F 1F` | `0xEF` | Vendor | Flash geometry; field meaning unverified (§3.9) |
-| **0x8F** | (unknown) | `8F 04 00 13` | `FF 00 7F` | Vendor | Earlier drafts listed this as the geometry query; the device answers it with an `0xFF` frame |
+| **0x8F** | `SET_DEVICE_INFO` | `8F 03 [7B] [chk]`, `8F 04 00 13` | `FF 00 7F` | Vendor (`04`), *RE only* (`03`) | Writes 7-char Device ID (`03`, static analysis of `SpO2.exe`, uncaptured; §3.8) and setting `04` (recorded) |
 | **0x9E** | (geometry, variant) | `9E 40 04` | `F0 70` | CLI | What `fiedle400 info` sends today; bare ACK |
 | **0x90 [0x06]** | `USER_METADATA_QUERY` | `90 06 16` | `0xE0` | Vendor | 15-byte reply; the alarm-threshold field map is *RE only* (§3.11) |
 | **0x94** | `FLASH_SECTOR_QUERY` | `94 14` | | *RE only* | Not in any recording (§3.10) |
@@ -95,9 +95,9 @@ The Manual-mode commands (`0xA0`, `0xA3`, standalone `0xA2`, `0xA7 00/01`) are d
 | **`0xF3`** | (set-clock reply) | 3 B | `83 …` | Vendor | `F3 00 73`. |
 | **`0xF1`** | `DEVICE_INFO` | 10 B | `81 01` | Vendor, CLI | Hardware model descriptor ASCII string (`"50F     "`). |
 | **`0xCF`** | `FIRMWARE_INFO` | 10 B | `80 00` | *RE only* | Never seen: this device answers `80 00` with `F0 70`. |
-| **`0xFE`** | `PROFILE_INFO` | 10 / 7 / 5 B | `8E 03` / `8E 06` / `8E 07` | Vendor, CLI | Length depends on the sub-index (§3.8). |
+| **`0xFE`** | `PROFILE_INFO` | 10 / 7 / 5 B | `8E 03` / `8E 06` / `8E 07` | Vendor, CLI | Length depends on the sub-index (`03` = 7-char Device ID; §3.8). |
 | **`0xEF`** | `FLASH_GEOMETRY` | 8 B | `9F 1F` | Vendor | Flash geometry, field meaning unverified (§3.9). |
-| **`0xFF`** | (unknown) | 3 B | `8F 04 00` | Vendor | `FF 00 7F`. |
+| **`0xFF`** | `SET_DEVICE_INFO_ACK` | 3 B | `8F 03 …`, `8F 04 00` | Vendor (`04`), *RE only* (`03`) | `[0xFF, status, chk]` (`FF 00 7F` = success; §3.8). |
 | **`0xD4`** | `FLASH_SECTOR` | 18 B | `0x94` | *RE only* | Flash sector layout. |
 | **`0xE0`** | `USER_METADATA` | 15 B | `90 06` | Vendor | Recorded reply does not fit the 7-byte alarm-threshold map (§3.11). |
 
@@ -540,21 +540,21 @@ protocol. The `0xCF` map and the `"V3.1"` example come from the disassembly only
 
 ---
 
-### 3.8 SERIAL_PROFILE_QUERY (`0x8E`)
+### 3.8 Device ID & Profile Queries (`0x8E`) and Write (`0x8F 0x03`)
 
-#### Request (`0x8E`)
+#### Read Request (`0x8E`)
 | Sub-Index | Request Bytes | Description |
 | :---: | :--- | :--- |
-| `0x03` | `8E 03 11` | Username query |
+| `0x03` | `8E 03 11` | Device ID query |
 | `0x06` | `8E 06 14` | Profile query |
 | `0x07` | `8E 07 15` | Serial number query |
 
-#### Device Response (`0xFE`)
+#### Read Response (`0xFE`)
 The length depends on the sub-index. Recorded replies (vendor capture; `03` also in the CLI recordings):
 
 | Request | Reply | Length | Content |
 | :--- | :--- | :---: | :--- |
-| `8E 03 11` | `FE 03 20 20 20 75 73 65 72 20` | 10 B | Sub-index echo, 7-character text `"   user"`, checksum `0x20` at `0x09` |
+| `8E 03 11` | `FE 03 20 20 20 75 73 65 72 20` | 10 B | Sub-index echo, 7-character ASCII Device ID left-padded with `0x20` (`"   user"` → `"user"`), checksum `0x20` at `0x09` |
 | `8E 06 14` | `FE 06 07 00 00 00 0B` | 7 B | Sub-index echo, `07 00 00 00`, checksum; meaning unknown |
 | `8E 07 15` | `FE 07 00 00 05` | 5 B | Sub-index echo, `00 00`, checksum: **no serial number text** on this device |
 
@@ -562,6 +562,29 @@ Earlier drafts gave one 11-byte layout with an 8-character string at `0x02..0x09
 `0x0A`; no recorded reply has that shape. The vendor tool sends all three before it downloads, and the
 session it then downloads is intact, so these are queries, not erase commands (compare the different
 claim in `analysis/bum400_20260906_100516.md` §A.6, which is unverified).
+
+#### Write Device ID Request (`0x8F 0x03`, *RE only — uncaptured on real hardware*)
+Decoded from static analysis of `archive/vendor/SpO2.exe` (`Options -> Set Device Info`:
+`0x004ae5c3..0x004ae8e6`, `0x004e8f43..0x004e91ec`, `0x004eaa6e..0x004eab3b`; character validator at
+`0x0045393d` + `0x00453e2c`). **Not yet captured on a real PO-400 wire trace** — treat as a static-analysis
+specification until live-verified.
+
+- **Allowed characters (`0x0045393d` + `0x00453e2c`):** 1–7 ASCII characters from `A–Z`, `a–z`, `0–9`,
+  space (`0x20`), `_`, `-`, `+` (`^[A-Za-z0-9 _+-]{1,7}$`; `fiedle400` also requires at least 1 non-space character).
+- **Request frame (10 B, zero-padded to 64 B HID report):**
+
+| Offset | Field | Format | Notes |
+| :---: | :--- | :--- | :--- |
+| `0x00` | Opcode | `0x8F` | `SET_DEVICE_INFO` |
+| `0x01` | Sub-index | `0x03` | Device ID |
+| `0x02..0x08` | Device ID | 7 B ASCII | Left-padded with `0x20` (`device_id.rjust(7, " ")`), each byte `& 0x7F` |
+| `0x09` | Checksum | `0..127` | `sum(bytes[0..8]) & 0x7F` |
+
+Example (`"user"`): `8F 03 20 20 20 75 73 65 72 31`.
+
+- **Expected ACK (`0xFF`, 3 B):** `[0xFF, status, chk]` where `chk = (0xFF + status) & 0x7F` and
+  `status == 0x00` indicates success (`FF 00 7F`; same 3-byte `0xFF` ACK shape recorded for `8F 04 00 13` in §2.2).
+  `fiedle400` follows the ACK with `8E 03 11` (`0xFE 03`) to confirm the stored ID.
 
 ---
 

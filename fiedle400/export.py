@@ -51,11 +51,11 @@ _ELAPSED_TIMESTAMP_RE = re.compile(r"^(\d{2,}):([0-5]\d):([0-5]\d)$")
 _UNSAFE_FILENAME_CHARS_RE = re.compile(r'[\\/:*?"<>|\s]+')
 
 
-def sanitize_filename_prefix(username: str | None) -> str:
-    """Return a filesystem-safe filename prefix for `username`, or 'fiedle400' if empty."""
-    if not isinstance(username, str):
+def sanitize_filename_prefix(device_id: str | None) -> str:
+    """Return a filesystem-safe filename prefix for `device_id`, or 'fiedle400' if empty."""
+    if not isinstance(device_id, str):
         return "fiedle400"
-    cleaned = _UNSAFE_FILENAME_CHARS_RE.sub("_", username.strip()).strip("_ .")
+    cleaned = _UNSAFE_FILENAME_CHARS_RE.sub("_", device_id.strip()).strip("_ .")
     return cleaned or "fiedle400"
 
 
@@ -322,17 +322,17 @@ def build_spo2_binary(
 def generate_iso_filename(
     selected_sessions: list[Any],
     extension: str = "spo2",
-    username: str | None = None,
+    device_id: str | None = None,
 ) -> str:
     """Generates a uniform filename with ISO start and end datetimes.
 
     Format (clocked sessions): {prefix}_{start_iso}_{end_iso}.{ext}
     Format (clockless sessions, e.g. PO-250): {prefix}_download_{now_iso}.{ext}
-    Exports with a non-empty `username` use the sanitized username as prefix;
-    empty or None usernames fall back to 'fiedle400'.
+    Exports with a non-empty `device_id` use the sanitized Device ID as prefix;
+    empty or None IDs fall back to 'fiedle400'.
     """
     clean_extension = extension.lower().lstrip(".")
-    prefix = sanitize_filename_prefix(username)
+    prefix = sanitize_filename_prefix(device_id)
     valid_starts = [session.timestamp for session in selected_sessions if session.timestamp]
     if not valid_starts:
         download_iso = datetime.now().strftime("%Y-%m-%dT%H%M%S")
@@ -352,7 +352,7 @@ def generate_iso_filename(
 def default_filename_for_records(
     records: list[dict[str, Any]],
     extension: str = "html",
-    username: str | None = None,
+    device_id: str | None = None,
 ) -> str:
     """Generate a default export filename directly from downloaded records.
 
@@ -360,7 +360,7 @@ def default_filename_for_records(
     Clockless records (e.g. PO-250 elapsed HH:MM:SS): {prefix}_download_{now_iso}.{ext}
     """
     clean_extension = extension.lower().lstrip(".")
-    prefix = sanitize_filename_prefix(username)
+    prefix = sanitize_filename_prefix(device_id)
     timestamps = [
         parsed
         for record in records
@@ -406,7 +406,7 @@ def export_records(
     output_filename: str | None = None,
     format: str = "spo2",
     output_directory: str | None = None,
-    username: str | None = None,
+    device_id: str | None = None,
 ) -> str:
     """Save extracted records into the requested file format (.html, .spo2, .csv, or .json).
 
@@ -416,7 +416,7 @@ def export_records(
         format: Target format ('html', 'spo2', 'csv', or 'json'). Ignored if output_filename has a recognized extension.
         output_directory: Directory for the generated name. Ignored when output_filename is given;
             omitted means the current directory, preserving the plain-CLI behaviour.
-        username: Optional local username label to embed in HTML viewer output.
+        device_id: Optional Device ID label to embed in HTML viewer output and default filenames.
 
     Returns:
         str: Absolute path of the saved output file.
@@ -432,7 +432,7 @@ def export_records(
 
     if not output_filename:
         timestamp_text = datetime.now().strftime("%Y%m%d_%H%M%S")
-        prefix = sanitize_filename_prefix(username)
+        prefix = sanitize_filename_prefix(device_id)
         candidate = f"{prefix}_all_sessions_{timestamp_text}.{clean_format}"
         if output_directory:
             candidate = os.path.join(output_directory, candidate)
@@ -447,8 +447,8 @@ def export_records(
     if clean_format == "html":
         # spo2_viewer imports this module, so import lazily here.
         from fiedle400.viewer import spo2_viewer
-        if username is not None:
-            content = spo2_viewer.build_viewer_html(records, username=username).encode("utf-8")
+        if device_id is not None:
+            content = spo2_viewer.build_viewer_html(records, device_id=device_id).encode("utf-8")
         else:
             content = spo2_viewer.build_viewer_html(records).encode("utf-8")
     elif clean_format == "spo2":

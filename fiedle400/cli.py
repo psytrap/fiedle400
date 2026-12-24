@@ -6,6 +6,7 @@ Commands:
   download - Extract recorded sessions and save them (HTML viewer by default).
   clear    - Delete stored recording sessions from device flash memory.
   set-time - Set device Real-Time Clock (RTC).
+  set-id   - Write the 7-character Device ID to a PO-400.
   selftest - Read-only hardware check across available backends.
   config   - Show or change stored settings.
   view     - Open a temporary HTML viewer for a recording on disk.
@@ -144,12 +145,12 @@ def command_config(args) -> int:
         print(f"   Saved in {saved}")
         changed = True
 
-    if getattr(args, "username", None) is not None:
-        saved = config.set_username(args.username)
+    if getattr(args, "device_id", None) is not None:
+        saved = config.set_device_id(args.device_id)
         if not saved:
             print(f"❌ Could not write the settings file at {config.config_path()}")
             return 1
-        print(f"✅ Username set to: {config.get_username()}")
+        print(f"✅ Device ID set to: {config.get_device_id()}")
         print(f"   Saved in {saved}")
         changed = True
 
@@ -162,7 +163,7 @@ def command_config(args) -> int:
         print(f"Working dir   : {current}")
     else:
         print(f"Working dir   : (not set; would offer {config.default_workdir()})")
-    print(f"Username      : {config.get_username()}")
+    print(f"Device ID     : {config.get_device_id()}")
     return 0
 
 
@@ -178,7 +179,7 @@ def command_view(args) -> int:
         print(f"❌ Cannot read {filepath}: {error}")
         return 1
     print(f"Opening {len(records):,} records of {filepath} in the viewer...")
-    browser.open_spo2_viewer(records, filepath, username=config.get_username())
+    browser.open_spo2_viewer(records, filepath, device_id=config.get_device_id())
     return 0
 
 
@@ -195,7 +196,7 @@ def command_convert(args) -> int:
         print(f"❌ Cannot read {filepath}: {error}")
         return 1
     html_path = os.path.abspath(args.output or os.path.splitext(filepath)[0] + ".html")
-    page = spo2_viewer.build_viewer_html(records, username=config.get_username())
+    page = spo2_viewer.build_viewer_html(records, device_id=config.get_device_id())
     try:
         with open(html_path, "w", encoding="utf-8") as html_file:
             html_file.write(page)
@@ -231,6 +232,7 @@ def command_download(args) -> int:
 
     engine = serial_engine.make_engine(device, background_reader=True)
     total_records: list[dict[str, Any]] = []
+    hardware_device_id: str | None = None
     try:
         returned = engine.download_all_sessions(
             target_session=args.session,
@@ -242,6 +244,13 @@ def command_download(args) -> int:
         )
         if isinstance(returned, list):
             total_records = returned
+        if total_records and getattr(engine, "protocol", None) != "cms50f37" and hasattr(engine, "read_device_id"):
+            try:
+                raw_id = engine.read_device_id(debug=verbose_level)
+                if isinstance(raw_id, str) and raw_id.strip():
+                    hardware_device_id = raw_id.strip()
+            except Exception:
+                hardware_device_id = None
     except KeyboardInterrupt:
         print("\nDownload interrupted by user. Nothing saved.")
         return 130
@@ -255,7 +264,7 @@ def command_download(args) -> int:
         return 1
 
     export_format = args.format.lower()
-    username = config.get_username()
+    device_id = hardware_device_id or config.get_device_id()
     if args.output:
         target_path = args.output
     else:
@@ -263,7 +272,7 @@ def command_download(args) -> int:
         default_filename = export.default_filename_for_records(
             total_records,
             extension=export_format,
-            username=username,
+            device_id=device_id,
         )
         candidate = os.path.join(target_directory, default_filename) if target_directory else default_filename
         target_path = export.get_next_available_filename(os.path.abspath(candidate))
@@ -272,7 +281,7 @@ def command_download(args) -> int:
         total_records,
         output_filename=target_path,
         format=export_format,
-        username=username,
+        device_id=device_id,
     )
     print(f"✅ Saved all session recordings to: {saved_path}")
     alert = device_helpers.probe_out_alert(total_records) if getattr(engine, "protocol", None) != "cms50f37" else None
@@ -386,6 +395,38 @@ def command_set_time(args) -> int:
         return 1
     print("Received device ACK: Real-Time Clock synchronized!")
     print(f"✅ Successfully set PO-400 device clock to: {timestamp_text}")
+    return 0
+
+
+def command_set_id(args) -> int:
+    """Handler for 'set-id': validate and write the 7-character PO-400 Device ID."""
+    try:
+        validated_id = protocol.validate_device_id(args.device_id)
+    except ValueError as error:
+        print(f"❌ {error}")
+        return 1
+
+    device, _ = _connect(args, "set Device ID")
+    if device is None:
+        return 1
+
+    engine = serial_engine.make_engine(device, background_reader=True)
+    if _protocol_b_unsupported(engine, "Setting the Device ID is not supported for the PO-250 (protocol B)."):
+        return 1
+    try:
+        print(f"Sending Set Device ID command (0x8F 0x03) for ID: {validated_id!r}...")
+        confirmed_id = engine.set_device_id(validated_id, debug=getattr(args, "verbose", 0))
+    except KeyboardInterrupt:
+        print("\nSet Device ID interrupted by user.")
+        return 130
+    except (NotImplementedError, RuntimeError, ValueError) as error:
+        print(f"❌ {error}")
+        return 1
+    finally:
+        engine.close()
+
+    config.set_device_id(confirmed_id)
+    print(f"✅ Successfully set PO-400 Device ID to: {confirmed_id}")
     return 0
 
 
@@ -518,7 +559,7 @@ def command_info(args) -> int:
     not_reported = "not reported by the device"
     firmware_text = (info.firmware_version if info else None) or not_reported
     serial_text = (info.serial_number if info else None) or not_reported
-    profile_text = (info.user_profile if info else None) or not_reported
+    device_id_text = ((info.device_id or info.user_profile) if info else None) or not_reported
     geometry_text = (info.flash_geometry if info else None) or not_reported
     model_text = (info.hardware_id if info else None) or not_reported
 
@@ -546,7 +587,7 @@ def command_info(args) -> int:
     print(f"  Device Model Descriptor: {model_text}")
     print(f"  Firmware Version       : {firmware_text}")
     print(f"  Serial Number          : {serial_text}")
-    print(f"  User Profile String    : {profile_text}")
+    print(f"  Device ID              : {device_id_text}")
     print(f"  Active Session User ID : User #{active_user_id}")
     print(f"  Device Clock           : {rtc_time_text}")
     print(f"  Storage Memory Geometry: {geometry_text}")
@@ -620,12 +661,20 @@ def main(argv: list[str] | None = None):
     parser_set_time.add_argument("timestamp", nargs="?", help="Optional timestamp string 'YYYY-MM-DD HH:MM:SS' (defaults to current system time).")
     parser_set_time.set_defaults(func=command_set_time)
 
+    parser_set_id = subparsers.add_parser("set-id", help="Write the 7-character Device ID to a connected PO-400.")
+    parser_set_id.add_argument(
+        "device_id",
+        metavar="ID",
+        help=f"Device ID ({protocol.DEVICE_ID_ALLOWED_DESCRIPTION}).",
+    )
+    parser_set_id.set_defaults(func=command_set_id)
+
     parser_selftest = subparsers.add_parser("selftest", help="Read-only hardware check: detection, connect, handshake, RTC, sessions.")
     parser_selftest.set_defaults(func=command_selftest)
 
     parser_config = subparsers.add_parser("config", help="Show or change stored settings (e.g. where recordings are saved).")
     parser_config.add_argument("--workdir", help="Set the directory new recordings are saved in.")
-    parser_config.add_argument("--username", default=None, help="Set the local username for User #1 (empty string resets to 'user').")
+    parser_config.add_argument("--device-id", dest="device_id", default=None, help="Set the fallback Device ID for offline view/convert (empty string resets to 'user').")
     parser_config.set_defaults(func=command_config)
 
     parser_view = subparsers.add_parser("view", help="Open a temporary HTML viewer for a recording on disk (.spo2, .csv, or .json).")
@@ -637,7 +686,7 @@ def main(argv: list[str] | None = None):
     parser_convert.add_argument("-o", "--output", help="Where to write the HTML report (default: <recording>.html next to the recording).")
     parser_convert.set_defaults(func=command_convert)
 
-    for subparser in [parser_info, parser_sessions, parser_download, parser_clear, parser_set_time, parser_selftest]:
+    for subparser in [parser_info, parser_sessions, parser_download, parser_clear, parser_set_time, parser_set_id, parser_selftest]:
         _add_device_options(subparser)
 
     args = parser.parse_args(argv)

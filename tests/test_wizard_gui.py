@@ -163,36 +163,89 @@ class TestWizardGui(unittest.TestCase):
         _button(app.completed_dialog, "OK").invoke()
         self.assertEqual(opened_paths, [os.path.abspath(save_path)])
 
-    def test_set_username_and_delete_recordings(self):
+    def test_set_id_and_delete_recordings(self):
         sessions = _make_sessions()
         captured_delete = {}
+        hardware_id = {"value": "user"}
+        prompts = []
 
         def fake_yes_no(title, message, **kwargs):
             captured_delete.update(kwargs)
             return True
 
+        def fake_ask_string(title, prompt, **kwargs):
+            prompts.append((title, prompt))
+            return "Alice"
+
+        class MutableIdEngine(FakeEngine):
+            def read_device_info(self, debug=0):
+                self.device_id = hardware_id["value"]
+                return super().read_device_info(debug=debug)
+
+            def set_device_id(self, device_id, debug=0):
+                confirmed = super().set_device_id(device_id, debug=debug)
+                hardware_id["value"] = confirmed
+                return confirmed
+
         controller = wizard.WizardController(
             device_factory=lambda **_kwargs: FakeDevice(),
-            engine_factory=lambda device, background_reader=True: FakeEngine(device, sessions=sessions),
+            engine_factory=lambda device, background_reader=True: MutableIdEngine(device, sessions=sessions),
             snapshot_function=lambda _backend: (),
         )
         app = wizard_gui.WizardApp(
             self.root,
             controller,
             enable_polling=False,
-            ask_string=lambda *_args, **_kwargs: "Alice",
+            ask_string=fake_ask_string,
             ask_yes_no=fake_yes_no,
         )
         self._app = app
-        app.set_username_button.invoke()
-        self.assertEqual(config.get_username(), "Alice")
-        self.assertEqual(app.state.username, "Alice")
+        app.set_id_button.invoke()
+        self.assertEqual(prompts[0][0], "Set ID")
+        self.assertIn("1–7 chars", prompts[0][1])
+        self.assertEqual(config.get_device_id(), "Alice")
+        self.assertEqual(app.state.device_id, "Alice")
 
         app.delete_button.invoke()
         self.assertEqual(captured_delete["default"], "no")
         self.assertEqual(captured_delete["icon"], "warning")
         self.assertEqual(app.state.sessions, [])
         self.assertEqual(str(app.download_button.cget("state")), "disabled")
+
+    def test_set_id_invalid_shows_error_and_po250_disables_button(self):
+        shown_errors = []
+        controller = wizard.WizardController(
+            device_factory=lambda **_kwargs: FakeDevice(),
+            engine_factory=lambda device, background_reader=True: FakeEngine(device),
+            snapshot_function=lambda _backend: (),
+        )
+        app = wizard_gui.WizardApp(
+            self.root,
+            controller,
+            enable_polling=False,
+            ask_string=lambda *_args, **_kwargs: "INVALID!",
+            show_error=lambda title, message, **_kwargs: shown_errors.append((title, message)),
+        )
+        self._app = app
+        self.assertEqual(str(app.set_id_button.cget("state")), "normal")
+        app.set_id_button.invoke()
+        self.assertEqual(len(shown_errors), 1)
+        self.assertEqual(shown_errors[0][0], "Set ID")
+        self.assertIn("1–7 ASCII characters", shown_errors[0][1])
+
+        po250_controller = wizard.WizardController(
+            device_factory=lambda **_kwargs: FakeDevice(
+                backend_name="serial",
+                descriptor={"vid_hex": "10C4", "pid_hex": "EA60"},
+                protocol_name="cms50f37",
+            ),
+            engine_factory=lambda device, background_reader=True: FakeEngine(
+                device, protocol_name="cms50f37", model="50D(A)+"
+            ),
+            snapshot_function=lambda _backend: (),
+        )
+        app.apply_device_state(po250_controller.scan())
+        self.assertEqual(str(app.set_id_button.cget("state")), "disabled")
 
     def test_convert_spo2_creates_html_when_disconnected(self):
         spo2_path = os.path.join(self.temp_dir.name, "input.spo2")
