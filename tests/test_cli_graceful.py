@@ -105,7 +105,7 @@ class TestDownloadDefaultFormat(unittest.TestCase):
         engine.download_all_sessions.return_value = list(self.RECORDS)
         output = io.StringIO()
         with mock.patch.dict(os.environ), mock.patch("fiedle400.cli.PulsoxHidDevice"), \
-                mock.patch("fiedle400.cli.serial_engine.SerialDeviceEngine", return_value=engine), \
+                mock.patch("fiedle400.engine.SerialDeviceEngine", return_value=engine), \
                 mock.patch("fiedle400.browser.open_in_viewer") as opener, \
                 mock.patch.object(config, "get_username", return_value="Alice"), \
                 redirect_stdout(output), self.assertRaises(SystemExit) as caught:
