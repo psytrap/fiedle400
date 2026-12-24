@@ -25,6 +25,8 @@ TITLE = "Fiedle400 Downloader"
 PROJECT_URL = "github.com/psytrap/fiedle400"
 CHECKED = "☑"
 UNCHECKED = "☐"
+DEFAULT_HOTPLUG_POLL_MS = 1500
+QUEUE_POLL_INTERVAL_MS = 40
 
 SAVE_FILETYPES = [
     ("HTML report", "*.html"),
@@ -109,7 +111,7 @@ class WizardApp:
         show_error=None,
         ask_overwrite=None,
         enable_polling: bool = True,
-        poll_interval_ms: int = 1500,
+        poll_interval_ms: int = DEFAULT_HOTPLUG_POLL_MS,
     ):
         tkinter_module, filedialog_module, messagebox_module, simpledialog_module, ttk_module = _import_tkinter()
         self._tkinter = tkinter_module
@@ -266,7 +268,7 @@ class WizardApp:
         scan_thread = threading.Thread(target=worker, name="fiedle400-wizard-scan", daemon=True)
         self._scan_thread = scan_thread
         scan_thread.start()
-        self._scan_poll_id = self.root.after(40, self._drain_scan_queue)
+        self._scan_poll_id = self.root.after(QUEUE_POLL_INTERVAL_MS, self._drain_scan_queue)
 
     def _drain_scan_queue(self) -> None:
         self._scan_poll_id = None
@@ -276,7 +278,7 @@ class WizardApp:
         try:
             result = self._scan_queue.get_nowait()
         except queue.Empty:
-            self._scan_poll_id = self.root.after(40, self._drain_scan_queue)
+            self._scan_poll_id = self.root.after(QUEUE_POLL_INTERVAL_MS, self._drain_scan_queue)
             return
         self._scanning = False
         self._scan_queue = None
@@ -634,7 +636,7 @@ class WizardApp:
         download_thread = threading.Thread(target=worker, name="fiedle400-wizard-download", daemon=True)
         self._download_thread = download_thread
         download_thread.start()
-        self._download_poll_id = self.root.after(40, self._drain_download_queue)
+        self._download_poll_id = self.root.after(QUEUE_POLL_INTERVAL_MS, self._drain_download_queue)
 
     def _update_progress_view(self, progress: DownloadProgress) -> None:
         if self._progress_session_label is not None:
@@ -680,7 +682,7 @@ class WizardApp:
             self._download_queue = None
             self._handle_download_outcome(finished_outcome)
         else:
-            self._download_poll_id = self.root.after(40, self._drain_download_queue)
+            self._download_poll_id = self.root.after(QUEUE_POLL_INTERVAL_MS, self._drain_download_queue)
 
     def cancel_download(self) -> None:
         """Signal the background download thread to stop after saving completed sessions."""

@@ -17,17 +17,51 @@ import sys
 import time
 from typing import List, Optional, Tuple
 
-from .protocol import cms50f37
-from .protocol.commands import build_hid_command, build_unlock_negotiate_handshake
+from .protocol import cms50f37, manual
+from .protocol.checksums import SEVEN_BIT_MASK, calculate_checksum_7bit
+from .protocol.commands import (
+    STORAGE_DELETE_SUBCOMMAND,
+    build_hid_command,
+    build_unlock_negotiate_handshake,
+)
 from .protocol.hardware import SERIAL_USB_IDS
+from .protocol.models import Framing, Opcode, ResponseHeader
 
 BAUD_RATE = 115200  # SpO2.exe's connect routine, PROTOCOL.md §5
-REPORT_SIZE = 64
+REPORT_SIZE = Framing.REPORT_LENGTH
 # A reply arrives as one burst (64 bytes take about 5.6 ms at 115200 baud). A gap this long
 # ends a "report", so each reply starts at offset 0 like a HID report does.
 QUIET_GAP_SECONDS = 0.01
 
 PROBE_TIMEOUT_SECONDS = 0.3
+PROBE_POLL_SLEEP = 0.02
+PROTOCOL_B_FLUSH_PADDING_COUNT = 7
+PROTOCOL_B_MODEL_FRAME_COUNT = 2
+SYSFS_MAX_PARENT_DEPTH = 6
+READ_CHUNK_SIZE = 256
+POSIX_WRITE_TIMEOUT_SECONDS = 1.0
+POSIX_WRITE_RETRY_SLEEP = 0.002
+
+HID_PREFIX = bytes([Framing.HEADER_BYTE_0, Framing.HEADER_BYTE_1])
+HID_PADDING = bytes([Framing.PADDING_BYTE])
+STORAGE_ERASE_CMD_LENGTH = 8
+STORAGE_CMD_LENGTH = 9
+MANUAL_SERIES_CMD_LENGTH = 5
+MODEL_FRAME_LENGTH = 10
+PRINTABLE_ASCII_MIN = 0x20
+MODEL_QUERY_ARGS = [0x01]
+
+# Win32 COM API flags and timeouts
+WIN32_GENERIC_READ = 0x80000000
+WIN32_GENERIC_WRITE = 0x40000000
+WIN32_OPEN_EXISTING = 3
+WIN32_DCB_BINARY = 0x0001
+WIN32_DCB_DTR_ENABLE = 0x0010
+WIN32_DCB_RTS_ENABLE = 0x1000
+WIN32_MAXDWORD = 0xFFFFFFFF
+WIN32_WRITE_TIMEOUT_MS = 1000
+WIN32_PURGE_TXCLEAR = 0x0004
+WIN32_PURGE_RXCLEAR = 0x0008
 
 # Module constant so tests can point it at a simulated tree (as hid_driver.SYSFS_HIDRAW_ROOT).
 SYSFS_TTY_ROOT = "/sys/class/tty"
@@ -42,17 +76,17 @@ def unpad_report(report: bytes) -> bytes:
     checksum (PROTOCOL.md §1.2), which may be `0x00`; that one is kept.
     """
     data = bytes(report)
-    if data[:2] == b"\x7d\x81":
-        return data.rstrip(b"\x80")
+    if data[:2] == HID_PREFIX:
+        return data.rstrip(HID_PADDING)
     fixed = _fixed_length(data)
     if fixed:
         return data[:fixed]
     end = len(data.rstrip(b"\x00"))
     if end == 0:
         return b""
-    if end >= 2 and data[end - 1] == sum(data[:end - 1]) & 0x7F:
+    if end >= 2 and data[end - 1] == calculate_checksum_7bit(data[:end - 1]):
         return data[:end]
-    if end < len(data) and sum(data[:end]) & 0x7F == 0:
+    if end < len(data) and calculate_checksum_7bit(data[:end]) == 0:
         return data[:end + 1]  # the checksum itself is 0x00
     return data[:end]
 
@@ -62,10 +96,11 @@ def _fixed_length(data: bytes) -> int:
     padding cannot tell where it ends (T-114 #1); 0 for any other command."""
     if len(data) < 2:
         return 0
-    if data[0] == 0x9D:
-        return 8 if data[1] == 0x7F else 9  # 9D 7F: erase (vendor's 8 bytes); 9D 02 / 04: 9
-    if data[0] in (0xA2, 0xA3) and data[1] in (0x00, 0x7F):
-        return 5  # Manual series request / stop: A3 00 lo hi chk (PROTOCOL.md 3.14)
+    if data[0] == Opcode.STORAGE_READ:
+        # 9D 7F: erase (vendor's 8 bytes); 9D 02 / 04: 9
+        return STORAGE_ERASE_CMD_LENGTH if data[1] == STORAGE_DELETE_SUBCOMMAND else STORAGE_CMD_LENGTH
+    if data[0] in (manual.PULSE_REQUEST, manual.SPO2_REQUEST) and data[1] in (0x00, manual.SERIES_STOP_FLAG):
+        return MANUAL_SERIES_CMD_LENGTH  # Manual series request / stop: A3 00 lo hi chk (PROTOCOL.md 3.14)
     return 0
 
 
@@ -103,7 +138,7 @@ def _linux_candidates() -> List[Tuple[str, str, str]]:
         if not os.path.exists(device_link):
             continue
         current = os.path.realpath(device_link)
-        for _ in range(6):  # walk up from the interface to the USB device
+        for _ in range(SYSFS_MAX_PARENT_DEPTH):  # walk up from the interface to the USB device
             vid = _read_text(os.path.join(current, "idVendor"))
             pid = _read_text(os.path.join(current, "idProduct"))
             if vid and pid:
@@ -183,12 +218,15 @@ def find_model_frame(data: bytes) -> Optional[str]:
     Valid means the PO-400's reply shape (PROTOCOL.md §3, `81 01`): `F1`, eight printable ASCII
     bytes, and a checksum equal to the sum of the nine bytes before it mod 128.
     """
-    for i in range(len(data) - 9):
-        frame = data[i:i + 10]
-        if frame[0] != 0xF1 or frame[9] != sum(frame[:9]) & 0x7F:
+    for i in range(len(data) - (MODEL_FRAME_LENGTH - 1)):
+        frame = data[i:i + MODEL_FRAME_LENGTH]
+        if (
+            frame[0] != ResponseHeader.MODEL_DESCRIPTOR
+            or frame[MODEL_FRAME_LENGTH - 1] != calculate_checksum_7bit(frame[:MODEL_FRAME_LENGTH - 1])
+        ):
             continue
-        if all(0x20 <= byte < 0x7F for byte in frame[1:9]):
-            return frame[1:9].decode("ascii").strip()
+        if all(PRINTABLE_ASCII_MIN <= byte < SEVEN_BIT_MASK for byte in frame[1:MODEL_FRAME_LENGTH - 1]):
+            return frame[1:MODEL_FRAME_LENGTH - 1].decode("ascii").strip()
     return None
 
 
@@ -200,11 +238,11 @@ def probe_model(backend, timeout: float = PROBE_TIMEOUT_SECONDS) -> Optional[str
     serial device what it is without writing to it (SpO2 Assistant does the same).
     """
     backend.write_report(build_unlock_negotiate_handshake())
-    backend.write_report(build_hid_command(0x81, [0x01]))
+    backend.write_report(build_hid_command(Opcode.MODEL_QUERY, MODEL_QUERY_ARGS))
     data = b""
     start = time.time()
     while time.time() - start < timeout:
-        report = backend.read_report(64)
+        report = backend.read_report(REPORT_SIZE)
         if report:
             data += report
             model = find_model_frame(data)
@@ -214,7 +252,7 @@ def probe_model(backend, timeout: float = PROBE_TIMEOUT_SECONDS) -> Optional[str
                 _drain(backend)
                 return model
         else:
-            time.sleep(0.02)
+            time.sleep(PROBE_POLL_SLEEP)
     return None
 
 
@@ -232,21 +270,21 @@ def probe_cms50f37(backend, timeout: float = PROBE_TIMEOUT_SECONDS) -> Tuple[boo
     but not required: a device that answers the hello and sends an `A8` model is gated on that
     model regardless of `AD`. `AA` (the PO-400's `FLASH_CLEAR`) and `AE` (erase) are never sent.
     """
-    backend.write_raw(b"\x80" * 7)
+    backend.write_raw(HID_PADDING * PROTOCOL_B_FLUSH_PADDING_COUNT)
     _drain(backend)  # capped: a GPS or Arduino on the same chip never stops sending (T-114 #2)
     for opcode in (cms50f37.HELLO1, cms50f37.HELLO2, cms50f37.USER_COUNT, cms50f37.MODEL):
         backend.write_raw(cms50f37.build_command(opcode))
     data = b""
     start = time.time()
     while time.time() - start < timeout:
-        report = backend.read_report(64)
+        report = backend.read_report(REPORT_SIZE)
         if report:
             data += report
             frames, _ = cms50f37.split_frames(data, strict=True)
-            if sum(1 for frame in frames if frame.code == cms50f37.REPLY_MODEL) >= 2:
+            if sum(1 for frame in frames if frame.code == cms50f37.REPLY_MODEL) >= PROTOCOL_B_MODEL_FRAME_COUNT:
                 break
         else:
-            time.sleep(0.02)
+            time.sleep(PROBE_POLL_SLEEP)
     frames, _ = cms50f37.split_frames(data, strict=True)
     codes = {frame.code for frame in frames}
     answered = cms50f37.REPLY_HELLO in codes
@@ -259,7 +297,7 @@ DRAIN_READS = 16
 def _drain(backend, reads: int = DRAIN_READS) -> None:
     """Reads and drops what is waiting, at most `reads` reports."""
     for _ in range(reads):
-        if not backend.read_report(64):
+        if not backend.read_report(REPORT_SIZE):
             break
 
 
@@ -271,7 +309,7 @@ def read_report_blocking(self, max_bytes: int = REPORT_SIZE, timeout_seconds: fl
         data = self.read_report(max_bytes)
         if data:
             return data
-        time.sleep(0.02)
+        time.sleep(PROBE_POLL_SLEEP)
     return None
 
 
@@ -323,7 +361,7 @@ class _PosixPort:
     def write(self, data: bytes) -> int:
         """Writes all of `data`. The fd is non-blocking, so a full output buffer means a short
         write or EAGAIN; retry for up to a second instead of silently dropping bytes."""
-        view, deadline = memoryview(data), time.time() + 1.0
+        view, deadline = memoryview(data), time.time() + POSIX_WRITE_TIMEOUT_SECONDS
         while view:
             try:
                 written = os.write(self.file_descriptor, view)
@@ -333,7 +371,7 @@ class _PosixPort:
             if view:
                 if time.time() > deadline:
                     raise OSError(f"serial write timed out with {len(view)} of {len(data)} bytes unsent")
-                time.sleep(0.002)
+                time.sleep(POSIX_WRITE_RETRY_SLEEP)
         return len(data)
 
     def read(self, size: int) -> bytes:
@@ -368,8 +406,15 @@ class _WindowsPort:
         kernel32.ReadFile.argtypes = [HANDLE, ctypes.c_char_p, DWORD, ctypes.POINTER(DWORD), VOIDP]
         kernel32.CloseHandle.argtypes = [HANDLE]
         name = path if path.startswith("\\\\.\\") else "\\\\.\\" + path
-        GENERIC_READ, GENERIC_WRITE, OPEN_EXISTING = 0x80000000, 0x40000000, 3
-        handle = kernel32.CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, None, OPEN_EXISTING, 0, None)
+        handle = kernel32.CreateFileW(
+            name,
+            WIN32_GENERIC_READ | WIN32_GENERIC_WRITE,
+            0,
+            None,
+            WIN32_OPEN_EXISTING,
+            0,
+            None,
+        )
         if handle in (None, wintypes.HANDLE(-1).value):
             raise OSError(ctypes.get_last_error(), f"cannot open {path}")
         self.handle = handle
@@ -399,14 +444,14 @@ class _WindowsPort:
         dcb.BaudRate = BAUD_RATE
         dcb.ByteSize, dcb.Parity, dcb.StopBits = 8, 0, 0  # 8N1
         # fBinary, DTR and RTS on (as a POSIX open leaves them), no flow control, no parity check.
-        dcb.fBits = 0x0001 | 0x0010 | 0x1000
+        dcb.fBits = WIN32_DCB_BINARY | WIN32_DCB_DTR_ENABLE | WIN32_DCB_RTS_ENABLE
         if not kernel32.SetCommState(handle, ctypes.byref(dcb)):
             self.close()
             raise OSError(ctypes.get_last_error(), f"SetCommState failed on {path}")
         # MAXDWORD, 0, 0: ReadFile returns immediately with whatever has arrived.
-        timeouts = COMMTIMEOUTS(0xFFFFFFFF, 0, 0, 0, 1000)
+        timeouts = COMMTIMEOUTS(WIN32_MAXDWORD, 0, 0, 0, WIN32_WRITE_TIMEOUT_MS)
         kernel32.SetCommTimeouts(handle, ctypes.byref(timeouts))
-        kernel32.PurgeComm(handle, 0x0004 | 0x0008)  # PURGE_TXCLEAR | PURGE_RXCLEAR
+        kernel32.PurgeComm(handle, WIN32_PURGE_TXCLEAR | WIN32_PURGE_RXCLEAR)
 
     def write(self, data: bytes) -> int:
         from ctypes import wintypes
@@ -568,13 +613,13 @@ class SerialBackend:
         if self._port is None:
             raise RuntimeError("Device is not connected.")
         if not self._pending:
-            self._pending = self._port.read(256)
+            self._pending = self._port.read(READ_CHUNK_SIZE)
             if not self._pending:
                 return None
             # Keep reading until the line goes quiet or a full report has arrived.
             while len(self._pending) < max_bytes:
                 time.sleep(QUIET_GAP_SECONDS)
-                more = self._port.read(256)
+                more = self._port.read(READ_CHUNK_SIZE)
                 if not more:
                     break
                 self._pending += more

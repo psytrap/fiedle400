@@ -6,6 +6,14 @@ Exports all wire framing, data models, checksums, commands, parsers, and decompr
 from .models import (
     Framing,
     Opcode,
+    ResponseHeader,
+    SPO2_MIN_LIVE,
+    SPO2_MIN_STORED,
+    SPO2_MAX,
+    HEART_RATE_MIN_LIVE,
+    HEART_RATE_MIN_STORED,
+    HEART_RATE_MAX,
+    HEART_RATE_MAX_STORED,
     DataPoint,
     SessionInfo,
     DeviceInfo,
@@ -13,6 +21,9 @@ from .models import (
 )
 
 from .checksums import (
+    SEVEN_BIT_MASK,
+    SEVEN_BIT_SHIFT,
+    MSB_BIT,
     calculate_checksum_7bit,
     unpack_7bit_le_28bit,
 )
@@ -68,11 +79,22 @@ __all__ = [
     # Models
     "Framing",
     "Opcode",
+    "ResponseHeader",
+    "SPO2_MIN_LIVE",
+    "SPO2_MIN_STORED",
+    "SPO2_MAX",
+    "HEART_RATE_MIN_LIVE",
+    "HEART_RATE_MIN_STORED",
+    "HEART_RATE_MAX",
+    "HEART_RATE_MAX_STORED",
     "DataPoint",
     "SessionInfo",
     "DeviceInfo",
     "DecodedPacket",
     # Checksums
+    "SEVEN_BIT_MASK",
+    "SEVEN_BIT_SHIFT",
+    "MSB_BIT",
     "calculate_checksum_7bit",
     "unpack_7bit_le_28bit",
     # Decompression

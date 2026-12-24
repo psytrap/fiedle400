@@ -2,6 +2,29 @@
 
 from typing import List, Optional, Union, Dict, Any
 
+from .checksums import MSB_BIT
+from .models import HEART_RATE_MAX_STORED, ResponseHeader, SPO2_MAX
+
+ED_SUBFRAME_LENGTH = 30
+ED_SUBFRAME_PAYLOAD_END = 29
+ED_SUBFRAME_DATA_START = 8
+ED_SUBFRAME_MASK_BITS = 7
+ED_STORED_SUBTYPE = 0x04
+
+STATUS_FLAG_PROBE_OUT = 0x10
+STATUS_FLAG_SEARCHING = 0x20
+STATUS_FLAG_LOW_PERFUSION = 0x40
+STATUS_FLAG_KNOWN_MASK = (
+    STATUS_FLAG_PROBE_OUT | STATUS_FLAG_SEARCHING | STATUS_FLAG_LOW_PERFUSION
+)
+
+NIBBLE_MASK = 0x0F
+NIBBLE_SHIFT = 4
+DYNAMIC_BASE_ESCAPE = 0xF0
+EOF_TERMINATOR_BYTE = 0xFF
+FALLBACK_SPO2_BASE = 98
+FALLBACK_HEART_RATE_BASE = 60
+
 
 def unmask_subframe_msb(chunk: Union[bytes, bytearray]) -> bytearray:
     """Restores Bit 7 (MSB) for payload bytes 8..28 using mask bytes 5 (m0), 6 (m1), and 7 (m2).
@@ -11,18 +34,18 @@ def unmask_subframe_msb(chunk: Union[bytes, bytearray]) -> bytearray:
         Bytes 15..21: B[i] |= ((m1 << (22 - i)) & 0x80) -> Bit (i - 15) of m1
         Bytes 22..28: B[i] |= ((m2 << (29 - i)) & 0x80) -> Bit (i - 22) of m2
     """
-    if len(chunk) < 29:
+    if len(chunk) < ED_SUBFRAME_PAYLOAD_END:
         return bytearray()
 
     m0, m1, m2 = chunk[5], chunk[6], chunk[7]
-    unmasked = bytearray(chunk[8:29])
-    for i in range(7):
+    unmasked = bytearray(chunk[ED_SUBFRAME_DATA_START:ED_SUBFRAME_PAYLOAD_END])
+    for i in range(ED_SUBFRAME_MASK_BITS):
         if (m0 >> i) & 1:
-            unmasked[i] |= 0x80
+            unmasked[i] |= MSB_BIT
         if (m1 >> i) & 1:
-            unmasked[i + 7] |= 0x80
+            unmasked[i + ED_SUBFRAME_MASK_BITS] |= MSB_BIT
         if (m2 >> i) & 1:
-            unmasked[i + 14] |= 0x80
+            unmasked[i + (ED_SUBFRAME_MASK_BITS * 2)] |= MSB_BIT
     return unmasked
 
 
@@ -39,14 +62,14 @@ def decode_status_flags(flags: int) -> str:
     if flags == 0x00:
         return "ok"
     parts = []
-    if flags & 0x10 or (flags & 0x0F == 0x0F):
+    if flags & STATUS_FLAG_PROBE_OUT or (flags & NIBBLE_MASK == NIBBLE_MASK):
         parts.append("probe-out")
-    if flags & 0x20:
+    if flags & STATUS_FLAG_SEARCHING:
         parts.append("searching")
-    if flags & 0x40:
+    if flags & STATUS_FLAG_LOW_PERFUSION:
         parts.append("low-perfusion")
-    unknown = flags & ~0x70
-    if unknown and not (flags & 0x0F == 0x0F):
+    unknown = flags & ~STATUS_FLAG_KNOWN_MASK
+    if unknown and not (flags & NIBBLE_MASK == NIBBLE_MASK):
         parts.append(f"0x{unknown:02x}")
     return ",".join(parts) if parts else f"0x{flags:02x}"
 
@@ -75,7 +98,11 @@ def decode_ed_subframes(
     pending_split: Optional[int] = state.get("pending_split") if state else None
 
     for subframe in subframes:
-        if len(subframe) < 30 or subframe[0] != 0xED or subframe[1] != 0x04:
+        if (
+            len(subframe) < ED_SUBFRAME_LENGTH
+            or subframe[0] != ResponseHeader.STORED_DATA
+            or subframe[1] != ED_STORED_SUBTYPE
+        ):
             continue
 
         unmasked = unmask_subframe_msb(subframe)
@@ -84,48 +111,48 @@ def decode_ed_subframes(
             byte = unmasked[position]
 
             if pending_split is not None:
-                if pending_split == 0xF0 and byte == 0xFF:
+                if pending_split == DYNAMIC_BASE_ESCAPE and byte == EOF_TERMINATOR_BYTE:
                     pending_split = None
                     if state is not None:
                         state["base_value"] = base_value
                         state["pending_split"] = pending_split
                     return samples
-                base_value = pending_split | (byte & 0x0F)
+                base_value = pending_split | (byte & NIBBLE_MASK)
                 pending_split = None
                 position += 1
                 continue
 
-            if (byte & 0xF0) == 0xF0:
+            if (byte & DYNAMIC_BASE_ESCAPE) == DYNAMIC_BASE_ESCAPE:
                 if position == len(unmasked) - 1:
-                    pending_split = (byte & 0x0F) << 4
+                    pending_split = (byte & NIBBLE_MASK) << NIBBLE_SHIFT
                     position += 1
                     continue
                 next_byte = unmasked[position + 1]
-                if byte == 0xFF and next_byte == 0xFF:
+                if byte == EOF_TERMINATOR_BYTE and next_byte == EOF_TERMINATOR_BYTE:
                     if state is not None:
                         state["base_value"] = base_value
                         state["pending_split"] = pending_split
                     return samples
-                if (next_byte & 0xF0) == 0xF0:
-                    base_value = ((byte & 0x0F) << 4) | (next_byte & 0x0F)
+                if (next_byte & DYNAMIC_BASE_ESCAPE) == DYNAMIC_BASE_ESCAPE:
+                    base_value = ((byte & NIBBLE_MASK) << NIBBLE_SHIFT) | (next_byte & NIBBLE_MASK)
                     position += 2
                     continue
 
             if base_value is None:
-                base_value = 98 if is_spo2 else 60
+                base_value = FALLBACK_SPO2_BASE if is_spo2 else FALLBACK_HEART_RATE_BASE
 
-            high_nibble = (byte >> 4) & 0x0F
-            low_nibble = byte & 0x0F
+            high_nibble = (byte >> NIBBLE_SHIFT) & NIBBLE_MASK
+            low_nibble = byte & NIBBLE_MASK
 
             high_sample = base_value - high_nibble
-            low_sample = (base_value - low_nibble) if (low_nibble != 0x0F) else None
+            low_sample = (base_value - low_nibble) if (low_nibble != NIBBLE_MASK) else None
 
             if is_spo2:
-                high_value = high_sample if (0 < high_sample <= 100) else None
-                low_value = low_sample if (low_sample is not None and 0 < low_sample <= 100) else None
+                high_value = high_sample if (0 < high_sample <= SPO2_MAX) else None
+                low_value = low_sample if (low_sample is not None and 0 < low_sample <= SPO2_MAX) else None
             else:
-                high_value = high_sample if (0 < high_sample <= 254) else None
-                low_value = low_sample if (low_sample is not None and 0 < low_sample <= 254) else None
+                high_value = high_sample if (0 < high_sample <= HEART_RATE_MAX_STORED) else None
+                low_value = low_sample if (low_sample is not None and 0 < low_sample <= HEART_RATE_MAX_STORED) else None
 
             samples.append(high_value)
             if low_sample is not None:

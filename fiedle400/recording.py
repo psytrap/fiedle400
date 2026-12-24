@@ -19,11 +19,14 @@ from typing import Any, Dict, List, Optional, Tuple
 from fiedle400.export import (
     SPO2_HEADER_SIZE,
     SPO2_MAGIC,
+    SPO2_OFFSET_DATETIME,
+    SPO2_OFFSET_MAGIC,
     format_elapsed_timestamp,
     parse_elapsed_seconds,
     parse_record_datetime,
     reading_value,
 )
+from fiedle400.protocol.models import HEART_RATE_MAX, SPO2_MAX
 
 RECORDING_EXTENSIONS = (".spo2", ".csv", ".json")
 
@@ -54,10 +57,10 @@ def read_spo2_file(filepath: str) -> Tuple[Optional[datetime], List[Dict[str, An
         data = spo2_file.read()
     if len(data) < SPO2_HEADER_SIZE:
         raise ValueError(f"File too small ({len(data)} bytes, expected >= {SPO2_HEADER_SIZE})")
-    magic = struct.unpack_from("<I", data, 0x0000)[0]
+    magic = struct.unpack_from("<I", data, SPO2_OFFSET_MAGIC)[0]
     if magic != SPO2_MAGIC:
         raise ValueError(f"Invalid .SpO2 magic number: 0x{magic:08X} (expected 0x{SPO2_MAGIC:08X})")
-    year, month, day, hour, minute, second, count = struct.unpack_from("<7I", data, 0x0420)
+    year, month, day, hour, minute, second, count = struct.unpack_from("<7I", data, SPO2_OFFSET_DATETIME)
     payload = data[SPO2_HEADER_SIZE:]
     sample_count = min(count, len(payload) // 2)
     if (year, month, day) == (0, 0, 0):
@@ -67,8 +70,8 @@ def read_spo2_file(filepath: str) -> Tuple[Optional[datetime], List[Dict[str, An
         records = [
             _record_from_text(
                 format_elapsed_timestamp(base_elapsed + i),
-                _value(payload[2 * i], 100),
-                _value(payload[2 * i + 1], 250),
+                _value(payload[2 * i], SPO2_MAX),
+                _value(payload[2 * i + 1], HEART_RATE_MAX),
             )
             for i in range(sample_count)
         ]
@@ -78,7 +81,11 @@ def read_spo2_file(filepath: str) -> Tuple[Optional[datetime], List[Dict[str, An
     except ValueError:
         raise ValueError(f"Invalid start time in the .SpO2 header: {year}-{month}-{day} {hour}:{minute}:{second}")
     records = [
-        _record(start_date_time + timedelta(seconds=i), _value(payload[2 * i], 100), _value(payload[2 * i + 1], 250))
+        _record(
+            start_date_time + timedelta(seconds=i),
+            _value(payload[2 * i], SPO2_MAX),
+            _value(payload[2 * i + 1], HEART_RATE_MAX),
+        )
         for i in range(sample_count)
     ]
     return start_date_time, records
@@ -98,8 +105,8 @@ def _from_rows(rows: List[Dict[str, Any]], filepath: str) -> Tuple[Optional[date
         heart_rate_raw = row.get("heart_rate")
         if heart_rate_raw in (None, ""):
             heart_rate_raw = row.get("pulse", row.get("pr"))
-        spo2 = _value(row.get("spo2"), 100)
-        heart_rate = _value(heart_rate_raw, 250)
+        spo2 = _value(row.get("spo2"), SPO2_MAX)
+        heart_rate = _value(heart_rate_raw, HEART_RATE_MAX)
         if previous_elapsed is not None:
             elapsed_seconds = parse_elapsed_seconds(raw_timestamp)
             if elapsed_seconds is None:

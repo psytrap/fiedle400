@@ -20,18 +20,26 @@ the same detector on the pulse rate with its own parameters (T-029, §7.3);
 The decoded algorithm has not yet been checked in the real program (T-035).
 """
 
+from .protocol.models import (
+    HEART_RATE_MAX,
+    HEART_RATE_MAX_STORED,
+    HEART_RATE_MIN_STORED,
+    SPO2_MAX,
+    SPO2_MIN_STORED,
+)
+
 DROP = 4          # Percent Drop For Event (%)
 MIN_TIME = 10     # Minimum Event Duration (s)
 MAX_TIME = 180    # fixed in SpO2 Assistant
 MAX_AVERAGE = 2       # fixed: average fall must stay below this (%/s)
 OSCILLATION = 1   # fixed: rebound (%) tolerated when joining partial descents
 CRITERIA = 88     # desaturation criteria level for the "below" counts (%)
-LOW, HIGH = 0, 100   # a sample outside this range breaks an event
+LOW, HIGH = 0, SPO2_MAX  # a sample outside this range breaks an event
 INVALID = 127     # probe-out sentinel, used for missing readings
 
 PULSE_DROP = 6        # Pulse change for event (bpm), UI range 2-20
 PULSE_MIN_TIME = 8    # Minimum pulse event duration (s)
-PULSE_HIGH = 254        # pulse valid range is 0..254; the 255 sentinel breaks an event
+PULSE_HIGH = HEART_RATE_MAX_STORED  # pulse valid range is 0..254; the 255 sentinel breaks an event
 PULSE_INVALID = 255
 
 
@@ -167,7 +175,7 @@ def _event_rate_stats(total_samples, valid_count, event_count):
 
 def summarize(spo2, events, criteria=CRITERIA):
     """Report values for a recording, named as in SpO2 Assistant's report."""
-    valid = _valid_indices(spo2, 1, 100)
+    valid = _valid_indices(spo2, SPO2_MIN_STORED, SPO2_MAX)
     out = dict(samples=len(spo2), valid_samples=len(valid), total_event=len(events))
     if not spo2:
         return out
@@ -194,7 +202,7 @@ def summarize_pulse(pulse, events):
     """Pulse-channel report values (SPO2_FORMAT.md §7.1/§7.3; same formulas as `summarize`).
     Valid pulse is 1..250 like the rest of fiedle400, while the detector's own range is
     0..254; the program's artifact count may differ at the margins (T-035)."""
-    valid_count = len(_valid_indices(pulse, 1, 250))
+    valid_count = len(_valid_indices(pulse, HEART_RATE_MIN_STORED, HEART_RATE_MAX))
     out = dict(samples=len(pulse), valid_samples=valid_count, total_event=len(events))
     if not pulse:
         return out

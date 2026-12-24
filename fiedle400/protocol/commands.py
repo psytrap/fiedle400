@@ -5,7 +5,7 @@ from enum import IntEnum
 from typing import List, Optional
 
 from .models import Framing, Opcode
-from .checksums import calculate_checksum_7bit
+from .checksums import SEVEN_BIT_MASK, SEVEN_BIT_SHIFT, calculate_checksum_7bit
 
 
 class StorageSubcommand(IntEnum):
@@ -17,6 +17,25 @@ class StorageSubcommand(IntEnum):
 # Legacy Storage Subcommand Aliases
 SUBCOMMAND_STORAGE_INIT = StorageSubcommand.INIT
 SUBCOMMAND_STORAGE_READ_BLOCK = StorageSubcommand.READ_BLOCK
+
+# Bare-report framing and command payload constants
+BARE_REPORT_PADDING = 0x00
+UNLOCK_SUBFRAME_PADDING = 6
+STORAGE_INIT_FILL = SEVEN_BIT_MASK
+STORAGE_INIT_CHECKSUM = 0x1C
+STORAGE_DELETE_SUBCOMMAND = 0x7F
+DEFAULT_USER_ID = 0x01
+SERIES_SPO2 = 1
+SERIES_PULSE = 2
+
+SESSION_INDEX_QUERY_ARGS = [0x01, 0x1D]
+SESSION_INDEX_RESET_ARGS = [0x80, 0x00]
+DATA_STREAM_START_ARGS = [0x00, 0x1B]
+DATA_STREAM_STOP_ARGS = [0x80, 0x00]
+
+SET_RTC_CHECKSUM_BASE = 0x133
+SET_RTC_TRAILER = [0x01, 0x34]
+READ_RTC_SUBCOMMAND = 0x02
 
 
 def build_hid_command(command_code: int, args: Optional[List[int]] = None) -> bytes:
@@ -38,7 +57,7 @@ def build_unlock_negotiate_handshake() -> bytes:
     Concatenates Opcode.UNLOCK_HANDSHAKE (0xA7) and Opcode.STORAGE_NEGOTIATION (0xA2)
     to unlock the PO-400 microcontroller state machine.
     """
-    sub_unlock = [Framing.HEADER_BYTE_0, Framing.HEADER_BYTE_1, Opcode.UNLOCK_HANDSHAKE] + [Framing.PADDING_BYTE] * 6
+    sub_unlock = [Framing.HEADER_BYTE_0, Framing.HEADER_BYTE_1, Opcode.UNLOCK_HANDSHAKE] + [Framing.PADDING_BYTE] * UNLOCK_SUBFRAME_PADDING
     sub_negotiate = [Framing.HEADER_BYTE_0, Framing.HEADER_BYTE_1, Opcode.STORAGE_NEGOTIATION]
     payload = sub_unlock + sub_negotiate
     padding_length = Framing.REPORT_LENGTH - len(payload)
@@ -51,15 +70,34 @@ def build_session_data_command(sub_command: int, block_id: int, session_id: int)
     Header Framing (9 Bytes):
         [0x9D, sub_command, block_id, user_id, session_id, 0x00, 0x00, 0x00, checksum]
     """
-    if sub_command == SUBCOMMAND_STORAGE_INIT:
-        command = [0x9D, 0x02, 0x7F, 0x7F, 0x7F, 0x00, 0x00, 0x00, 0x1C]
+    if sub_command == StorageSubcommand.INIT:
+        command = [
+            Opcode.STORAGE_READ,
+            StorageSubcommand.INIT,
+            STORAGE_INIT_FILL,
+            STORAGE_INIT_FILL,
+            STORAGE_INIT_FILL,
+            0x00,
+            0x00,
+            0x00,
+            STORAGE_INIT_CHECKSUM,
+        ]
     else:
         # 7-bit fields and checksum, like every other command (T-113 #11).
-        base = [0x9D, sub_command & 0x7F, block_id & 0x7F, 0x01, session_id & 0x7F, 0x00, 0x00, 0x00]
+        base = [
+            Opcode.STORAGE_READ,
+            sub_command & SEVEN_BIT_MASK,
+            block_id & SEVEN_BIT_MASK,
+            DEFAULT_USER_ID,
+            session_id & SEVEN_BIT_MASK,
+            0x00,
+            0x00,
+            0x00,
+        ]
         checksum = calculate_checksum_7bit(base)
         command = base + [checksum]
     
-    command.extend([0x00] * (64 - len(command)))
+    command.extend([BARE_REPORT_PADDING] * (Framing.REPORT_LENGTH - len(command)))
     return bytes(command)
 
 
@@ -77,49 +115,58 @@ def build_session_page_command(data_type: int, session_id: int, page_index: int 
     on Pulse returned exact `full[offset:]` data with no wrap-around. Before T-112 it was always
     0, so an offset past 16383 s (about 4 h 33 min) wrapped to the start of the recording.
     """
-    sub_low = page_index & 0x7F
-    sub_high = (page_index >> 7) & 0x7F
-    sub_top = (page_index >> 14) & 0x7F
-    base = [0x9D, 0x04, data_type & 0xFF, user_id & 0xFF, session_id & 0xFF, sub_low, sub_high, sub_top]
+    sub_low = page_index & SEVEN_BIT_MASK
+    sub_high = (page_index >> SEVEN_BIT_SHIFT) & SEVEN_BIT_MASK
+    sub_top = (page_index >> (SEVEN_BIT_SHIFT * 2)) & SEVEN_BIT_MASK
+    base = [
+        Opcode.STORAGE_READ,
+        StorageSubcommand.READ_BLOCK,
+        data_type & 0xFF,
+        user_id & 0xFF,
+        session_id & 0xFF,
+        sub_low,
+        sub_high,
+        sub_top,
+    ]
     checksum = calculate_checksum_7bit(base)
     command = base + [checksum]
-    command.extend([0x00] * (64 - len(command)))
+    command.extend([BARE_REPORT_PADDING] * (Framing.REPORT_LENGTH - len(command)))
     return bytes(command)
 
 
 def build_session_index_query_command() -> bytes:
     """Builds the 64-byte 0x9C report to query the stored session metadata index table."""
-    return build_hid_command(Opcode.SESSION_INDEX_QUERY, [0x01, 0x1D])
+    return build_hid_command(Opcode.SESSION_INDEX_QUERY, SESSION_INDEX_QUERY_ARGS)
 
 
 def build_reset_session_index_command() -> bytes:
     """Builds the 64-byte 0x9C report to reset the flash session index iterator back to slot 0."""
-    return build_hid_command(Opcode.SESSION_INDEX_QUERY, [0x80, 0x00])
+    return build_hid_command(Opcode.SESSION_INDEX_QUERY, SESSION_INDEX_RESET_ARGS)
 
 
 def build_data_stream_query_command() -> bytes:
     """Builds the 64-byte 0x9B report to activate periodic data streaming."""
-    return build_hid_command(Opcode.DATA_STREAM_QUERY, [0x00, 0x1B])
+    return build_hid_command(Opcode.DATA_STREAM_QUERY, DATA_STREAM_START_ARGS)
 
 
 def build_stop_data_stream_command() -> bytes:
     """Builds the 64-byte 0x9B report to deactivate periodic data streaming (0x9B [0x80, 0x00])."""
-    return build_hid_command(Opcode.DATA_STREAM_QUERY, [0x80, 0x00])
+    return build_hid_command(Opcode.DATA_STREAM_QUERY, DATA_STREAM_STOP_ARGS)
 
 
 def build_storage_init_command() -> bytes:
     """Builds the 64-byte 0x9D storage transfer initialization report."""
-    return build_session_data_command(SUBCOMMAND_STORAGE_INIT, 0x7F, 0x7F)
+    return build_session_data_command(StorageSubcommand.INIT, STORAGE_INIT_FILL, STORAGE_INIT_FILL)
 
 
 def build_segment_ack_command() -> bytes:
     """Builds the 64-byte 0x9D 0x02 non-destructive segment acknowledgment report."""
-    return build_session_data_command(SUBCOMMAND_STORAGE_INIT, 0x7F, 0x7F)
+    return build_session_data_command(StorageSubcommand.INIT, STORAGE_INIT_FILL, STORAGE_INIT_FILL)
 
 
 def build_storage_block_command(block_id: int, session_id: int) -> bytes:
     """Builds the 64-byte 0x9D report to request a specific session block."""
-    return build_session_data_command(SUBCOMMAND_STORAGE_READ_BLOCK, block_id, session_id)
+    return build_session_data_command(StorageSubcommand.READ_BLOCK, block_id, session_id)
 
 
 def build_delete_all_command() -> bytes:
@@ -128,18 +175,34 @@ def build_delete_all_command() -> bytes:
     Erases every Auto-mode recording; confirmed by the vendor captures. Byte for byte as the
     vendor sends it (8 bytes, checksum at byte 7).
     """
-    command = [0x9D, 0x7F, 0x7F, 0x7F, 0x7F, 0x00, 0x00]
+    command = [
+        Opcode.STORAGE_READ,
+        STORAGE_DELETE_SUBCOMMAND,
+        STORAGE_INIT_FILL,
+        STORAGE_INIT_FILL,
+        STORAGE_INIT_FILL,
+        0x00,
+        0x00,
+    ]
     command.append(calculate_checksum_7bit(command))
-    return bytes(command + [0x00] * (64 - len(command)))
+    return bytes(command + [BARE_REPORT_PADDING] * (Framing.REPORT_LENGTH - len(command)))
 
 
-def build_delete_entry_command(user_id: int, entry: int, series: int = 2) -> bytes:
+def build_delete_entry_command(user_id: int, entry: int, series: int = SERIES_PULSE) -> bytes:
     """DESTRUCTIVE: `9D 7F [series] [user] [entry] 00 00 [chk]`, SpO2 Assistant's "Delete" of one
     data series (2 = pulse, 1 = SpO2) of one recording (PROTOCOL.md 3.13). Decoded from SpO2.exe;
     never captured on the wire."""
-    command = [0x9D, 0x7F, series & 0x7F, user_id & 0x7F, entry & 0x7F, 0x00, 0x00]
+    command = [
+        Opcode.STORAGE_READ,
+        STORAGE_DELETE_SUBCOMMAND,
+        series & SEVEN_BIT_MASK,
+        user_id & SEVEN_BIT_MASK,
+        entry & SEVEN_BIT_MASK,
+        0x00,
+        0x00,
+    ]
     command.append(calculate_checksum_7bit(command))
-    return bytes(command + [0x00] * (64 - len(command)))
+    return bytes(command + [BARE_REPORT_PADDING] * (Framing.REPORT_LENGTH - len(command)))
 
 
 def build_set_time_command(date_time: Optional[datetime] = None) -> bytes:
@@ -152,21 +215,21 @@ def build_set_time_command(date_time: Optional[datetime] = None) -> bytes:
     hour = date_time.hour
     minute = date_time.minute
     second = date_time.second
-    buffer = [0x83, year, month, day, hour, minute, second]
+    buffer = [Opcode.SET_RTC, year, month, day, hour, minute, second]
     # Vendor SET_RTC framing (PROTOCOL.md §3.3): complement checksum (0x133 - sum) followed by 0x01 0x34 trailer.
-    checksum = (0x133 - sum(buffer)) & 0xFF
-    payload = buffer + [checksum, 0x01, 0x34]
-    padding_length = 64 - len(payload)
-    return bytes(payload + [0x00] * padding_length)
+    checksum = (SET_RTC_CHECKSUM_BASE - sum(buffer)) & 0xFF
+    payload = buffer + [checksum] + SET_RTC_TRAILER
+    padding_length = Framing.REPORT_LENGTH - len(payload)
+    return bytes(payload + [BARE_REPORT_PADDING] * padding_length)
 
 
 def build_read_time_command() -> bytes:
     """Builds a 64-byte 0x82 HID report to read the active device Real-Time Clock (RTC)."""
-    buffer = [0x82, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00]
+    buffer = [Opcode.READ_RTC, READ_RTC_SUBCOMMAND, 0x00, 0x00, 0x00, 0x00, 0x00]
     checksum = sum(buffer) & 0xFF
     buffer.append(checksum)
-    padding_length = 64 - len(buffer)
-    return bytes(buffer + [0x00] * padding_length)
+    padding_length = Framing.REPORT_LENGTH - len(buffer)
+    return bytes(buffer + [BARE_REPORT_PADDING] * padding_length)
 
 
 class Commands:
@@ -221,7 +284,7 @@ class Commands:
         return build_delete_all_command()
 
     @staticmethod
-    def delete_entry(user_id: int, entry: int, series: int = 2) -> bytes:
+    def delete_entry(user_id: int, entry: int, series: int = SERIES_PULSE) -> bytes:
         return build_delete_entry_command(user_id, entry, series)
 
     @staticmethod

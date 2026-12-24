@@ -1,10 +1,13 @@
 """FIFO byte ring-buffer for continuous stream alignment and boundary recovery."""
 
 
+DEFAULT_BUFFER_CAPACITY = 65536
+
+
 class SerialByteStreamBuffer:
     """FIFO byte buffer for continuous stream alignment and HID report boundary recovery."""
 
-    def __init__(self, max_capacity: int = 65536):
+    def __init__(self, max_capacity: int = DEFAULT_BUFFER_CAPACITY):
         self._buffer = bytearray()
         self._max_capacity = max_capacity
         self.dropped_bytes = 0  # oldest bytes dropped on overflow, so callers can warn (T-112)

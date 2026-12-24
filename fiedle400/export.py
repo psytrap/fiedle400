@@ -17,8 +17,14 @@ import warnings
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
-# Header length for .SpO2 binary format (0x043C)
+from .protocol.models import HEART_RATE_MAX, SPO2_MAX, SPO2_MIN_STORED
+
+# Header length and field offsets for .SpO2 binary format (0x043C)
 SPO2_HEADER_SIZE = 1084
+SPO2_OFFSET_MAGIC = 0x0000
+SPO2_OFFSET_CHANNEL_FLAG = 0x0358
+SPO2_OFFSET_PROTOCOL_TAG = 0x0360
+SPO2_OFFSET_DATETIME = 0x0420
 
 # Magic constants
 SPO2_MAGIC = 0x0358  # 856
@@ -34,6 +40,9 @@ SPO2_INVALID_HEART_RATE = 255    # 0xFF
 # A longer one is more likely a wrong device clock than a real pause: it is not padded, one
 # probe-out sample marks the break, and a warning says so (T-020).
 MAX_GAP_FILL_S = 12 * 3600
+
+# Upper bound for appending _1, _2, ... when avoiding filename collisions
+DEFAULT_FILENAME_COLLISION_LIMIT = 10000
 
 # Formats export_records writes; the first is the download default (T-012).
 EXPORT_FORMATS = ("html", "spo2", "csv", "json")
@@ -82,7 +91,7 @@ def reading_value(raw: Any, high: int) -> Optional[int]:
         value = float(raw)
     except (TypeError, ValueError):
         return None
-    if value != value or not 1 <= value <= high:  # NaN or out of range
+    if value != value or not SPO2_MIN_STORED <= value <= high:  # NaN or out of range
         return None
     return int(round(value))
 
@@ -229,13 +238,13 @@ def build_spo2_binary(
     header = bytearray(SPO2_HEADER_SIZE)
 
     # 0x0000: Magic (0x0358 = 856), 0x0004: Version (1)
-    struct.pack_into("<II", header, 0x0000, SPO2_MAGIC, SPO2_VERSION)
+    struct.pack_into("<II", header, SPO2_OFFSET_MAGIC, SPO2_MAGIC, SPO2_VERSION)
 
     # 0x0358: Channel flag (1)
-    struct.pack_into("<I", header, 0x0358, SPO2_CHANNEL_FLAG)
+    struct.pack_into("<I", header, SPO2_OFFSET_CHANNEL_FLAG, SPO2_CHANNEL_FLAG)
 
     # 0x0360: Protocol tag "BLE\0" (UTF-16LE)
-    header[0x0360:0x0366] = SPO2_TAG_BLE
+    header[SPO2_OFFSET_PROTOCOL_TAG:SPO2_OFFSET_PROTOCOL_TAG + len(SPO2_TAG_BLE)] = SPO2_TAG_BLE
 
     # 0x0420: Datetime block and total 1 Hz sample count.
     # Clockless recordings (e.g. PO-250) store (0, 0, 0) for year/month/day to match SpO2.exe / OSCAR.
@@ -261,7 +270,7 @@ def build_spo2_binary(
     struct.pack_into(
         "<7I",
         header,
-        0x0420,
+        SPO2_OFFSET_DATETIME,
         *header_fields,
         sample_count,
     )
@@ -270,8 +279,8 @@ def build_spo2_binary(
     # Seconds with no record (a pause between sessions) stay probe-out.
     payload = bytearray([SPO2_INVALID_SPO2, SPO2_INVALID_HEART_RATE] * sample_count)
     for position, record in zip(positions, records):
-        spo2 = reading_value(record.get("spo2"), 100)
-        heart_rate = reading_value(record.get("heart_rate"), 250)
+        spo2 = reading_value(record.get("spo2"), SPO2_MAX)
+        heart_rate = reading_value(record.get("heart_rate"), HEART_RATE_MAX)
 
         # Check for valid physiological ranges
         spo2_valid = spo2 is not None
@@ -338,7 +347,7 @@ def default_filename_for_records(records: List[Dict[str, Any]], extension: str =
     return f"fiedle400_{start_iso}_{end_iso}.{clean_extension}"
 
 
-def get_next_available_filename(filepath: str, max_attempts: int = 10000) -> str:
+def get_next_available_filename(filepath: str, max_attempts: int = DEFAULT_FILENAME_COLLISION_LIMIT) -> str:
     """Generate next available filename by appending a counter suffix (_1, _2, etc.) that does not yet exist on disk."""
     if not os.path.exists(filepath):
         return filepath

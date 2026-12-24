@@ -8,11 +8,17 @@ from typing import List, Optional, Dict, Any, Union, Callable
 
 from ..device_helpers import ERASE_REFUSED, erase_supported
 from ..protocol import (
-    SessionInfo,
-    DeviceInfo,
-    Parsers,
     Commands,
+    DeviceInfo,
+    Framing,
+    Opcode,
+    Parsers,
+    ResponseHeader,
+    SEVEN_BIT_MASK,
+    SessionInfo,
+    calculate_checksum_7bit,
 )
+from ..protocol.commands import SERIES_PULSE, SERIES_SPO2
 from ..protocol import manual
 from .buffer import SerialByteStreamBuffer
 from .detector import SerialPacketDetector, DecodedPacket
@@ -44,6 +50,43 @@ SET_TIME_REPLY_TIMEOUT = 0.5  # seconds to wait for the F3 reply to a clock-set 
 # T-112: a page reply ends after 0.25 s without a new stored frame. This cap only stops a
 # runaway loop; it used to be 2 s from the request, which cut off a long reply mid-stream.
 PAGE_REPLY_MAX_SECONDS = 120.0
+
+# Background reader thread pacing
+READER_IDLE_SLEEP = 0.001
+READER_JOIN_TIMEOUT = 1.0
+
+# Command pacing, retry, and timeout constants
+COMMAND_PACE_SECONDS = 0.05
+HANDSHAKE_PACE_SECONDS = 0.15
+UNLOCK_PACE_SECONDS = 0.2
+RESET_INDEX_PACE_SECONDS = 0.08
+INFO_QUERY_PACE_SECONDS = 0.1
+ERASE_COMMAND_WAIT_SECONDS = 0.5
+EB_STREAM_EMPTY_LIMIT = 10
+EB_DRAIN_QUIET_SECONDS = 0.20
+EB_DRAIN_MAX_SECONDS = 2.0
+DEFAULT_FALLBACK_RECORDS = 600
+FALLBACK_SESSION_RECORDS = 60
+PAGE_FIRST_REPLY_TIMEOUT = 0.35
+PAGE_MAX_RETRIES = 2
+PAGE_QUIET_END_SECONDS = 0.25
+MAX_DOWNLOAD_WINDOWS = 4096
+SERIAL_PROFILE_READ_ATTEMPTS = 3
+
+# Protocol arguments, flags, and raw reply signatures
+SESSION_TERMINATOR_BIT = 0x40
+MODEL_QUERY_ARGS = [0x01]
+SERIAL_PROFILE_QUERY_ARGS = [0x03, 0x11]
+GEOMETRY_QUERY_ARGS = [0x40, 0x04]
+MANUAL_STOP_LIVE_OPCODE = 0x80
+MANUAL_STOP_TIMEOUT = 0.1
+MANUAL_STOP_QUIET = 0.05
+MANUAL_HEADER_TIMEOUT = 0.5
+MANUAL_SERIES_ROUND_TIMEOUT = 2.0
+MANUAL_ACK_TIMEOUT = 0.3
+ERASE_REPLY_MARKER = bytes([ResponseHeader.STORED_DATA, SEVEN_BIT_MASK])
+ERASE_REPLY_LENGTH = 7
+ERASE_REPLY_STATUS_OFFSET = 5
 
 # T-088: tests that simulate a device at the OS/fd level (hwsim's HidrawSim, the fake `hid`
 # module) set this so no background reader thread starts underneath their single-threaded
@@ -98,20 +141,20 @@ class SerialDeviceEngine:
     def _reader_loop(self):
         while not self._reader_stop.is_set():
             try:
-                report = self.device.read_report(64)
+                report = self.device.read_report(Framing.REPORT_LENGTH)
             except Exception as error:
                 self._reader_error = error  # raised by _dequeue_report once the queue is empty
                 break
             if report:
                 self._report_queue.put(report)
             else:
-                time.sleep(0.001)  # avoid busy-spinning the CPU while genuinely idle
+                time.sleep(READER_IDLE_SLEEP)  # avoid busy-spinning the CPU while genuinely idle
 
     def _stop_reader_thread(self):
         if self._reader_thread is None:
             return
         self._reader_stop.set()
-        self._reader_thread.join(timeout=1.0)
+        self._reader_thread.join(timeout=READER_JOIN_TIMEOUT)
         self._reader_thread = None
 
     def close(self):
@@ -127,7 +170,7 @@ class SerialDeviceEngine:
         as every call site here did before T-088 -- so nothing changes unless a caller explicitly
         opts in."""
         if not getattr(self, "_use_background_reader", False):
-            return self.device.read_report(64)
+            return self.device.read_report(Framing.REPORT_LENGTH)
         try:
             return self._report_queue.get(block=True, timeout=timeout) if timeout > 0 else self._report_queue.get_nowait()
         except queue.Empty:
@@ -246,7 +289,7 @@ class SerialDeviceEngine:
             print(f"[DEBUG OUT] Waiting for {target_count} 0xEB live stream messages before starting communication...")
 
         self._write_report(stream_command, "Enable Telemetry (0x9B)")
-        self._sleep(0.05)
+        self._sleep(COMMAND_PACE_SECONDS)
 
         eb_count = 0
         start_time = time.time()
@@ -256,12 +299,14 @@ class SerialDeviceEngine:
             events = self.read_packets(debug=debug)
             if not events:
                 empty_count += 1
-                if empty_count > 10:  # Exit early if device/mock returns no packets
+                if empty_count > EB_STREAM_EMPTY_LIMIT:  # Exit early if device/mock returns no packets
                     break
             else:
                 empty_count = 0
                 for event in events:
-                    if event.packet_type == "LIVE_STREAM" or (event.raw_payload and event.raw_payload[0] == 0xEB):
+                    if event.packet_type == "LIVE_STREAM" or (
+                        event.raw_payload and event.raw_payload[0] == ResponseHeader.LIVE_STREAM
+                    ):
                         eb_count += 1
                         if eb_count >= target_count:
                             break
@@ -287,10 +332,14 @@ class SerialDeviceEngine:
         drain_start = time.time()
         last_message_time = time.time()
         drained_reports = 0
-        while (time.time() - last_message_time < 0.20) and (time.time() - drain_start < 2.0):
+        while (time.time() - last_message_time < EB_DRAIN_QUIET_SECONDS) and (
+            time.time() - drain_start < EB_DRAIN_MAX_SECONDS
+        ):
             report = self._dequeue_report()
             if report:
-                if report[0] == 0xEB or (len(report) >= 3 and report[2] == 0xEB):
+                if report[0] == ResponseHeader.LIVE_STREAM or (
+                    len(report) >= 3 and report[2] == ResponseHeader.LIVE_STREAM
+                ):
                     drained_reports += 1
                     last_message_time = time.time()
                 else:
@@ -332,12 +381,12 @@ class SerialDeviceEngine:
         if int(debug) >= 1:
             print(f"[DEBUG OUT] Serial Engine Unlock Handshake: {unlock_command[:16].hex()}")
         self._write_report(unlock_command, "Unlock Handshake (0xA7/0xA2)")
-        self._sleep(0.05)
+        self._sleep(COMMAND_PACE_SECONDS)
 
         if int(debug) >= 1:
             print(f"[DEBUG OUT] Serial Engine Storage Init: {init_command[:16].hex()}")
         self._write_report(init_command, "Storage Init (0x9D 0x02)")
-        self._sleep(0.05)
+        self._sleep(COMMAND_PACE_SECONDS)
 
         self._flush_before_command(debug=debug)  # Flush ACK
 
@@ -347,7 +396,11 @@ class SerialDeviceEngine:
         total_packets = 0
         total_sequence_gaps = 0
         corrupt_frames = 0
-        target_records = session_info.record_count if session_info.record_count > 0 else (duration_seconds if duration_seconds > 0 else 600)
+        target_records = (
+            session_info.record_count
+            if session_info.record_count > 0
+            else (duration_seconds if duration_seconds > 0 else DEFAULT_FALLBACK_RECORDS)
+        )
 
         last_block_spo2: Optional[int] = None
         last_block_heart_rate:   Optional[int] = None
@@ -401,7 +454,7 @@ class SerialDeviceEngine:
             if int(debug) >= 1:
                 print(f"[DEBUG OUT] Serial Engine Non-Destructive Segment Ack (0x9D 0x02): {ack_command[:16].hex()}")
             self._write_report(ack_command, "Segment Ack (0x9D 0x02)")
-            self._sleep(0.05)
+            self._sleep(COMMAND_PACE_SECONDS)
 
         def read_series_page(data_type: int, label: str, target_buffer: List[DecodedPacket]) -> bool:
             nonlocal total_packets, total_sequence_gaps, corrupt_frames, flash_sentinel_hit
@@ -409,7 +462,7 @@ class SerialDeviceEngine:
             if int(debug) >= 1:
                 print(f"[DEBUG OUT] Serial Engine {label} Page #{page_index}: {command[:16].hex()}")
             self._write_report(command, f"Request {label} Page #{page_index}")
-            self._sleep(0.05)
+            self._sleep(COMMAND_PACE_SECONDS)
 
             page_start = time.time()
             last_packet_time = time.time()
@@ -418,8 +471,8 @@ class SerialDeviceEngine:
 
             while True:
                 now = time.time()
-                if not series_received and (now - page_start > 0.35):
-                    if retries < 2 and not self._is_mock:
+                if not series_received and (now - page_start > PAGE_FIRST_REPLY_TIMEOUT):
+                    if retries < PAGE_MAX_RETRIES and not self._is_mock:
                         retries += 1
                         page_start = now
                         if int(debug) >= 1:
@@ -427,7 +480,7 @@ class SerialDeviceEngine:
                         self._write_report(command, f"Retry {label} Page #{page_index}")
                     else:
                         break
-                if series_received and (now - last_packet_time > 0.25):
+                if series_received and (now - last_packet_time > PAGE_QUIET_END_SECONDS):
                     break
                 if len(session_records) >= target_records or len(target_buffer) >= target_records:
                     break
@@ -486,7 +539,7 @@ class SerialDeviceEngine:
         # (the end marker at offset == stored samples, or silence past it) ends the download.
         dropped_before = self.buffer.dropped_bytes
         last_reported_progress = -1
-        for _window in range(4096):
+        for _window in range(MAX_DOWNLOAD_WINDOWS):
             if len(session_records) >= target_records:
                 break
             if cancel_check is not None and cancel_check():
@@ -497,7 +550,7 @@ class SerialDeviceEngine:
             SerialPacketDetector.reset_decoder_state()
 
             flash_sentinel_hit = False
-            page_received_packets = read_series_page(1, "SpO2", block_spo2_packets)
+            page_received_packets = read_series_page(SERIES_SPO2, "SpO2", block_spo2_packets)
 
             if flash_sentinel_hit:
                 flush_block_buffers()
@@ -505,7 +558,7 @@ class SerialDeviceEngine:
 
             # Query Pulse page (unless mock has already satisfied target or dual frame)
             if not self._is_mock or (len(session_records) < target_records and not block_spo2_packets):
-                if read_series_page(2, "Pulse", block_heart_rate_packets):
+                if read_series_page(SERIES_PULSE, "Pulse", block_heart_rate_packets):
                     page_received_packets = True
 
             flush_block_buffers()
@@ -558,21 +611,21 @@ class SerialDeviceEngine:
 
         # Step 1: Send Unlock Handshake & Storage Negotiation (0xA7 + 0xA2)
         self._write_report(Commands.unlock_handshake(), "Unlock Handshake (0xA7/0xA2)")
-        self._sleep(0.15)
+        self._sleep(HANDSHAKE_PACE_SECONDS)
         negotiate_reply = self._dequeue_report()
         if negotiate_reply:
             active_user_id = Parsers.parse_user_id(negotiate_reply)
 
         # Step 2: Query RTC Clock (0x82)
         self._write_report(Commands.read_time(), "Read RTC (0x82)")
-        self._sleep(0.15)
+        self._sleep(HANDSHAKE_PACE_SECONDS)
         events = self.read_packets(debug=debug)
         if any(event.packet_type == "RTC_RESPONSE" for event in events):
             rtc_time_text = CLOCK_NOT_REPORTED
 
         # Step 3: Query Info (0xAD)
-        self._write_report(Commands.build_hid(0xAD), "Device info (0xAD)")
-        self._sleep(0.15)
+        self._write_report(Commands.build_hid(Opcode.HARDWARE_INFO), "Device info (0xAD)")
+        self._sleep(HANDSHAKE_PACE_SECONDS)
         report = self._dequeue_report()
         if report:
             parsed_info = Parsers.parse_device_info(report)
@@ -582,14 +635,14 @@ class SerialDeviceEngine:
                 info.serial_number = parsed_info.serial_number
 
         # Step 4: Query 0x81 (Firmware Version Query)
-        self._write_report(Commands.build_hid(0x81, [0x01]), "Model query (0x81)")
-        self._sleep(0.1)
+        self._write_report(Commands.build_hid(Opcode.MODEL_QUERY, MODEL_QUERY_ARGS), "Model query (0x81)")
+        self._sleep(INFO_QUERY_PACE_SECONDS)
         firmware_report = self._dequeue_report()
-        if firmware_report and firmware_report[0] == 0x81:
+        if firmware_report and firmware_report[0] == ResponseHeader.FIRMWARE_VERSION:
             firmware_info = Parsers.parse_device_info(firmware_report)
             if firmware_info.firmware_version:
                 info.firmware_version = firmware_info.firmware_version
-        elif firmware_report and firmware_report[0] == 0xF1:
+        elif firmware_report and firmware_report[0] == ResponseHeader.MODEL_DESCRIPTOR:
             # The real device answers 0x81 with the hardware model descriptor (e.g. "50F"), not a firmware version.
             # 8 model bytes only (PROTOCOL.md 0xF1 reply: `F1` + 8 bytes + checksum) -- [1:10] used to
             # include the checksum byte too, invisible with "50F" (its checksum filters out as non-alnum)
@@ -608,12 +661,15 @@ class SerialDeviceEngine:
         # T-112: late replies to the earlier steps are flushed first, and only F1/FE reports
         # are parsed, so a late AD/81 reply cannot overwrite the serial number.
         self._flush_before_command(debug=debug)
-        self._write_report(Commands.build_hid(0x8E, [0x03, 0x11]), "Serial / profile query (0x8E)")
-        self._sleep(0.1)
+        self._write_report(
+            Commands.build_hid(Opcode.DEVICE_INFO, SERIAL_PROFILE_QUERY_ARGS),
+            "Serial / profile query (0x8E)",
+        )
+        self._sleep(INFO_QUERY_PACE_SECONDS)
         serial_from_reply = profile_from_reply = None
-        for _ in range(3):
+        for _ in range(SERIAL_PROFILE_READ_ATTEMPTS):
             serial_report = self._dequeue_report()
-            if serial_report and serial_report[0] in (0xF1, 0xFE):
+            if serial_report and serial_report[0] in (ResponseHeader.MODEL_DESCRIPTOR, ResponseHeader.USER_PROFILE):
                 serial_number, user_profile = Parsers.parse_serial(serial_report)
                 # The first answer wins; a later report is a late reply to something else.
                 serial_from_reply = serial_from_reply or serial_number
@@ -622,15 +678,15 @@ class SerialDeviceEngine:
             info.serial_number = serial_from_reply
         if profile_from_reply:
             info.user_profile = profile_from_reply
-        self._sleep(0.05)
+        self._sleep(COMMAND_PACE_SECONDS)
 
         # Step 6: Query 0x9E (Extended Storage Architecture Query)
         # T-089: migrated onto wait_for_packet() -- Parsers.parse_geometry() only ever reads
         # offsets 0..2, so the detector's 16-byte GEOMETRY_INFO chunk and the old 64-byte
         # direct parse are equivalent. A/B-tested against real hardware: both report "not
         # reported by the device" for this field (pre-existing, not a migration regression).
-        self._write_report(Commands.build_hid(0x9E, [0x40, 0x04]), "Storage geometry (0x9E)")
-        geometry_event = self.wait_for_packet("GEOMETRY_INFO", timeout=0.1, debug=debug)
+        self._write_report(Commands.build_hid(Opcode.GEOMETRY_QUERY, GEOMETRY_QUERY_ARGS), "Storage geometry (0x9E)")
+        geometry_event = self.wait_for_packet("GEOMETRY_INFO", timeout=INFO_QUERY_PACE_SECONDS, debug=debug)
         if geometry_event and geometry_event.device_info and geometry_event.device_info.flash_geometry:
             info.flash_geometry = geometry_event.device_info.flash_geometry
 
@@ -661,11 +717,11 @@ class SerialDeviceEngine:
 
     def _list_sessions_once(self, debug: Union[bool, int] = 0) -> List[SessionInfo]:
         self._write_report(Commands.unlock_handshake(), "Unlock Handshake (0xA7/0xA2)")
-        self._sleep(0.15)
+        self._sleep(HANDSHAKE_PACE_SECONDS)
         self._flush_before_command(debug=debug)  # Flush ACK
 
         self._write_report(Commands.reset_session_index(), "Reset session index (0x9C 80)")
-        self._sleep(0.08)
+        self._sleep(RESET_INDEX_PACE_SECONDS)
         self._flush_before_command(debug=debug)  # Flush ACK
 
         session_map = {}
@@ -676,7 +732,11 @@ class SerialDeviceEngine:
             self._write_report(Commands.query_sessions(), f"Session index slot {slot} (0x9C)")
             # SLOT_READ_ATTEMPTS misses in a row at 0.05s apiece -- same total budget as before
             # this used wait_for_packet(), just polled more finely instead of in 3 fixed steps.
-            ec_event = self.wait_for_packet("SESSION_INDEX", timeout=SLOT_READ_ATTEMPTS * 0.05, debug=debug)
+            ec_event = self.wait_for_packet(
+                "SESSION_INDEX",
+                timeout=SLOT_READ_ATTEMPTS * COMMAND_PACE_SECONDS,
+                debug=debug,
+            )
 
             if not ec_event or not ec_event.session_info:
                 break
@@ -685,7 +745,7 @@ class SerialDeviceEngine:
             if session.record_count > 0 or session.timestamp:
                 session_map[session.session_id] = session
 
-            if ec_event.raw_payload and len(ec_event.raw_payload) > 1 and (ec_event.raw_payload[1] & 0x40):
+            if ec_event.raw_payload and len(ec_event.raw_payload) > 1 and (ec_event.raw_payload[1] & SESSION_TERMINATOR_BIT):
                 break
 
         sessions = sorted(list(session_map.values()), key=lambda entry: entry.session_id)
@@ -724,7 +784,11 @@ class SerialDeviceEngine:
         """Asks for the Manual-mode recording's header (`A0`); None when the device does not answer."""
         self._flush_before_command(debug=debug)
         self._write_report(manual.header_query(), "Manual header (0xA0)")
-        got = self._manual_frames(lambda frames: any(frame[0] == manual.HEADER for frame in frames), timeout=0.5, debug=debug)
+        got = self._manual_frames(
+            lambda frames: any(frame[0] == manual.HEADER for frame in frames),
+            timeout=MANUAL_HEADER_TIMEOUT,
+            debug=debug,
+        )
         header = next((manual.parse_header(frame) for frame in got if frame[0] == manual.HEADER), None)
         if int(debug) >= 1:
             print(f"[DEBUG IN] Manual header: {header}")
@@ -782,7 +846,7 @@ class SerialDeviceEngine:
             if cancel_check is not None and cancel_check():
                 self._write_report(manual.series_end(opcode), f"Manual series stop (0x{opcode:02X} 7F)")
                 raise DownloadCancelledError("Download cancelled by user.")
-            got = self._manual_frames(enough, timeout=2.0, debug=debug)
+            got = self._manual_frames(enough, timeout=MANUAL_SERIES_ROUND_TIMEOUT, debug=debug)
             if cancel_check is not None and cancel_check():
                 self._write_report(manual.series_end(opcode), f"Manual series stop (0x{opcode:02X} 7F)")
                 raise DownloadCancelledError("Download cancelled by user.")
@@ -818,7 +882,7 @@ class SerialDeviceEngine:
             self._write_report(manual.series_end(opcode), f"Manual series stop (0x{opcode:02X} 7F)")
             self._write_report(manual.series_request(opcode, expected), f"Manual series (0x{opcode:02X}) from {expected}")
             if not got:
-                self._sleep(0.05)
+                self._sleep(COMMAND_PACE_SECONDS)
         return values[:samples]
 
     def download_manual(
@@ -833,8 +897,11 @@ class SerialDeviceEngine:
         samples = session_info.record_count
         base_timestamp = session_info.timestamp or datetime.now()
         self._flush_before_command(debug=debug)
-        self._write_report(bytes([0x80]) + bytes(63), "Stop live stream (0x80)")
-        self._manual_frames(lambda frames: False, timeout=0.1, quiet=0.05)
+        self._write_report(
+            bytes([MANUAL_STOP_LIVE_OPCODE]) + bytes(Framing.REPORT_LENGTH - 1),
+            "Stop live stream (0x80)",
+        )
+        self._manual_frames(lambda frames: False, timeout=MANUAL_STOP_TIMEOUT, quiet=MANUAL_STOP_QUIET)
 
         spo2_progress = (lambda current, total: on_progress(min(current // 2, samples), samples)) if on_progress is not None else None
         pulse_progress = (lambda current, total: on_progress(min((samples + current) // 2, samples), samples)) if on_progress is not None else None
@@ -848,7 +915,10 @@ class SerialDeviceEngine:
             cancel_check=cancel_check,
         )
         self._write_report(manual.block_ack(True), "Manual SpO2 done (0xA7 01)")
-        self._manual_frames(lambda frames: any(frame[0] == manual.BLOCK_ACK for frame in frames), timeout=0.3)
+        self._manual_frames(
+            lambda frames: any(frame[0] == manual.BLOCK_ACK for frame in frames),
+            timeout=MANUAL_ACK_TIMEOUT,
+        )
         pulse = self._manual_series(
             manual.PULSE_REQUEST,
             manual.PULSE_DATA,
@@ -858,7 +928,10 @@ class SerialDeviceEngine:
             cancel_check=cancel_check,
         )
         self._write_report(manual.block_ack(False), "Manual pulse done (0xA7 00)")
-        self._manual_frames(lambda frames: any(frame[0] == manual.BLOCK_ACK for frame in frames), timeout=0.3)
+        self._manual_frames(
+            lambda frames: any(frame[0] == manual.BLOCK_ACK for frame in frames),
+            timeout=MANUAL_ACK_TIMEOUT,
+        )
         self._write_report(manual.series_end(manual.SPO2_REQUEST), "Manual end (0xA3 7F)")
         self._write_report(manual.series_end(manual.PULSE_REQUEST), "Manual end (0xA2 7F)")
 
@@ -911,11 +984,25 @@ class SerialDeviceEngine:
                     session_list = matched
                 else:
                     print(f"Target Session #{target_session} not found in index table; using default bounds...")
-                    session_list = [SessionInfo(session_id=target_session, user_id=1, record_count=60, stored_duration_seconds=60)]
+                    session_list = [
+                        SessionInfo(
+                            session_id=target_session,
+                            user_id=1,
+                            record_count=FALLBACK_SESSION_RECORDS,
+                            stored_duration_seconds=FALLBACK_SESSION_RECORDS,
+                        )
+                    ]
 
             if not session_list:
                 print("No active session table returned; defaulting to downloading Session #1...")
-                session_list = [SessionInfo(session_id=1, user_id=1, record_count=60, stored_duration_seconds=60)]
+                session_list = [
+                    SessionInfo(
+                        session_id=1,
+                        user_id=1,
+                        record_count=FALLBACK_SESSION_RECORDS,
+                        stored_duration_seconds=FALLBACK_SESSION_RECORDS,
+                    )
+                ]
 
             session_ids = [session.session_id for session in session_list]
             print(f"Found {len(session_list)} session(s) to download: {session_ids}")
@@ -953,7 +1040,7 @@ class SerialDeviceEngine:
         if int(debug) >= 1:
             print(f"[DEBUG OUT] Serial Engine Read RTC: {read_command[:16].hex()}")
         self._write_report(read_command, "Read RTC (0x82)")
-        rtc_event = self.wait_for_packet("RTC_RESPONSE", timeout=0.15, debug=debug)
+        rtc_event = self.wait_for_packet("RTC_RESPONSE", timeout=HANDSHAKE_PACE_SECONDS, debug=debug)
         return rtc_event.raw_payload if rtc_event else None
 
     def set_rtc_time(self, target_date_time: Optional[datetime] = None, debug: Union[bool, int] = 0) -> bool:
@@ -962,7 +1049,7 @@ class SerialDeviceEngine:
         if int(debug) >= 1:
             print(f"[DEBUG OUT] Serial Engine Unlock Handshake: {unlock_command[:16].hex()}")
         self._write_report(unlock_command, "Unlock Handshake (0xA7/0xA2)")
-        self._sleep(0.15)
+        self._sleep(HANDSHAKE_PACE_SECONDS)
         self._flush_before_command(debug=debug)  # Flush ACK
 
         set_command = Commands.set_time(target_date_time)
@@ -985,7 +1072,7 @@ class SerialDeviceEngine:
                 continue
             if int(debug) >= 1:
                 print(f"[DEBUG IN] Set RTC reply: {bytes(report[:16]).hex()}")
-            if report[0] == 0xF3:
+            if report[0] == ResponseHeader.SET_RTC_ACK:
                 return True
         return False
 
@@ -1002,7 +1089,7 @@ class SerialDeviceEngine:
         if int(debug) >= 1:
             print(f"[DEBUG OUT] Serial Engine Unlock Handshake: {unlock_command[:16].hex()}")
         self._write_report(unlock_command, "Unlock Handshake (0xA7/0xA2)")
-        self._sleep(0.2)
+        self._sleep(UNLOCK_PACE_SECONDS)
         report = self._dequeue_report()
         if report:
             if int(debug) >= 1:
@@ -1057,7 +1144,7 @@ class SerialDeviceEngine:
             print("[DEBUG] Nothing matches the erase target -- opening the transfer anyway.")
 
         self._write_report(Commands.storage_init(), "Storage Init (0x9D 0x02)")
-        self._sleep(0.05)
+        self._sleep(COMMAND_PACE_SECONDS)
         self._flush_before_command(debug=debug)
         if session_id > 0:
             if targets:
@@ -1093,7 +1180,7 @@ class SerialDeviceEngine:
         if int(debug) >= 1:
             print(f"[DEBUG OUT] {description}: {command[:16].hex()}")
         self._write_report(command, description)
-        self._sleep(0.5)
+        self._sleep(ERASE_COMMAND_WAIT_SECONDS)
         status = self._erase_status()
         if int(debug) >= 1:
             print(f"[DEBUG] Erase reply status: {'none' if status is None else status}")
@@ -1108,12 +1195,12 @@ class SerialDeviceEngine:
         """
         steps = [(Commands.delete_entry(target.user_id, target.session_id, series),
                   f"Delete user {target.user_id} entry {target.session_id}, series {series} (0x9D 0x7F 0x0{series})")
-                 for series in (2, 1)]
+                 for series in (SERIES_PULSE, SERIES_SPO2)]
         for step_number, (command, description) in enumerate(steps):
             if int(debug) >= 1:
                 print(f"[DEBUG OUT] {description}: {command[:16].hex()}")
             self._write_report(command, description)
-            self._sleep(0.5)
+            self._sleep(ERASE_COMMAND_WAIT_SECONDS)
             status = self._erase_status()
             if int(debug) >= 1:
                 print(f"[DEBUG] Erase reply status: {'none' if status is None else status}")
@@ -1175,7 +1262,11 @@ class SerialDeviceEngine:
                 continue
             last = time.time()
             report = bytes(raw_report)
-            i = report.find(b"\xed\x7f")
-            if i >= 0 and i + 7 <= len(report) and (sum(report[i:i + 6]) & 0x7F) == report[i + 6]:
-                status = report[i + 5]
+            i = report.find(ERASE_REPLY_MARKER)
+            if (
+                i >= 0
+                and i + ERASE_REPLY_LENGTH <= len(report)
+                and calculate_checksum_7bit(report[i:i + ERASE_REPLY_LENGTH - 1]) == report[i + ERASE_REPLY_LENGTH - 1]
+            ):
+                status = report[i + ERASE_REPLY_STATUS_OFFSET]
         return status

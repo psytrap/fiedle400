@@ -10,49 +10,75 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Iterable, List, Optional, Tuple
 
+from .checksums import SEVEN_BIT_MASK, SEVEN_BIT_SHIFT, calculate_checksum_7bit
+from .models import Framing, HEART_RATE_MAX_STORED, ResponseHeader, SPO2_MAX
+
 HEADER = 0xD0
 SPO2_DATA = 0xD3
 PULSE_DATA = 0xD2
 BLOCK_ACK = 0xD8
+HEADER_QUERY = 0xA0
 SPO2_REQUEST = 0xA3
 PULSE_REQUEST = 0xA2
+BLOCK_ACK_REQUEST = 0xA7
 DELETE_REQUEST = 0xA1
 DELETE_REPLY = 0xD1
+SERIES_STOP_FLAG = 0x7F
 
+HEADER_LENGTH = 14
 SUBFRAME_LENGTH = 20
+ACK_LENGTH = 4
+LIVE_FRAME_LENGTH = 6
+COMMAND_ACK_LENGTH = 2
 SAMPLES_PER_SUBFRAME = 27   # 1 base value + 13 bytes of two deltas each
 NO_SPO2 = 0x7F              # invalid / no finger, as SpO2.exe stores it
 NO_PULSE = 0xFF
 
+DELTA_NIBBLE_MASK = 0x0F
+DELTA_NIBBLE_SHIFT = 4
+DELTA_SIGN_BIT = 0x08
+DELTA_MAGNITUDE_MASK = 0x07
+DELTA_INVALID_MAGNITUDE = 7
+YEAR_BASE = 2000
+SUBFRAME_BASE_OFFSET = 5
+SUBFRAME_DELTA_OFFSET = 6
+
 # Frame lengths of everything that can share a report with the manual-mode replies.
-_FRAME_LENGTH = {HEADER: 14, SPO2_DATA: SUBFRAME_LENGTH, PULSE_DATA: SUBFRAME_LENGTH, BLOCK_ACK: 4,
-              DELETE_REPLY: 4, 0xEB: 6, 0xF0: 2}
+_FRAME_LENGTH = {
+    HEADER: HEADER_LENGTH,
+    SPO2_DATA: SUBFRAME_LENGTH,
+    PULSE_DATA: SUBFRAME_LENGTH,
+    BLOCK_ACK: ACK_LENGTH,
+    DELETE_REPLY: ACK_LENGTH,
+    ResponseHeader.LIVE_STREAM: LIVE_FRAME_LENGTH,
+    ResponseHeader.COMMAND_ACK: COMMAND_ACK_LENGTH,
+}
 
 
 def _report(*body: int) -> bytes:
     """A raw (unprefixed) command as SpO2 Assistant sends it: body, 7-bit checksum, zero padding."""
-    frame = list(body) + [sum(body) & 0x7F]
-    return bytes(frame + [0] * (64 - len(frame)))
+    frame = list(body) + [calculate_checksum_7bit(body)]
+    return bytes(frame + [0] * (Framing.REPORT_LENGTH - len(frame)))
 
 
 def header_query() -> bytes:
     """`A0 00 20`: ask for the manual recording's header (answered by 0xD0)."""
-    return _report(0xA0, 0x00)
+    return _report(HEADER_QUERY, 0x00)
 
 
 def series_request(opcode: int, start_subframe: int = 0) -> bytes:
     """`A3 00 lo hi` (SpO2) / `A2 00 lo hi` (pulse): send the series from that subframe on."""
-    return _report(opcode, 0x00, start_subframe & 0x7F, (start_subframe >> 7) & 0x7F)
+    return _report(opcode, 0x00, start_subframe & SEVEN_BIT_MASK, (start_subframe >> SEVEN_BIT_SHIFT) & SEVEN_BIT_MASK)
 
 
 def series_end(opcode: int) -> bytes:
     """`A3 7F 00 00` / `A2 7F 00 00`: stop sending that series (also ends the download)."""
-    return _report(opcode, 0x7F, 0x00, 0x00)
+    return _report(opcode, SERIES_STOP_FLAG, 0x00, 0x00)
 
 
 def block_ack(is_spo2: bool) -> bytes:
     """`A7 01 28` after the SpO2 series, `A7 00 27` after the pulse series (answered by 0xD8)."""
-    return _report(0xA7, 0x01 if is_spo2 else 0x00)
+    return _report(BLOCK_ACK_REQUEST, 0x01 if is_spo2 else 0x00)
 
 
 def delete_step(step: int) -> bytes:
@@ -68,13 +94,13 @@ def delete_step(step: int) -> bytes:
 
 def parse_delete_reply(frame: bytes) -> Optional[Tuple[int, int]]:
     """`D1 [step] [status] [chk]` -> `(step, status)`; status 0 means that step is done."""
-    if len(frame) < 4 or frame[0] != DELETE_REPLY or not _checksum_ok(frame[:4]):
+    if len(frame) < ACK_LENGTH or frame[0] != DELETE_REPLY or not _checksum_ok(frame[:ACK_LENGTH]):
         return None
     return frame[1], frame[2]
 
 
 def _checksum_ok(frame: bytes) -> bool:
-    return (sum(frame[:-1]) & 0x7F) == frame[-1]
+    return calculate_checksum_7bit(frame[:-1]) == frame[-1]
 
 
 def frames(reports: Iterable[bytes]) -> List[bytes]:
@@ -118,18 +144,18 @@ class ManualHeader:
 
 def parse_header(frame: bytes) -> Optional[ManualHeader]:
     """`D0 kind YY MM DD hh mm ss ?? ?? n0 n1 n2 chk`: the sample count is 7-bit little-endian."""
-    if len(frame) < 14 or frame[0] != HEADER or not _checksum_ok(frame[:14]):
+    if len(frame) < HEADER_LENGTH or frame[0] != HEADER or not _checksum_ok(frame[:HEADER_LENGTH]):
         return None
-    samples = frame[10] | (frame[11] << 7) | (frame[12] << 14)
+    samples = frame[10] | (frame[11] << SEVEN_BIT_SHIFT) | (frame[12] << (SEVEN_BIT_SHIFT * 2))
     try:
-        start = datetime(2000 + frame[2], frame[3], frame[4], frame[5], frame[6], frame[7])
+        start = datetime(YEAR_BASE + frame[2], frame[3], frame[4], frame[5], frame[6], frame[7])
     except ValueError:
         start = None
     return ManualHeader(start=start, samples=samples, kind=frame[1])
 
 
 def subframe_sequence(frame: bytes) -> int:
-    return frame[1] | (frame[2] << 7)
+    return frame[1] | (frame[2] << SEVEN_BIT_SHIFT)
 
 
 def decode_subframe(frame: bytes) -> List[int]:
@@ -141,18 +167,19 @@ def decode_subframe(frame: bytes) -> List[int]:
     ends. That is how a recording ends inside a subframe (0x7F filler bytes).
     """
     is_spo2 = frame[0] == SPO2_DATA
-    bad, high = (NO_SPO2, 100) if is_spo2 else (NO_PULSE, 254)
-    base = frame[5]
+    bad, high = (NO_SPO2, SPO2_MAX) if is_spo2 else (NO_PULSE, HEART_RATE_MAX_STORED)
+    base = frame[SUBFRAME_BASE_OFFSET]
     if base <= 0 or base > high:
         base = bad
     if base == bad:
         return [bad] * SAMPLES_PER_SUBFRAME
     values = [base]
-    for byte in frame[6:6 + (SAMPLES_PER_SUBFRAME - 1) // 2]:
-        for nibble in (byte >> 4, byte & 0x0F):
-            magnitude = nibble & 7
-            if nibble & 8:
-                values.append(bad if magnitude == 7 else (values[-1] - magnitude) & 0xFF)
+    delta_end = SUBFRAME_DELTA_OFFSET + (SAMPLES_PER_SUBFRAME - 1) // 2
+    for byte in frame[SUBFRAME_DELTA_OFFSET:delta_end]:
+        for nibble in (byte >> DELTA_NIBBLE_SHIFT, byte & DELTA_NIBBLE_MASK):
+            magnitude = nibble & DELTA_MAGNITUDE_MASK
+            if nibble & DELTA_SIGN_BIT:
+                values.append(bad if magnitude == DELTA_INVALID_MAGNITUDE else (values[-1] - magnitude) & 0xFF)
             else:
                 values.append((values[-1] + magnitude) & 0xFF)
     return [value if 0 < value <= high else bad for value in values]

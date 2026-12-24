@@ -14,12 +14,16 @@ import sys
 from typing import List, Optional, Tuple
 
 from .protocol.hardware import HID_USB_IDS
+from .protocol.models import Framing
 from . import serial_port
 
 VENDOR_ID_HEX = "28E9"
 PRODUCT_ID_HEX = "028A"
 VENDOR_ID_INT = 0x28E9
 PRODUCT_ID_INT = 0x028A
+GENERIC_ST_HID_USB_ID = ("0483", "5751")
+SYSFS_MAX_PARENT_DEPTH = 6
+UNNUMBERED_REPORT_ID = 0x00
 
 # Where the Linux kernel exposes hidraw nodes. Module constants (not literals in
 # the functions) so the test suite can point them at a simulated tree.
@@ -111,7 +115,7 @@ def get_usb_sysfs_info(device_path: str) -> Tuple[Optional[str], Optional[str], 
     manufacturer, product, bus_id = None, None, None
     
     # Traverse parent directory tree
-    for _ in range(6):
+    for _ in range(SYSFS_MAX_PARENT_DEPTH):
         if not current or current == "/sys" or current == "/":
             break
             
@@ -187,7 +191,7 @@ class LinuxHidrawBackend:
             raise RuntimeError("Device is not connected.")
         return os.write(self._file_descriptor, report_bytes)
 
-    def read_report(self, max_bytes: int = 64) -> Optional[bytes]:
+    def read_report(self, max_bytes: int = Framing.REPORT_LENGTH) -> Optional[bytes]:
         if self._file_descriptor is None:
             raise RuntimeError("Device is not connected.")
         try:
@@ -389,13 +393,13 @@ class HidBackend:
         if self._device is None:
             raise RuntimeError("Device is not connected.")
         # On Windows / hid: prepends 0x00 Report ID for devices using unnumbered reports
-        if len(report_bytes) == 64 and report_bytes[0] != 0x00:
-            payload = bytes([0x00]) + report_bytes
+        if len(report_bytes) == Framing.REPORT_LENGTH and report_bytes[0] != UNNUMBERED_REPORT_ID:
+            payload = bytes([UNNUMBERED_REPORT_ID]) + report_bytes
         else:
             payload = report_bytes
         return self._device.write(payload)
 
-    def read_report(self, max_bytes: int = 64) -> Optional[bytes]:
+    def read_report(self, max_bytes: int = Framing.REPORT_LENGTH) -> Optional[bytes]:
         if self._device is None:
             raise RuntimeError("Device is not connected.")
         try:
@@ -562,7 +566,7 @@ class PulsoxHidDevice:
         except Exception:
             return
         vid, pid = meta.get("vid_hex"), meta.get("pid_hex")
-        if not isinstance(vid, str) or not isinstance(pid, str) or (vid.upper(), pid.upper()) != ("0483", "5751"):
+        if not isinstance(vid, str) or not isinstance(pid, str) or (vid.upper(), pid.upper()) != GENERIC_ST_HID_USB_ID:
             return
         if serial_port.probe_model(self._backend) is None:
             path = self.device_path
@@ -581,7 +585,7 @@ class PulsoxHidDevice:
     def write_report(self, report_bytes: bytes) -> int:
         return self._backend.write_report(report_bytes)
 
-    def read_report(self, max_bytes: int = 64) -> Optional[bytes]:
+    def read_report(self, max_bytes: int = Framing.REPORT_LENGTH) -> Optional[bytes]:
         return self._backend.read_report(max_bytes)
 
     def write_raw(self, data: bytes) -> int:
@@ -598,7 +602,7 @@ class PulsoxHidDevice:
         """The model string the serial probe read, or None (HID, or no answer)."""
         return getattr(self._backend, "model_string", None)
 
-    def read_report_blocking(self, max_bytes: int = 64, timeout_seconds: float = 2.0) -> Optional[bytes]:
+    def read_report_blocking(self, max_bytes: int = Framing.REPORT_LENGTH, timeout_seconds: float = 2.0) -> Optional[bytes]:
         return self._backend.read_report_blocking(max_bytes, timeout_seconds)
 
     def get_descriptor_info(self) -> dict:

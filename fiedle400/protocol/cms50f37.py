@@ -20,6 +20,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import List, Optional, Tuple
 
+from .checksums import MSB_BIT, SEVEN_BIT_MASK
+from .models import Framing, SPO2_MAX
+
 HELLO1 = 0xA7            # stop stored data stream; answered with code 0x0C
 HELLO2 = 0xA2            # stop live data stream; answered with code 0x0C
 SESSION_COUNT = 0xA3     # code 0x0A: user index, number of recordings
@@ -41,6 +44,14 @@ REPLY_TIME = 0x12
 BYTES_PER_SAMPLE = 2  # A4 counts bytes; one (SpO2, pulse) sample per second (kaivol, capture)
 INVALID_PULSE = 0xFF  # a sample with this pulse value has no reading (OSCAR)
 
+MODEL_FRAME_MIN_DATA = 7
+COUNT_FRAME_MIN_DATA = 2
+LENGTH_FRAME_MIN_DATA = 6
+DATE_FRAME_MIN_DATA = 6
+TIME_FRAME_MIN_DATA = 5
+DATA_FRAME_MAX_BYTES = 6
+DATA_PI_FRAME_MIN_DATA = 2
+
 # Frame length per reply code (OSCAR's table). 0 = not a reply code.
 LENGTHS = (0, 0, 9, 9, 9, 9, 4, 8, 8, 6, 4, 4, 2, 0, 3, 8, 3, 9, 8, 9, 9) + (0,) * 11
 
@@ -60,8 +71,17 @@ class Frame:
 
 def build_command(opcode: int, session: int = 0, user: int = 0) -> bytes:
     """A 9-byte request. Session and user indexes start at 0 (OSCAR puts the session in byte 4)."""
-    return bytes([0x7D, 0x81, opcode | 0x80, (user & 0x7F) | 0x80, (session & 0x7F) | 0x80,
-                  0x80, 0x80, 0x80, 0x80])
+    return bytes([
+        Framing.HEADER_BYTE_0,
+        Framing.HEADER_BYTE_1,
+        opcode | MSB_BIT,
+        (user & SEVEN_BIT_MASK) | MSB_BIT,
+        (session & SEVEN_BIT_MASK) | MSB_BIT,
+        Framing.PADDING_BYTE,
+        Framing.PADDING_BYTE,
+        Framing.PADDING_BYTE,
+        Framing.PADDING_BYTE,
+    ])
 
 
 def split_frames(buffer: bytes, strict: bool = False) -> Tuple[List[Frame], bytes]:
@@ -82,11 +102,14 @@ def split_frames(buffer: bytes, strict: bool = False) -> Tuple[List[Frame], byte
             continue
         if i + length > len(buffer):
             break
-        if strict and not all(byte & 0x80 for byte in buffer[i + 1:i + length]):
+        if strict and not all(byte & MSB_BIT for byte in buffer[i + 1:i + length]):
             i += 1
             continue
         high = buffer[i + 1]
-        data = bytes((byte & 0x7F) | (0x80 if (high >> k) & 1 else 0) for k, byte in enumerate(buffer[i + 2:i + length]))
+        data = bytes(
+            (byte & SEVEN_BIT_MASK) | (MSB_BIT if (high >> k) & 1 else 0)
+            for k, byte in enumerate(buffer[i + 2:i + length])
+        )
         frames.append(Frame(code, data))
         i += length
     return frames, bytes(buffer[i:])
@@ -99,7 +122,11 @@ def _text(data: bytes) -> str:
 def model_from_frames(frames: List[Frame]) -> Optional[str]:
     """The model string from the `0x02` frames: the first carries data[0] == 0, a second one
     (data[0] != 0) may continue it. None if no `0x02` frame came."""
-    parts = [(frame.data[0], frame.data[1:7]) for frame in frames if frame.code == REPLY_MODEL and len(frame.data) >= 7]
+    parts = [
+        (frame.data[0], frame.data[1:MODEL_FRAME_MIN_DATA])
+        for frame in frames
+        if frame.code == REPLY_MODEL and len(frame.data) >= MODEL_FRAME_MIN_DATA
+    ]
     if not parts:
         return None
     # Without the data[0] == 0 frame only the continuation is known (T-114 #5: it used to be
@@ -120,7 +147,7 @@ def is_refused_model(model: Optional[str]) -> bool:
 def session_count(frames: List[Frame]) -> Optional[Tuple[int, int]]:
     """(user index, number of recordings) from the `0x0A` reply."""
     for frame in frames:
-        if frame.code == REPLY_COUNT and len(frame.data) >= 2:
+        if frame.code == REPLY_COUNT and len(frame.data) >= COUNT_FRAME_MIN_DATA:
             return frame.data[0], frame.data[1]
     return None
 
@@ -129,7 +156,7 @@ def session_length(frames: List[Frame]) -> Optional[int]:
     """The recording length in bytes from the `0x08` reply (bytes 2..5, little-endian)."""
     for frame in frames:
         data = frame.data
-        if frame.code == REPLY_LENGTH and len(data) >= 6:
+        if frame.code == REPLY_LENGTH and len(data) >= LENGTH_FRAME_MIN_DATA:
             return data[2] | (data[3] << 8) | (data[4] << 16) | (data[5] << 24)
     return None
 
@@ -159,13 +186,13 @@ def session_start(frames: List[Frame]) -> Optional[SessionStart]:
     start = None
     for frame in frames:
         data = frame.data
-        if frame.code == REPLY_DATE and len(data) >= 6:
+        if frame.code == REPLY_DATE and len(data) >= DATE_FRAME_MIN_DATA:
             start = SessionStart(year=data[2] * 100 + data[3], month=data[4], day=data[5])
     if start is None:
         return None
     for frame in frames:
         data = frame.data
-        if frame.code == REPLY_TIME and len(data) >= 5:
+        if frame.code == REPLY_TIME and len(data) >= TIME_FRAME_MIN_DATA:
             start.hour, start.minute, start.second = data[2], data[3], data[4]
     return start
 
@@ -178,14 +205,14 @@ def samples(frame: Frame) -> List[Tuple[Optional[int], Optional[int]]]:
     """
     data = frame.data
     if frame.code == REPLY_DATA:
-        pairs = [(data[k], data[k + 1]) for k in range(0, min(len(data), 6) - 1, 2)]
-    elif frame.code == REPLY_DATA_PI and len(data) >= 2:
+        pairs = [(data[k], data[k + 1]) for k in range(0, min(len(data), DATA_FRAME_MAX_BYTES) - 1, BYTES_PER_SAMPLE)]
+    elif frame.code == REPLY_DATA_PI and len(data) >= DATA_PI_FRAME_MIN_DATA:
         pairs = [(data[0], data[1])]
     else:
         return []
     out: List[Tuple[Optional[int], Optional[int]]] = []
     for spo2, pulse in pairs:
-        if pulse == INVALID_PULSE or spo2 == 0 or spo2 > 100 or pulse == 0:
+        if pulse == INVALID_PULSE or spo2 == 0 or spo2 > SPO2_MAX or pulse == 0:
             out.append((None, None))
         else:
             out.append((spo2, pulse))

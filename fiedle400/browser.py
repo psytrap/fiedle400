@@ -18,6 +18,7 @@ _LINUX_DESKTOP_DIRECTORIES = (
 _WINDOWS_FILE_PLACEHOLDERS = ("%1", "%L", "%l")
 
 VIEWER_PAGE_SECONDS = 5  # how long the browser gets to read the temp page before it is removed
+XDG_SETTINGS_TIMEOUT_SECONDS = 5
 
 
 def _resolve_linux_browser_argv(path: str):
@@ -30,7 +31,7 @@ def _resolve_linux_browser_argv(path: str):
     try:
         result = subprocess.run(
             ["xdg-settings", "get", "default-web-browser"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True, timeout=XDG_SETTINGS_TIMEOUT_SECONDS,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None

@@ -6,6 +6,16 @@ from enum import IntEnum
 from typing import Optional
 
 
+# Valid physiological reading bounds shared across protocol decoders, export, and analysis.
+SPO2_MIN_LIVE = 30
+SPO2_MIN_STORED = 1
+SPO2_MAX = 100
+HEART_RATE_MIN_LIVE = 25
+HEART_RATE_MIN_STORED = 1
+HEART_RATE_MAX = 250
+HEART_RATE_MAX_STORED = 254  # stored series/desaturation ceiling; 255 (0xFF) is the invalid sentinel
+
+
 class Framing(IntEnum):
     """Protocol HID Report Framing and Header Constants."""
     REPORT_LENGTH = 64
@@ -18,6 +28,7 @@ class Opcode(IntEnum):
     """Protocol Command Opcodes for Pulsox PO-400 / Contec CMS-60D v2."""
     UNLOCK_HANDSHAKE = 0xA7
     STORAGE_NEGOTIATION = 0xA2
+    MODEL_QUERY = 0x81
     READ_RTC = 0x82
     SET_RTC = 0x83
     DEVICE_INFO = 0x8E
@@ -26,6 +37,23 @@ class Opcode(IntEnum):
     STORAGE_READ = 0x9D
     FLASH_CLEAR = 0xAA
     GEOMETRY_QUERY = 0x9E
+    HARDWARE_INFO = 0xAD
+
+
+class ResponseHeader(IntEnum):
+    """Inbound frame header bytes for Pulsox PO-400 / Contec CMS-60D v2."""
+    FIRMWARE_VERSION = 0x81
+    SERIAL_PROFILE = 0x8E
+    GEOMETRY = 0x9E
+    GEOMETRY_ALT = 0x9F
+    LIVE_STREAM = 0xEB
+    SESSION_INDEX = 0xEC
+    STORED_DATA = 0xED
+    COMMAND_ACK = 0xF0
+    MODEL_DESCRIPTOR = 0xF1
+    RTC_RESPONSE = 0xF2
+    SET_RTC_ACK = 0xF3
+    USER_PROFILE = 0xFE
 
 
 @dataclass
@@ -41,7 +69,10 @@ class DataPoint:
     def is_valid(self) -> bool:
         """Returns True if SpO2 and Heart Rate readings are within valid physiological range."""
         if self.spo2 is not None and self.heart_rate is not None:
-            return 30 <= self.spo2 <= 100 and 25 <= self.heart_rate <= 250
+            return (
+                SPO2_MIN_LIVE <= self.spo2 <= SPO2_MAX
+                and HEART_RATE_MIN_LIVE <= self.heart_rate <= HEART_RATE_MAX
+            )
         return False
 
 

@@ -15,9 +15,9 @@ from datetime import timedelta
 from typing import Any, Callable, Collection, Dict, List, Optional, Tuple, Union
 
 from ..export import format_elapsed_timestamp
-from ..protocol import DeviceInfo, SessionInfo
+from ..protocol import DeviceInfo, Framing, SessionInfo
 from ..protocol import cms50f37 as protocol_b
-from .device import DownloadCancelledError
+from .device import DownloadCancelledError, IDLE_READ_SLEEP
 
 REPLY_TIMEOUT = 1.0    # OSCAR waits up to 2 s; the capture answers within about 30 ms
 REPLY_DEADLINE = 5.0   # a short reply never takes longer, even on a line that keeps sending (T-114 #4)
@@ -64,7 +64,7 @@ class Cms50F37Engine:
         while not done(frames):
             if deadline is not None and self._clock() - started >= deadline:
                 break
-            report = self.device.read_report(64)
+            report = self.device.read_report(Framing.REPORT_LENGTH)
             if report:
                 last = self._clock()
                 if int(debug) >= 2:
@@ -74,7 +74,7 @@ class Cms50F37Engine:
             elif self._clock() - last >= timeout:
                 break
             else:
-                self._sleep(0.005)
+                self._sleep(IDLE_READ_SLEEP)
         return frames
 
     def _drop_stale_frames(self, debug: Union[bool, int] = 0) -> None:
@@ -85,7 +85,7 @@ class Cms50F37Engine:
         (T-114 #2) must not hang here before the next request is even sent."""
         self._rest = b""
         for _ in range(DRAIN_READS):
-            if not self.device.read_report(64):
+            if not self.device.read_report(Framing.REPORT_LENGTH):
                 break
             if int(debug) >= 2:
                 print("[DEBUG IN] protocol B: dropped a stale reply")
@@ -112,7 +112,7 @@ class Cms50F37Engine:
 
     # --- queries ---------------------------------------------------------------------------
     def read_raw_report(self, timeout: float = 0.0) -> Optional[bytes]:
-        return self.device.read_report(64)
+        return self.device.read_report(Framing.REPORT_LENGTH)
 
     def unlock_handshake(self, debug: Union[bool, int] = 0) -> int:
         """Protocol B's hello; returns the user number (1: the PO-250 has one user)."""

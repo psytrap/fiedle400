@@ -3,23 +3,65 @@
 from datetime import datetime
 from typing import List, Optional, Tuple
 
-from .checksums import unpack_7bit_le_28bit
-from .models import DataPoint, SessionInfo, DeviceInfo
-from .decompression import decode_ed_subframes
+from .checksums import calculate_checksum_7bit, unpack_7bit_le_28bit
+from .models import (
+    DataPoint,
+    DeviceInfo,
+    Framing,
+    HEART_RATE_MAX,
+    HEART_RATE_MIN_LIVE,
+    ResponseHeader,
+    SPO2_MAX,
+    SPO2_MIN_LIVE,
+    SessionInfo,
+)
+from .decompression import (
+    ED_STORED_SUBTYPE,
+    ED_SUBFRAME_LENGTH,
+    ED_SUBFRAME_PAYLOAD_END,
+    decode_ed_subframes,
+)
+
+SERIAL_REPORT_MIN_LENGTH = 12
+USER_PROFILE_EXTENDED_LENGTH = 15
+GEOMETRY_REPORT_MIN_LENGTH = 4
+DEVICE_INFO_MIN_LENGTH = 5
+SESSION_INDEX_MIN_LENGTH = 4
+EC_TIMESTAMP_MIN_LENGTH = 10
+MULTI_SESSION_LONG_STRIDE = 8
+MULTI_SESSION_SHORT_STRIDE = 6
+MAX_USER_ID = 16
+LIVE_SUBCHUNK_LENGTH = 6
+YEAR_BASE = 2000
+FALLBACK_YEAR = 2026
+
+_GEOMETRY_HEADERS = (ResponseHeader.GEOMETRY, ResponseHeader.GEOMETRY_ALT)
+_DEVICE_INFO_HEADERS = (
+    ResponseHeader.COMMAND_ACK,
+    ResponseHeader.FIRMWARE_VERSION,
+    ResponseHeader.USER_PROFILE,
+    ResponseHeader.MODEL_DESCRIPTOR,
+)
+_INDEX_TABLE_HEADERS = (ResponseHeader.COMMAND_ACK, Framing.HEADER_BYTE_0)
+_DATA_FRAME_HEADERS = (ResponseHeader.STORED_DATA, ResponseHeader.LIVE_STREAM)
 
 
 def parse_serial_response(report_bytes: bytes) -> Tuple[Optional[str], Optional[str]]:
     """Parses 0xFE / 0xF1 device info input report to extract (serial_number, user_profile)."""
     serial_number, user_profile = None, None
-    if len(report_bytes) >= 12:
-        if report_bytes[0] == 0xF1:
+    if len(report_bytes) >= SERIAL_REPORT_MIN_LENGTH:
+        if report_bytes[0] == ResponseHeader.MODEL_DESCRIPTOR:
             # Bytes 1..8 are the model string, byte 9 the checksum (T-113 #9; device.py reads [1:9] too).
             raw_text = report_bytes[1:9].decode("ascii", errors="ignore").strip()
             clean = "".join(char for char in raw_text if char.isalnum() or char in "-_")
             if clean:
                 serial_number = clean
-        elif report_bytes[0] == 0xFE:
-            raw_text = report_bytes[5:15].decode("ascii", errors="ignore").strip() if len(report_bytes) >= 15 else report_bytes[1:12].decode("ascii", errors="ignore").strip()
+        elif report_bytes[0] == ResponseHeader.USER_PROFILE:
+            raw_text = (
+                report_bytes[5:USER_PROFILE_EXTENDED_LENGTH].decode("ascii", errors="ignore").strip()
+                if len(report_bytes) >= USER_PROFILE_EXTENDED_LENGTH
+                else report_bytes[1:SERIAL_REPORT_MIN_LENGTH].decode("ascii", errors="ignore").strip()
+            )
             clean = "".join(char for char in raw_text if char.isalnum() or char in "-_ ")
             if clean:
                 user_profile = clean.strip()
@@ -28,7 +70,7 @@ def parse_serial_response(report_bytes: bytes) -> Tuple[Optional[str], Optional[
 
 def parse_storage_architecture_response(report_bytes: bytes) -> Optional[str]:
     """Parses 0x9E / 0x9F Flash storage architecture report into payload and block size string."""
-    if len(report_bytes) >= 4 and report_bytes[0] in [0x9E, 0x9F]:   # not 0xF0: a bare ACK (f0 70) is no geometry
+    if len(report_bytes) >= GEOMETRY_REPORT_MIN_LENGTH and report_bytes[0] in _GEOMETRY_HEADERS:   # not 0xF0: a bare ACK (f0 70) is no geometry
         chunk_size = report_bytes[1]
         block_factor = report_bytes[2]
         if chunk_size > 0:
@@ -41,14 +83,14 @@ def parse_storage_architecture_response(report_bytes: bytes) -> Optional[str]:
 def parse_device_info(report_bytes: bytes) -> DeviceInfo:
     """Parses device info reports (0xAD, 0x81, 0x8E, 0xF1) into structured DeviceInfo object."""
     info = DeviceInfo()
-    if len(report_bytes) >= 5 and report_bytes[0] in [0xF0, 0x81, 0xFE, 0xF1]:
-        if report_bytes[0] == 0x81 and len(report_bytes) >= 4:
+    if len(report_bytes) >= DEVICE_INFO_MIN_LENGTH and report_bytes[0] in _DEVICE_INFO_HEADERS:
+        if report_bytes[0] == ResponseHeader.FIRMWARE_VERSION and len(report_bytes) >= 4:
             version_major = report_bytes[1]
             version_minor = report_bytes[2]
             version_patch = report_bytes[3]
             if version_major > 0 or version_minor > 0 or version_patch > 0:
                 info.firmware_version = f"v{version_major}.{version_minor}.{version_patch}"
-        elif report_bytes[0] == 0xF0:
+        elif report_bytes[0] == ResponseHeader.COMMAND_ACK:
             version_major = report_bytes[2]
             version_minor = report_bytes[3]
             version_patch = report_bytes[4]
@@ -57,9 +99,9 @@ def parse_device_info(report_bytes: bytes) -> DeviceInfo:
             else:
                 info.firmware_version = None
             
-        if len(report_bytes) >= 12:
+        if len(report_bytes) >= SERIAL_REPORT_MIN_LENGTH:
             # T-113 #10: inner 0x00 bytes are part of the number; only the trailing padding goes.
-            serial_bytes = bytes(report_bytes[5:12]).rstrip(b"\x00")
+            serial_bytes = bytes(report_bytes[5:SERIAL_REPORT_MIN_LENGTH]).rstrip(b"\x00")
             serial_text = "".join(f"{byte:02X}" for byte in serial_bytes)
             if serial_text:
                 info.serial_number = serial_text
@@ -69,11 +111,11 @@ def parse_device_info(report_bytes: bytes) -> DeviceInfo:
 def parse_session_index_table(report_bytes: bytes) -> List[SessionInfo]:
     """Parses a 0x9C / 0xA5 storage index report or 0xEC segment metadata report into SessionInfo objects."""
     sessions = []
-    if len(report_bytes) < 4:
+    if len(report_bytes) < SESSION_INDEX_MIN_LENGTH:
         return sessions
 
     # Case 1: 0xEC Segment Metadata Report
-    if report_bytes[0] == 0xEC:
+    if report_bytes[0] == ResponseHeader.SESSION_INDEX:
         user_id = report_bytes[2] if len(report_bytes) > 2 else 1
         session_id = report_bytes[3] if len(report_bytes) > 3 else 1
         
@@ -91,8 +133,8 @@ def parse_session_index_table(report_bytes: bytes) -> List[SessionInfo]:
             return sessions
 
         date_time = None
-        if len(report_bytes) >= 10 and report_bytes[4] > 0:
-            year = 2000 + report_bytes[4] if report_bytes[4] < 100 else 2026
+        if len(report_bytes) >= EC_TIMESTAMP_MIN_LENGTH and report_bytes[4] > 0:
+            year = YEAR_BASE + report_bytes[4] if report_bytes[4] < 100 else FALLBACK_YEAR
             month = max(1, min(12, report_bytes[5]))
             day = max(1, min(31, report_bytes[6]))
             hour = min(23, report_bytes[7])
@@ -114,22 +156,26 @@ def parse_session_index_table(report_bytes: bytes) -> List[SessionInfo]:
         return sessions
 
     # Case 2: 0xF0 / 0x7D Multi-Session Index Table
-    if report_bytes[0] in [0xF0, 0x7D]:
+    if report_bytes[0] in _INDEX_TABLE_HEADERS:
         total_sessions = report_bytes[2]
         if total_sessions == 0:
             return sessions
 
         offset = 3
         session_index = 1
-        stride = 8 if (len(report_bytes) - 3) >= (total_sessions * 8) else 6
+        stride = (
+            MULTI_SESSION_LONG_STRIDE
+            if (len(report_bytes) - 3) >= (total_sessions * MULTI_SESSION_LONG_STRIDE)
+            else MULTI_SESSION_SHORT_STRIDE
+        )
         while offset + 4 <= len(report_bytes) and session_index <= max(1, total_sessions):
             user_id = report_bytes[offset]
             session_id = report_bytes[offset + 1] if report_bytes[offset + 1] > 0 else session_index
             record_count = (report_bytes[offset + 2] << 8) | report_bytes[offset + 3]
 
             date_time = None
-            if offset + 8 <= len(report_bytes) and stride >= 8:
-                year = 2000 + report_bytes[offset + 4] if report_bytes[offset + 4] < 100 else 2026
+            if offset + MULTI_SESSION_LONG_STRIDE <= len(report_bytes) and stride >= MULTI_SESSION_LONG_STRIDE:
+                year = YEAR_BASE + report_bytes[offset + 4] if report_bytes[offset + 4] < 100 else FALLBACK_YEAR
                 month = max(1, min(12, report_bytes[offset + 5]))
                 day = max(1, min(31, report_bytes[offset + 6]))
                 hour = min(23, report_bytes[offset + 7])
@@ -153,9 +199,9 @@ def parse_session_index_table(report_bytes: bytes) -> List[SessionInfo]:
 
 def parse_user_id_descriptor(report_bytes: bytes) -> int:
     """Parses User ID from 0xA2 session negotiation or 0xA5 index report payload."""
-    if len(report_bytes) >= 3 and report_bytes[0] in [0xF0, 0x7D]:
+    if len(report_bytes) >= 3 and report_bytes[0] in _INDEX_TABLE_HEADERS:
         user_id = report_bytes[2]
-        return user_id if 0 <= user_id <= 16 else 1
+        return user_id if 0 <= user_id <= MAX_USER_ID else 1
     return 1
 
 
@@ -169,19 +215,23 @@ def parse_ed_data_frames(report_bytes: bytes, base_timestamp: Optional[datetime]
     if base_timestamp is None:
         base_timestamp = datetime.now()
 
-    if len(report_bytes) < 6:
+    if len(report_bytes) < LIVE_SUBCHUNK_LENGTH:
         return datapoints
 
     # 1. Check for 30-byte 0xED 0x04 Subframe
-    if len(report_bytes) >= 30 and report_bytes[0] == 0xED and report_bytes[1] == 0x04:
+    if (
+        len(report_bytes) >= ED_SUBFRAME_LENGTH
+        and report_bytes[0] == ResponseHeader.STORED_DATA
+        and report_bytes[1] == ED_STORED_SUBTYPE
+    ):
         # T-113 #6/#7: a frame that fails its checksum gives nothing (it used to fall through to
         # the live-frame fallback below), and a 0x00 checksum byte is no free pass.
-        if (sum(report_bytes[:29]) & 0x7F) != report_bytes[29]:
+        if calculate_checksum_7bit(report_bytes[:ED_SUBFRAME_PAYLOAD_END]) != report_bytes[ED_SUBFRAME_PAYLOAD_END]:
             return datapoints
         data_type = report_bytes[2]
         flags = report_bytes[7]
         is_spo2 = data_type % 2 == 1  # odd block ids are SpO2, as in the detector (T-113 #8)
-        samples = decode_ed_subframes([report_bytes[:30]], is_spo2=is_spo2, state=state)
+        samples = decode_ed_subframes([report_bytes[:ED_SUBFRAME_LENGTH]], is_spo2=is_spo2, state=state)
         for sample in samples:
             datapoints.append(DataPoint(
                 timestamp=base_timestamp,
@@ -194,15 +244,15 @@ def parse_ed_data_frames(report_bytes: bytes, base_timestamp: Optional[datetime]
 
     # 2. Legacy / 6-byte sub-chunk parsing fallback
     index = 0
-    while index + 6 <= len(report_bytes):
+    while index + LIVE_SUBCHUNK_LENGTH <= len(report_bytes):
         header = report_bytes[index]
-        if header in [0xED, 0xEB]:
+        if header in _DATA_FRAME_HEADERS:
             ppg_wave = report_bytes[index + 2]
             heart_rate = report_bytes[index + 3]
             flags = report_bytes[index + 4]
             spo2 = report_bytes[index + 5]
 
-            if 30 <= spo2 <= 100 and 25 <= heart_rate <= 250:
+            if SPO2_MIN_LIVE <= spo2 <= SPO2_MAX and HEART_RATE_MIN_LIVE <= heart_rate <= HEART_RATE_MAX:
                 datapoints.append(DataPoint(
                     timestamp=base_timestamp,
                     spo2=spo2,
@@ -210,7 +260,7 @@ def parse_ed_data_frames(report_bytes: bytes, base_timestamp: Optional[datetime]
                     ppg_wave=ppg_wave,
                     status_flags=flags
                 ))
-            index += 6
+            index += LIVE_SUBCHUNK_LENGTH
         else:
             index += 1
 
