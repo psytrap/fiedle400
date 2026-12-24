@@ -13,6 +13,8 @@ from ..protocol import (
 )
 from .buffer import SerialByteStreamBuffer
 
+_SINGLE_BYTE_SYNC_HEADERS = (0xF2, 0xEC, 0x81, 0xFE, 0xF1, 0x8E, 0x9E)
+
 
 class SerialPacketDetector:
     """Signature-based packet detector and stream decoder."""
@@ -34,6 +36,301 @@ class SerialPacketDetector:
         cls.last_sequence = None
         cls.sample_index = 0
 
+    @staticmethod
+    def _decode_command_ack(chunk: bytes, base_timestamp: datetime) -> DecodedPacket:
+        """Decodes a 2-byte COMMAND_ACK frame (0xF0 0x70)."""
+        return DecodedPacket(
+            packet_type="COMMAND_ACK",
+            timestamp=base_timestamp,
+            status_text="ack_success",
+            raw_payload=bytes(chunk),
+        )
+
+    @staticmethod
+    def _decode_rtc_response(chunk: bytes, base_timestamp: datetime) -> DecodedPacket:
+        """Decodes an 8-byte clock reply (0xF2; last byte is checksum).
+
+        Every recording shows the same bytes (PROTOCOL.md §3.3), so no time is decoded.
+        """
+        return DecodedPacket(
+            packet_type="RTC_RESPONSE",
+            timestamp=base_timestamp,
+            status_text="ok",
+            raw_payload=bytes(chunk),
+        )
+
+    @staticmethod
+    def _decode_session_index(chunk: bytes, base_timestamp: datetime) -> List[DecodedPacket]:
+        """Decodes a 16-byte Session Index Report (0xEC)."""
+        sessions = Parsers.parse_session_index(chunk)
+        return [
+            DecodedPacket(
+                packet_type="SESSION_INDEX",
+                timestamp=session.timestamp or base_timestamp,
+                session_info=session,
+                status_text="ok",
+                raw_payload=bytes(chunk),
+            )
+            for session in sessions
+        ]
+
+    @staticmethod
+    def _decode_live_stream(chunk: bytes, base_timestamp: datetime) -> DecodedPacket:
+        """Decodes a 6-byte live streaming sub-chunk (0xEB)."""
+        ppg_wave = chunk[2]
+        heart_rate = chunk[3]
+        flags = chunk[4]
+        spo2 = chunk[5]
+
+        spo2_valid = 30 <= spo2 <= 100
+        heart_rate_valid = 25 <= heart_rate <= 250
+        status_text = decode_status_flags(flags)
+
+        return DecodedPacket(
+            packet_type="LIVE_STREAM",
+            timestamp=base_timestamp,  # live frames come many per second; no time is decoded
+            spo2=spo2 if spo2_valid else None,
+            heart_rate=heart_rate if heart_rate_valid else None,
+            ppg_wave=ppg_wave,
+            status_flags=flags,
+            status_text=status_text,
+            raw_payload=bytes(chunk),
+        )
+
+    @staticmethod
+    def _decode_device_info(chunk: bytes, base_timestamp: datetime) -> Optional[DecodedPacket]:
+        """Decodes a 16-byte Device Info Response (0x81 / 0xFE / 0xF1 / 0xF0 non-ACK)."""
+        device_info = Parsers.parse_device_info(chunk)
+        if not (device_info.firmware_version or device_info.serial_number):
+            return None  # T-113 #1: consumed even when it holds nothing
+        return DecodedPacket(
+            packet_type="DEVICE_INFO",
+            timestamp=base_timestamp,
+            device_info=device_info,
+            raw_payload=bytes(chunk),
+        )
+
+    @staticmethod
+    def _decode_serial_profile(chunk: bytes, base_timestamp: datetime) -> Optional[DecodedPacket]:
+        """Decodes a 16-byte Serial Number / User Profile Response (0x8E)."""
+        serial_number, user_profile = Parsers.parse_serial(chunk)
+        if not (serial_number or user_profile):
+            return None
+        return DecodedPacket(
+            packet_type="SERIAL_PROFILE",
+            timestamp=base_timestamp,
+            device_info=DeviceInfo(serial_number=serial_number, user_profile=user_profile),
+            raw_payload=bytes(chunk),
+        )
+
+    @staticmethod
+    def _decode_geometry_info(chunk: bytes, base_timestamp: datetime) -> Optional[DecodedPacket]:
+        """Decodes a 16-byte Storage Architecture Geometry Response (0x9E)."""
+        geometry = Parsers.parse_geometry(chunk)
+        if not geometry:
+            return None
+        return DecodedPacket(
+            packet_type="GEOMETRY_INFO",
+            timestamp=base_timestamp,
+            device_info=DeviceInfo(flash_geometry=geometry),
+            raw_payload=bytes(chunk),
+        )
+
+    @staticmethod
+    def _is_flash_sentinel(chunk: bytes, block_id: int, sequence: int) -> bool:
+        """Returns True for an uninitialized flash sentinel (block_id=0, sequence=0, 0x7F fill)."""
+        return block_id == 0x00 and sequence == 0x00 and chunk[5] == 0x7F and chunk[9] == 0x7F
+
+    @staticmethod
+    def _is_series_payload(unmasked: bytearray, has_active_series: bool) -> bool:
+        """Returns True when an unmasked 0xED 0x04 payload carries delta-nibble time-series data."""
+        # A time-series frame carries delta-nibble data, or ends with the 0xFF 0xFF
+        # terminator that pads the short final frame of a reply. Byte 7 is the third MSB
+        # mask (PROTOCOL.md 3.5), not a status field, so it must not decide this.
+        # T-113 #2 (fixed with T-112's long-recording test): a frame that continues a
+        # series whose base is already set is series data even when every delta is 0
+        # (steady readings); the content check below used to send it down the
+        # single-sample path, losing up to 42 samples.
+        return (
+            has_active_series
+            or (len(unmasked) > 0 and (unmasked[0] & 0xF0 == 0xF0))
+            or (sum(1 for byte in unmasked if (byte & 0x7F) not in (0x00, 0x7F)) >= 4)
+            or any(unmasked[i] == 0xFF and unmasked[i + 1] == 0xFF for i in range(len(unmasked) - 1))
+        )
+
+    @classmethod
+    def _decode_series_subframe(
+        cls,
+        chunk: bytes,
+        base_timestamp: datetime,
+        block_id: int,
+        sequence: int,
+        is_spo2_block: bool,
+        sequence_gap: bool,
+        expected_sequence: Optional[int],
+    ) -> List[DecodedPacket]:
+        """Decodes a delta-nibble time-series subframe, updating carried series state."""
+        # The shared delta-nibble decoder (T-113 #13), with this detector's carried
+        # base value. Out-of-range readings come back as None: the stream's
+        # finger-out marker (SpO2 0x7F = 127, pulse 0xFF = 255).
+        state = {"base_value": cls.base_value, "pending_split": cls.pending_split}
+        values = decode_ed_subframes([chunk], is_spo2=is_spo2_block, state=state)
+        cls.base_value, cls.pending_split = state["base_value"], state["pending_split"]
+
+        packets: List[DecodedPacket] = []
+        for value in values:
+            packets.append(DecodedPacket(
+                packet_type="STORED_BLOCK",
+                timestamp=base_timestamp + timedelta(seconds=cls.sample_index),
+                spo2=value if is_spo2_block else None,
+                heart_rate=value if not is_spo2_block else None,
+                ppg_wave=0,
+                status_flags=0,
+                status_text="ok" if value is not None else "probe-out",
+                raw_payload=bytes(chunk),
+                block_id=block_id,
+                sequence=sequence,
+                sequence_gap=sequence_gap,
+                expected_sequence=expected_sequence,
+                invalid_sample=value is None,
+            ))
+            cls.sample_index += 1
+        return packets
+
+    @classmethod
+    def _decode_legacy_subframe(
+        cls,
+        chunk: bytes,
+        base_timestamp: datetime,
+        block_id: int,
+        sequence: int,
+        flags: int,
+        sequence_gap: bool,
+        expected_sequence: Optional[int],
+    ) -> DecodedPacket:
+        """Fallback decoder for single-sample header / legacy stored subframes."""
+        status_text = decode_status_flags(flags)
+        is_probe_out = bool(flags & 0x10) or (flags & 0x0F == 0x0F)
+
+        if sequence == 0:
+            spo2_value = (chunk[5] - 18) if (48 <= chunk[5] <= 118 and not is_probe_out) else None
+            heart_rate_value = (chunk[9] - 56) if (81 <= chunk[9] <= 306) else None
+            ppg_wave = 0
+        else:
+            spo2_value = None
+            heart_rate_value = None
+            ppg_wave = (chunk[8] << 4) | (chunk[9] >> 4)
+
+        spo2_valid = spo2_value is not None and 30 <= spo2_value <= 100
+        heart_rate_valid = heart_rate_value is not None and 25 <= heart_rate_value <= 250
+
+        packet = DecodedPacket(
+            packet_type="STORED_BLOCK",
+            timestamp=base_timestamp + timedelta(seconds=cls.sample_index),
+            spo2=spo2_value if spo2_valid else None,
+            heart_rate=heart_rate_value if heart_rate_valid else None,
+            ppg_wave=ppg_wave,
+            status_flags=flags,
+            status_text=status_text,
+            raw_payload=bytes(chunk),
+            block_id=block_id,
+            sequence=sequence,
+            sequence_gap=sequence_gap,
+            expected_sequence=expected_sequence,
+        )
+        cls.sample_index += 1
+        return packet
+
+    @classmethod
+    def _decode_stored_subframe(cls, chunk: bytes, base_timestamp: datetime) -> List[DecodedPacket]:
+        """Decodes one 30-byte 0xED 0x04 stored download subframe."""
+        block_id = chunk[2]
+        sequence = chunk[3] | (chunk[4] << 7)  # 14 bits (PROTOCOL.md 3.5, T-113 #3)
+        flags = chunk[7]  # legacy single-sample frames only; for series frames byte 7 is mask m2
+
+        if cls._is_flash_sentinel(chunk, block_id, sequence):
+            return [DecodedPacket(
+                packet_type="FLASH_SENTINEL",
+                timestamp=base_timestamp,
+                status_flags=0x7F,
+                status_text="flash-sentinel",
+                raw_payload=bytes(chunk),
+                block_id=block_id,
+                sequence=sequence,
+            )]
+
+        # Sequence gap validation
+        sequence_gap = False
+        expected_sequence = None
+        if cls.last_block_id == block_id and cls.last_sequence is not None:
+            expected_next_sequence = cls.last_sequence + 1
+            if sequence != expected_next_sequence:
+                sequence_gap = True
+                expected_sequence = expected_next_sequence
+
+        cls.last_block_id = block_id
+        cls.last_sequence = sequence
+
+        # 7-bit MSB unmasking of bytes 8..28 using mask bytes 5..7
+        unmasked = unmask_subframe_msb(chunk)
+
+        is_spo2_block = block_id in (1, 3, 5, 7) or block_id % 2 == 1
+        if cls.last_block_type != is_spo2_block:
+            cls.base_value = None
+            cls.pending_split = None
+            cls.last_block_type = is_spo2_block
+            cls.sample_index = 0
+
+        has_active_series = cls.base_value is not None or cls.pending_split is not None
+        has_series_payload = cls._is_series_payload(unmasked, has_active_series)
+
+        if has_series_payload and (sum(chunk[:29]) & 0x7F) != chunk[29]:
+            # Every real stored frame ends with the 7-bit sum of its first 29 bytes
+            # (PROTOCOL.md 3.5): a mismatch means bytes were corrupted, so none are trusted.
+            return [DecodedPacket(
+                packet_type="CORRUPT_FRAME",
+                timestamp=base_timestamp,
+                status_text="bad-checksum",
+                raw_payload=bytes(chunk),
+                block_id=block_id,
+                sequence=sequence,
+                sequence_gap=sequence_gap,
+                expected_sequence=expected_sequence,
+            )]
+
+        if has_series_payload:
+            return cls._decode_series_subframe(
+                chunk, base_timestamp, block_id, sequence,
+                is_spo2_block, sequence_gap, expected_sequence,
+            )
+
+        return [cls._decode_legacy_subframe(
+            chunk, base_timestamp, block_id, sequence,
+            flags, sequence_gap, expected_sequence,
+        )]
+
+    @staticmethod
+    def _resync_buffer(stream_buffer: SerialByteStreamBuffer) -> None:
+        """Scans forward past unrecognized bytes to the next candidate frame header."""
+        buffer = stream_buffer._buffer
+        next_sync_index = -1
+        for index in range(1, len(buffer)):
+            byte = buffer[index]
+            if byte == 0xED and (index + 1 >= len(buffer) or buffer[index + 1] == 0x04):
+                next_sync_index = index
+                break
+            if byte == 0xEB:
+                next_sync_index = index
+                break
+            if byte == 0xF0 and (index + 1 >= len(buffer) or buffer[index + 1] == 0x70):
+                next_sync_index = index
+                break
+            if byte in _SINGLE_BYTE_SYNC_HEADERS:
+                next_sync_index = index
+                break
+
+        stream_buffer.consume(next_sync_index if next_sync_index > 0 else 1)
+
     @classmethod
     def detect_and_decode_stream(
         cls,
@@ -48,279 +345,72 @@ class SerialPacketDetector:
         buffer = stream_buffer._buffer
 
         while len(buffer) > 0:
-            # 1. Check for COMMAND_ACK (0xF0 0x70)
-            if len(buffer) >= 2 and buffer[0] == 0xF0 and buffer[1] == 0x70:
-                chunk = stream_buffer.consume(2)
-                events.append(DecodedPacket(
-                    packet_type="COMMAND_ACK",
-                    timestamp=base_timestamp,
-                    status_text="ack_success",
-                    raw_payload=bytes(chunk),
-                ))
+            header = buffer[0]
+
+            # 1. COMMAND_ACK (0xF0 0x70, 2 B)
+            if len(buffer) >= 2 and header == 0xF0 and buffer[1] == 0x70:
+                events.append(cls._decode_command_ack(stream_buffer.consume(2), base_timestamp))
                 continue
 
-            # 2. Check for the clock reply (0xF2). 8 bytes, the last is the checksum.
-            # Every recording shows the same bytes (PROTOCOL.md §3.3), so no time is decoded.
-            if buffer[0] == 0xF2:
+            # 2. Clock reply (0xF2, 8 B)
+            if header == 0xF2:
                 if len(buffer) < 8:
-                    break  # Wait for remaining bytes in next report
-                chunk = stream_buffer.consume(8)
-                events.append(DecodedPacket(
-                    packet_type="RTC_RESPONSE",
-                    timestamp=base_timestamp,
-                    status_text="ok",
-                    raw_payload=bytes(chunk),
-                ))
+                    break
+                events.append(cls._decode_rtc_response(stream_buffer.consume(8), base_timestamp))
                 continue
 
-            # 3. Check for Session Index Report (0xEC)
-            if buffer[0] == 0xEC:
+            # 3. Session Index Report (0xEC, 16 B)
+            if header == 0xEC:
                 if len(buffer) < 16:
-                    break  # Wait for remaining bytes in next report
-                chunk = stream_buffer.consume(16)
-                sessions = Parsers.parse_session_index(chunk)
-                for session in sessions:
-                    events.append(DecodedPacket(
-                        packet_type="SESSION_INDEX",
-                        timestamp=session.timestamp or base_timestamp,
-                        session_info=session,
-                        status_text="ok",
-                        raw_payload=bytes(chunk),
-                    ))
+                    break
+                events.extend(cls._decode_session_index(stream_buffer.consume(16), base_timestamp))
                 continue
 
-            # 4. Check for Stored Download Sub-chunk (0xED 0x04)
-            if buffer[0] == 0xED:
+            # 4. Stored Download Sub-chunk (0xED 0x04, 30 B)
+            if header == 0xED:
                 if len(buffer) < 2:
-                    break  # Wait for 0x04 byte in next report
+                    break
                 if buffer[1] == 0x04:
                     if len(buffer) < 30:
-                        break  # Wait for full 30-byte sub-chunk stream unit
-                    chunk = stream_buffer.consume(30)
-                    block_id = chunk[2]
-                    sequence = chunk[3] | (chunk[4] << 7)  # 14 bits (PROTOCOL.md 3.5, T-113 #3)
-                    flags    = chunk[7]   # legacy single-sample frames only; for series frames byte 7 is mask m2
-
-                    # Flash sentinel: block_id=0, seq=0, uninitialized flash bytes (0x7F)
-                    if block_id == 0x00 and sequence == 0x00 and chunk[5] == 0x7F and chunk[9] == 0x7F:
-                        events.append(DecodedPacket(
-                            packet_type="FLASH_SENTINEL",
-                            timestamp=base_timestamp,
-                            status_flags=0x7F,
-                            status_text="flash-sentinel",
-                            raw_payload=bytes(chunk),
-                            block_id=block_id,
-                            sequence=sequence,
-                        ))
-                        continue
-
-                    # Sequence gap validation
-                    sequence_gap = False
-                    expected_sequence = None
-                    if cls.last_block_id == block_id and cls.last_sequence is not None:
-                        expected_next_sequence = cls.last_sequence + 1
-                        if sequence != expected_next_sequence:
-                            sequence_gap = True
-                            expected_sequence = expected_next_sequence
-
-                    cls.last_block_id = block_id
-                    cls.last_sequence = sequence
-
-                    # 7-bit MSB unmasking of bytes 8..28 using mask bytes 5..7
-                    unmasked = unmask_subframe_msb(chunk)
-
-                    is_spo2_block = (block_id in (1, 3, 5, 7) or block_id % 2 == 1)
-                    if cls.last_block_type != is_spo2_block:
-                        cls.base_value = None
-                        cls.pending_split = None
-                        cls.last_block_type = is_spo2_block
-                        cls.sample_index = 0
-
-                    # A time-series frame carries delta-nibble data, or ends with the 0xFF 0xFF
-                    # terminator that pads the short final frame of a reply. Byte 7 is the third MSB
-                    # mask (PROTOCOL.md 3.5), not a status field, so it must not decide this.
-                    # T-113 #2 (fixed with T-112's long-recording test): a frame that continues a
-                    # series whose base is already set is series data even when every delta is 0
-                    # (steady readings); the content check below used to send it down the
-                    # single-sample path, losing up to 42 samples.
-                    has_series_payload = (
-                        cls.base_value is not None or cls.pending_split is not None
-                    ) or (
-                        len(unmasked) > 0 and (unmasked[0] & 0xF0 == 0xF0)
-                    ) or (
-                        sum(1 for byte in unmasked if (byte & 0x7F) not in (0x00, 0x7F)) >= 4
-                    ) or any(unmasked[i] == 0xFF and unmasked[i + 1] == 0xFF for i in range(len(unmasked) - 1))
-
-                    if has_series_payload and (sum(chunk[:29]) & 0x7F) != chunk[29]:
-                        # Every real stored frame ends with the 7-bit sum of its first 29 bytes
-                        # (PROTOCOL.md 3.5): a mismatch means bytes were corrupted, so none are trusted.
-                        events.append(DecodedPacket(
-                            packet_type="CORRUPT_FRAME",
-                            timestamp=base_timestamp,
-                            status_text="bad-checksum",
-                            raw_payload=bytes(chunk),
-                            block_id=block_id,
-                            sequence=sequence,
-                            sequence_gap=sequence_gap,
-                            expected_sequence=expected_sequence,
-                        ))
-                        continue
-
-                    if not has_series_payload:
-                        status_text = decode_status_flags(flags)
-                        is_probe_out = bool(flags & 0x10) or (flags & 0x0F == 0x0F)
-                    else:
-                        flags = 0
-                        status_text = "ok"
-                        is_probe_out = False
-
-                    if has_series_payload:
-                        # The shared delta-nibble decoder (T-113 #13), with this detector's carried
-                        # base value. Out-of-range readings come back as None: the stream's
-                        # finger-out marker (SpO2 0x7F = 127, pulse 0xFF = 255).
-                        state = {"base_value": cls.base_value, "pending_split": cls.pending_split}
-                        values = decode_ed_subframes([chunk], is_spo2=is_spo2_block, state=state)
-                        cls.base_value, cls.pending_split = state["base_value"], state["pending_split"]
-                        for value in values:
-                            events.append(DecodedPacket(
-                                packet_type="STORED_BLOCK",
-                                timestamp=base_timestamp + timedelta(seconds=cls.sample_index),
-                                spo2=value if is_spo2_block else None,
-                                heart_rate=value if not is_spo2_block else None,
-                                ppg_wave=0,
-                                status_flags=flags,
-                                status_text="ok" if value is not None else "probe-out",
-                                raw_payload=bytes(chunk),
-                                block_id=block_id,
-                                sequence=sequence,
-                                sequence_gap=sequence_gap,
-                                expected_sequence=expected_sequence,
-                                invalid_sample=value is None,
-                            ))
-                            cls.sample_index += 1
-                    else:
-                        # Fallback for single-sample header / legacy sub-chunks
-                        if sequence == 0:
-                            spo2_value = (chunk[5] - 18) if (48 <= chunk[5] <= 118 and not is_probe_out) else None
-                            heart_rate_value   = (chunk[9] - 56) if (81 <= chunk[9] <= 306) else None
-                            ppg_wave = 0
-                        else:
-                            spo2_value = None
-                            heart_rate_value   = None
-                            ppg_wave = (chunk[8] << 4) | (chunk[9] >> 4)
-
-                        spo2_valid = spo2_value is not None and 30 <= spo2_value <= 100
-                        heart_rate_valid   = heart_rate_value   is not None and 25 <= heart_rate_value   <= 250
-
-                        events.append(DecodedPacket(
-                            packet_type="STORED_BLOCK",
-                            timestamp=base_timestamp + timedelta(seconds=cls.sample_index),
-                            spo2=spo2_value if spo2_valid else None,
-                            heart_rate=heart_rate_value if heart_rate_valid else None,
-                            ppg_wave=ppg_wave,
-                            status_flags=flags,
-                            status_text=status_text,
-                            raw_payload=bytes(chunk),
-                            block_id=block_id,
-                            sequence=sequence,
-                            sequence_gap=sequence_gap,
-                            expected_sequence=expected_sequence,
-                        ))
-                        cls.sample_index += 1
+                        break
+                    events.extend(cls._decode_stored_subframe(stream_buffer.consume(30), base_timestamp))
                     continue
 
-            # 5. Check for Live Streaming Sub-chunk (0xEB)
-            if buffer[0] == 0xEB:
+            # 5. Live Streaming Sub-chunk (0xEB, 6 B)
+            if header == 0xEB:
                 if len(buffer) < 6:
-                    break  # Sub-chunk straddles boundary
-                chunk = stream_buffer.consume(6)
-                ppg_wave = chunk[2]
-                heart_rate = chunk[3]
-                flags = chunk[4]
-                spo2 = chunk[5]
-
-                spo2_valid = 30 <= spo2 <= 100
-                heart_rate_valid = 25 <= heart_rate <= 250
-                status_text = decode_status_flags(flags)
-
-                events.append(DecodedPacket(
-                    packet_type="LIVE_STREAM",
-                    timestamp=base_timestamp,  # live frames come many per second; no time is decoded
-                    spo2=spo2 if spo2_valid else None,
-                    heart_rate=heart_rate if heart_rate_valid else None,
-                    ppg_wave=ppg_wave,
-                    status_flags=flags,
-                    status_text=status_text,
-                    raw_payload=bytes(chunk),
-                ))
+                    break
+                events.append(cls._decode_live_stream(stream_buffer.consume(6), base_timestamp))
                 continue
 
-            # 6. Check for Device Info Response (0x81 / 0xFE / 0xF1 / 0xF0 non-ACK)
-            if buffer[0] in [0x81, 0xFE, 0xF1, 0xF0]:
+            # 6. Device Info Response (0x81 / 0xFE / 0xF1 / 0xF0 non-ACK, 16 B)
+            if header in (0x81, 0xFE, 0xF1, 0xF0):
                 if len(buffer) < 16:
                     break
-                chunk = stream_buffer.consume(16)
-                device_info = Parsers.parse_device_info(chunk)
-                if device_info.firmware_version or device_info.serial_number:
-                    events.append(DecodedPacket(
-                        packet_type="DEVICE_INFO",
-                        timestamp=base_timestamp,
-                        device_info=device_info,
-                        raw_payload=bytes(chunk),
-                    ))
-                continue  # T-113 #1: consumed even when it holds nothing
-
-            # 7. Check for Serial Number / User Profile Response (0x8E)
-            if buffer[0] == 0x8E:
-                if len(buffer) < 16:
-                    break
-                chunk = stream_buffer.consume(16)
-                serial_number, user_profile = Parsers.parse_serial(chunk)
-                if serial_number or user_profile:
-                    events.append(DecodedPacket(
-                        packet_type="SERIAL_PROFILE",
-                        timestamp=base_timestamp,
-                        device_info=DeviceInfo(serial_number=serial_number, user_profile=user_profile),
-                        raw_payload=bytes(chunk),
-                    ))
+                packet = cls._decode_device_info(stream_buffer.consume(16), base_timestamp)
+                if packet is not None:
+                    events.append(packet)
                 continue
 
-            # 8. Check for Storage Architecture Geometry Response (0x9E)
-            if buffer[0] == 0x9E:
+            # 7. Serial Number / User Profile Response (0x8E, 16 B)
+            if header == 0x8E:
                 if len(buffer) < 16:
                     break
-                chunk = stream_buffer.consume(16)
-                geometry = Parsers.parse_geometry(chunk)
-                if geometry:
-                    events.append(DecodedPacket(
-                        packet_type="GEOMETRY_INFO",
-                        timestamp=base_timestamp,
-                        device_info=DeviceInfo(flash_geometry=geometry),
-                        raw_payload=bytes(chunk),
-                    ))
+                packet = cls._decode_serial_profile(stream_buffer.consume(16), base_timestamp)
+                if packet is not None:
+                    events.append(packet)
                 continue
 
-            # Skip / resynchronize: Scan forward for next candidate header byte
-            next_sync_index = -1
-            for index in range(1, len(buffer)):
-                byte = buffer[index]
-                if byte == 0xED and (index + 1 >= len(buffer) or buffer[index + 1] == 0x04):
-                    next_sync_index = index
+            # 8. Storage Architecture Geometry Response (0x9E, 16 B)
+            if header == 0x9E:
+                if len(buffer) < 16:
                     break
-                if byte == 0xEB:
-                    next_sync_index = index
-                    break
-                if byte == 0xF0 and (index + 1 >= len(buffer) or buffer[index + 1] == 0x70):
-                    next_sync_index = index
-                    break
-                if byte in [0xF2, 0xEC, 0x81, 0xFE, 0xF1, 0x8E, 0x9E]:
-                    next_sync_index = index
-                    break
+                packet = cls._decode_geometry_info(stream_buffer.consume(16), base_timestamp)
+                if packet is not None:
+                    events.append(packet)
+                continue
 
-            if next_sync_index > 0:
-                stream_buffer.consume(next_sync_index)
-            else:
-                stream_buffer.consume(1)
+            cls._resync_buffer(stream_buffer)
 
         return events
 
