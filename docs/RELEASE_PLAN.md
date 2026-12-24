@@ -70,7 +70,7 @@ git push                                                                        
 | **D1 Code signing** | Unsigned binaries | Release notes document Windows SmartScreen, macOS `xattr -d com.apple.quarantine`, and SHA-256 verification. |
 | **D2 macOS verification** | CI-only gate | No local Mac hardware; [tests.yml](../.github/workflows/tests.yml) (`macos-latest`) plus [build-release.yml](../.github/workflows/build-release.yml) smoke test and `quarantine-macos` job are the sole gates. |
 | **D3 Python & OS floors** | Python `3.11+` | Enforced via `pyproject.toml`; Linux binaries build on `ubuntu-22.04` (glibc `2.35+`). |
-| **D4 Windows floor & cadence** | Windows `8.1+` x64 | Stock HID driver (no Zadig). CI runs mock/simulator tests (`FakeHidDevice`) on every push; real-hardware `G5`/`G6` run on a physical Windows machine at release candidates only. |
+| **D4 Windows floor & cadence** | Windows `8.1+` x64 | Stock HID driver (no Zadig). CI runs mock/simulator tests (`FakeHidDevice`) on every push; real-hardware `G5`/`G6` run on a physical Windows machine at release candidates only (see [WINDOWS_TESTING.md](WINDOWS_TESTING.md)). |
 
 ### 3b. Open Findings
 

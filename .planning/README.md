@@ -8,7 +8,6 @@
 - **HTML viewer features & architecture:** `P023`, `P024`, `P045`, `P056`, `P058`, `P060`, `P067`, `P069`, `P076`
 - **Manual-mode & erase protocol:** `P072`, `P073`, `P074`, `P082`, `P085`
 - **SpO2 Assistant validation & decode coverage:** `P021`, `P035`, `P070`
-- **Release / CI infra debt:** `P053`
 - **Process & docs:** `P059`, `P107`
 - **Codebase cleanup:** `P140`
 - **Other PO-x00 models:** `P102`
@@ -23,7 +22,6 @@
 | [P024](P024-viewer-settings-export-and-adjustable-parameters.md) | Viewer export/save settings button |
 | [P035](P035-validate-pulse-events-and-basal-spo2-in-spo2-assistant.md) | Validate the decoded pulse-rate events and Basal SpO2 rule in SpO2 Assistant |
 | [P045](P045-pulse-max-time-and-sentinel-index-quirks.md) | Pulse row reads the wrong channel's max_time; a sentinel-index quirk is shared by both implementations |
-| [P053](P053-document-windows-local-test-procedure.md) | Document the local Windows test-execution procedure |
 | [P056](P056-html-viewer-comment-field.md) | Comment field in the HTML viewer |
 | [P058](P058-html-viewer-username-display-and-edit.md) | Show and edit a username in the HTML viewer |
 | [P059](P059-funding-license-for-additional-devices.md) | A "coffee/beer" license + funding note -- money for additional test devices |
