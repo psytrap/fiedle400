@@ -10,11 +10,11 @@ mode, no file formats). Each claim carries its evidence:
 
 - **Src**: OSCAR source, `oscar/SleepLib/loader_plugins/cms50_loader.cpp`, `cms50f37_loader.cpp` and
   `oscar/SleepLib/serialoximeter.cpp` (gitlab.com/CrimsonNape/OSCAR-code, master, fetched 2026-10-29)
-- **RE**: static analysis of `archive/bruteforce/SpO2.exe` (SpO2 Assistant, file version 3.1.0.4)
+- **RE**: static analysis of `SpO2.exe` (SpO2 Assistant, file version 3.1.0.4, local archive)
 - **Cap**: PO-400 captures and traces in this repo (`analysis/`, `archive/`, `tests/fixtures/`)
 - **Wire**: two third-party serial captures of a CMS50F with firmware 3.7, one with SpO2 Assistant
   2.x and one with SpO2 Review (SleepyHead bug #207, 2014; copies and a decoder in
-  `archive/capture/cms50f37-2014/`, not in git)
+  the local archive, not in git)
 - **Forum**: a forum or blog report (links in §7), not checked by anyone on the project
 - **Inferred**: concluded from the above, not seen directly
 
@@ -51,7 +51,7 @@ mode, no file formats). Each claim carries its evidence:
      answers `F0 70` and every reply header has bit 7 set.
 2. **`PROTOCOL.md` §3.12's `A5`/`A6` "serial-stream" commands are B's** "get session start time" and "get session
    data" (Src). `SpO2.exe` never sends `A5`; the PO-400 does not answer either (sweep,
-   `archive/bruteforce/sweep_results.dump`).
+   `sweep_results.dump`, local archive).
 3. **Whether the PO-400 firmware also understands B is unknown.** The sweep sent only `81 8E 94 9B 9C
    9E A5 A6 A7 AD` with the `7D 81` prefix. A local read-only check on a PO-400 would be `7D 81 A8`
    (model) and `7D 81 A9` (vendor). Never send B's `AE` (erase) or `AA` (listed as
@@ -132,7 +132,7 @@ mode, no file formats). Each claim carries its evidence:
    confirmed either way.
 8. **"Smart Device Assistant" is a separate, newer program from "SpO2 Assistant"** (Wiki, Forum):
    version 3.1.0.1, index code `01GS4016`, released for post-v3.7 CMS50F/H/I hardware (protocol
-   B) that OSCAR cannot import directly. Not the same software RE analysed `archive/bruteforce/SpO2.exe`
+   B) that OSCAR cannot import directly. Not the same software RE analysed `SpO2.exe`
    (SpO2 Assistant 3.1.0.4) above; not obtained or analysed by this project.
 9. **Protocol B is now vendor-documented, not just reverse-engineered** (2026-11-04). Contec's own
    "Communication Protocol of Pulse Oximeter V7.0" (dated 2010-07-08) is published in a GitHub
@@ -259,7 +259,7 @@ Not planned (scope above). For the record:
 
 ## 6. Protocol B on the wire (CMS50F 3.7, 2014 capture)
 
-Decoded from `COM3_SPo2Assistant.spm` (Wire; `archive/capture/cms50f37-2014/`). Every request is
+Decoded from `COM3_SPo2Assistant.spm` (Wire; 2014 CMS50F 3.7 capture, local archive). Every request is
 `7D 81 [op] 80 80 80 80 80 80` (user and session index 0). Replies are shown as code, then the data
 bytes with bit 7 already restored from the second byte.
 

@@ -3,7 +3,7 @@
 A PO-400 switched to Manual recording mode keeps one recording, read with its own commands
 instead of 0x9C/0x9D. Layouts follow SpO2 Assistant's handlers (SpO2.exe: header parser
 0x4e92ac, SpO2 subframe decoder 0x4e9440, pulse 0x4e97ce, download dialog cases 0x4b6c46 /
-0x4b75c6) and the capture archive/capture/bum400_20261015_194301.pcap.
+0x4b75c6) and the capture bum400_20261015_194301.pcap (local archive).
 """
 
 from collections.abc import Iterable

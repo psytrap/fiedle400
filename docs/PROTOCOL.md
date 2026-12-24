@@ -404,8 +404,8 @@ download works after both, so the difference has no visible effect so far.
 > 2026-10-15).
 >
 > **Long recording & offset-byte probe (`P118`, 2026-12-24, real PO-400 Session #2, `20,175` samples /
-> `5h 36m 15s`, `archive/capture/po400-long-20261224.trace.json` and
-> `archive/capture/po400-long-offsets-20261224.trace.json`).**
+> `5h 36m 15s`, `po400-long-20261224.trace.json` and
+> `po400-long-offsets-20261224.trace.json` in the local archive).**
 > - **Single-reply length:** `9D 04` at offset `0` returned all `20,175` samples (`483` `0xED` frames,
 >   `seqs 0..482`, `227` 64-byte reports) in **one** reply for both SpO2 and Pulse. Any per-reply
 >   device limit is therefore `>= 20,175` samples.
@@ -682,7 +682,7 @@ Delete User and Delete All.
 automatic delete-all, after the last `9D 04` page request. (`fiedle400` deliberately does not:
 `download` never erases, and erasing is always a step the user confirms; T-038.)
 
-| Capture (`archive/capture/`, `analysis/`) | Date | Headers (user, entry: start) | Ends with `9D 7F 7F 7F 7F` |
+| Capture (local archive, `analysis/`) | Date | Headers (user, entry: start) | Ends with `9D 7F 7F 7F 7F` |
 | :--- | :--- | :--- | :--- |
 | `bum400.pcapng` | 09-03 07:29 | 1,1: 09-02 22:32; 1,2: 09-03 01:14 | yes, after downloading both |
 | `bum400__2.pcapng` | 09-03 ~08:59 | 1,1: 09-03 08:12 | no (no download) |
@@ -855,7 +855,7 @@ The pulse decoder accepts a first value of `0x7F` (127 bpm), so the all-`0x7F` s
 to noise for pulse (127, 134, invalid, 6, ...: `0xFF + 7` wraps to 6). `fiedle400` therefore
 keeps a pulse value only where the SpO2 sample of the same second is valid.
 
-**Reference capture: `archive/capture/bum400_20261015_194301.pcap`** (psytrap, 2026-10-15
+**Reference capture: `bum400_20261015_194301.pcap`** (psytrap, 2026-10-15
 19:43, SpO2 Assistant downloading one manual recording; added to the archive 2026-10-21, not in
 git). The whole exchange, after the `8F 04` / `9A` traffic of the open dialog:
 
@@ -968,8 +968,8 @@ SpO2.exe's own Delete exists -- T-073).
 ### 3.15 Reverse-engineering `SpO2.exe` -- what works, what does not
 
 Notes from the Manual-mode investigation, so the next person does not repeat
-the dead ends. The local reference copy is `archive/bruteforce/SpO2.exe`
-(gitignored): PE32, build timestamp 2025-03-13, 3301376 bytes, md5
+the dead ends. The local reference copy is `SpO2.exe` (local archive,
+gitignored): PE32, build timestamp 2025-03-13, 3301376 bytes, md5
 `83d0b266626c1d7fa17a7a90c8ca13d9`.
 
 **Check the build first.** There are at least three SpO2.exe builds in
@@ -1068,7 +1068,7 @@ For the exhaustive specification, byte offsets, and reference code, see **[SPO2_
 
 ## 5. Other devices in `SpO2.exe` (T-100)
 
-Static analysis of `archive/bruteforce/SpO2.exe` (2026-10-29), not confirmed on any device but
+Static analysis of `SpO2.exe` (local archive, 2026-10-29), not confirmed on any device but
 the PO-400. It answers how SpO2 Assistant talks to models other than the PO-400 (T-061).
 
 **Port scan.** One connect routine (`0x504f6f`) builds the list of candidate devices:

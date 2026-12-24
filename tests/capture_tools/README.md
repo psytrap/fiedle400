@@ -1,6 +1,6 @@
 # Capture tools used by the tests
 
-Copies of the reverse-engineering decoders from `archive/capture/` (which is git-ignored),
+Copies of the reverse-engineering decoders from the local archive (git-ignored),
 kept here so the regression tests run on a fresh clone and in CI.
 
 - `decode_pcap.py`: decodes USB HID traffic from `.pcap` / `.pcapng` captures (used by `test_pcap_decoder.py`).

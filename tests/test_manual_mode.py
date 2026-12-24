@@ -1,7 +1,7 @@
 """Manual-mode recordings (T-042, PROTOCOL.md 3.14), against SpO2 Assistant's own download.
 
 ``tests/fixtures/manual-download.trace.json`` holds the manual-mode exchanges of
-``archive/capture/bum400_20261015_194301.pcap`` (psytrap, 2026-10-15): one recording,
+``bum400_20261015_194301.pcap`` (local archive; psytrap, 2026-10-15): one recording,
 2026-10-15 19:34:16, 59 samples, read with A0 / A3 / A7 / A2. The device in that capture was
 never asked 0x9C, so in these flows the CLI's session queries go unanswered, as an empty
 Auto list would.

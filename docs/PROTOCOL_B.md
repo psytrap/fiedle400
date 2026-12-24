@@ -14,9 +14,9 @@ PO-250 (`P130`), and still an open question for the PO-300 (findings 6-8 there).
 
 **Evidence.** *Src* = OSCAR source (`cms50f37_loader.cpp`, gitlab.com/CrimsonNape/OSCAR-code).
 *Wire* = a 2014 third-party serial capture of a real CMS50F 3.7, decoded in
-`CMS50_COMPATIBILITY.md` §6 (`archive/capture/cms50f37-2014/`, not in git). *RE* = static
+`CMS50_COMPATIBILITY.md` §6 (local archive, not in git). *RE* = static
 analysis of `SpO2.exe` v3.1.0.1, bundled inside the "Smart Device Assistant" installer
-(`archive/bruteforce/smart_device_assistant/`), done 2026-10-29. *Inferred* = concluded from the
+(local archive), done 2026-10-29. *Inferred* = concluded from the
 above, not seen directly.
 
 ---
@@ -146,8 +146,8 @@ state across frames for its nibble-packed, delta-encoded samples.
 anything, and repeats the `A7`/`A2` hello right before `A6`, matching OSCAR's `resetDevice()`.
 
 ### 5.2 Code path found in `SpO2.exe` v3.1.0.1 (RE, 2026-10-29)
-Static analysis of the binary bundled in "Smart Device Assistant" (`archive/bruteforce/
-smart_device_assistant/`) found **two separate command-send functions**:
+Static analysis of the binary bundled in "Smart Device Assistant" (local archive)
+found **two separate command-send functions**:
 
 - One (at a given build's `0x49baa9`) sends exactly protocol C's opcode set
   (`80-9F, A0-A3, A6, A7, BE`) -- confirmed identical to the already-documented 3.1.0.4 behavior.
@@ -222,6 +222,6 @@ real PO-250 in P130).** Every other protocol-B device is refused.
 ## 8. Sources
 
 See `CMS50_COMPATIBILITY.md` §7 for the forum/wiki sources behind the PO-250/PO-300 compatibility
-question. This document's own sources are OSCAR's `cms50f37_loader.cpp`, the 2014 serial capture
-(`archive/capture/cms50f37-2014/`, not in git), and the `SpO2.exe` v3.1.0.1 disassembly
-(`archive/bruteforce/smart_device_assistant/`, not in git).
+question. This document's own sources are OSCAR's `cms50f37_loader.cpp`, the 2014 CMS50F 3.7
+serial capture (local archive, not in git), and the `SpO2.exe` v3.1.0.1 disassembly
+("Smart Device Assistant", local archive, not in git).

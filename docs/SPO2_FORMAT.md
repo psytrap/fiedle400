@@ -85,7 +85,7 @@ T-022), so it never draws a fall across the pause.
      or rejection (including after the T-020 fix, a 371-sample multi-session file with a
      sentinel-padded gap, reported as the correct 6:11 duration). The reverse direction was
      also checked: `fiedle400/recording.py`'s `read_spo2_file` (then in `plot.py`, moved by T-013) correctly decoded a real
-     SpO2-Assistant-written capture (`archive/capture/..._joint.SpO2`, 11480 records,
+     SpO2-Assistant-written capture (`..._joint.SpO2` in the local archive, 11480 records,
      timestamp span matching exactly). Historical ticket:
      `T-011` (see `.planning/archive.md`).
 
@@ -243,7 +243,7 @@ SpO2 Assistant computes its report values. It is **not** a `fiedle400` feature s
 
 Sources: [M] = *SpO2 Assistant User Manual*, CONTEC, 2010-05-27
 (`http://manual.pulseoximeter.org/SPO2_Assistant_Manual.pdf`), section given;
-[X] = static disassembly of `archive/bruteforce/SpO2.exe` (gitignored local artifact),
+[X] = static disassembly of `SpO2.exe` (gitignored local archive artifact),
 virtual address given (image base `0x400000`). Anything not backed by one of these is
 marked *inferred*. A decode counts as validated once the real program has reproduced
 predicted numbers; `SPO2_ASSISTANT_CHECKS.md` is the procedure for that check.
