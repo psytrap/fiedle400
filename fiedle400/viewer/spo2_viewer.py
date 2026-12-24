@@ -90,6 +90,7 @@ def build_viewer_html(records, device_id=None):
         "state": "original",
         "frozen": False,
         "device_id": clean_device_id,
+        "comment": "",
         "parameters": analysis["parameters"],
         "pulse_parameters": analysis["pulse"]["parameters"],
         "show": {

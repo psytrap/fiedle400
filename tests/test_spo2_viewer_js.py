@@ -160,6 +160,8 @@ var elements = {
   'saveEditedButton': makeElement('saveEditedButton'),
   'saveReportButton': makeElement('saveReportButton'),
   'frozenParametersSummary': makeElement('frozenParametersSummary'),
+  'commentInput': makeElement('commentInput'),
+  'commentStatic': makeElement('commentStatic', { textContent: 'None', classList: makeClassList(['emptyComment']) }),
   'meta': makeElement('meta'),
   'chart': canvas,
   'chartWrapper': makeElement('chartWrapper'),
@@ -218,6 +220,11 @@ var document = {
       var cloneFrozenSummary = makeElement('frozenParametersSummary', { textContent: elements.frozenParametersSummary.textContent });
       var cloneInput = makeElement('deviceIdInput');
       var cloneStatic = makeElement('deviceIdStatic', { textContent: elements.deviceIdStatic.textContent });
+      var cloneCommentInput = makeElement('commentInput', { textContent: elements.commentInput.textContent });
+      var cloneCommentStatic = makeElement('commentStatic', {
+        textContent: elements.commentStatic.textContent,
+        classList: makeClassList(elements.commentStatic.classList.list())
+      });
       var cloneState = makeElement('spo2-state', { textContent: elements['spo2-state'].textContent });
       var selectorMap = {
         'body': cloneBody,
@@ -230,6 +237,8 @@ var document = {
         '#frozenParametersSummary': cloneFrozenSummary,
         '#deviceIdInput': cloneInput,
         '#deviceIdStatic': cloneStatic,
+        '#commentInput': cloneCommentInput,
+        '#commentStatic': cloneCommentStatic,
         '#spo2-state': cloneState
       };
       return {
@@ -237,6 +246,7 @@ var document = {
         get outerHTML() {
           var bodyClasses = cloneBody.classList.list().join(' ');
           var inputVal = cloneInput.getAttribute('value');
+          var commentStaticClasses = cloneCommentStatic.classList.list().join(' ');
           return '<html><head><title>' + cloneTitle.textContent + '</title></head>' +
             '<body class="' + bodyClasses + '">' +
             '<input id="deviceIdInput" value="' + (inputVal === null ? '' : inputVal) + '">' +
@@ -246,6 +256,8 @@ var document = {
             '<table id="stats">' + cloneStats.innerHTML + '</table>' +
             (cloneSelectionWrapper.children.length ? '<div id="zoomSelection"></div>' : '') +
             '<div id="frozenParametersSummary">' + cloneFrozenSummary.textContent + '</div>' +
+            '<textarea id="commentInput">' + cloneCommentInput.textContent + '</textarea>' +
+            '<div id="commentStatic" class="' + commentStaticClasses + '">' + cloneCommentStatic.textContent + '</div>' +
             '<script id="spo2-state" type="application/json">' + cloneState.textContent + '</script>' +
             '</body></html>';
         }
@@ -328,6 +340,14 @@ function takeSnapshot() {
       disabled: Boolean(elements.deviceIdInput.disabled)
     },
     deviceIdStatic: elements.deviceIdStatic.textContent,
+    commentInput: {
+      value: String(elements.commentInput.value),
+      disabled: Boolean(elements.commentInput.disabled)
+    },
+    commentStatic: {
+      textContent: elements.commentStatic.textContent,
+      classes: elements.commentStatic.classList.list()
+    },
     frozenParametersSummary: elements.frozenParametersSummary.textContent,
     meta: elements.meta.textContent,
     statsHtml: elements.stats.innerHTML,
@@ -1021,6 +1041,113 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
         self.assertEqual(len(fallback["done"]["pickerCalls"]), 1)
         self.assertEqual(len(fallback["done"]["savedDownloads"]), 1)
         self.assertEqual(fallback["done"]["savedDownloads"][0]["via"], "blob")
+
+    def test_comment_live_edit_edited_round_trip_and_escaping(self):
+        records = _make_sample_recording()
+        note = 'Slept well & woke up once.\n<script>alert("x")</script>'
+        steps = [
+            {"action": "set_value", "id": "commentInput", "value": note},
+            {"action": "snapshot", "name": "typed"},
+            {"action": "dispatch", "target": "saveEditedButton", "type": "click"},
+            {"action": "snapshot", "name": "saved_edited"},
+            {"action": "set_value", "id": "commentInput", "value": "   \n  "},
+            {"action": "snapshot", "name": "cleared_to_whitespace"},
+        ]
+        snaps = self._run_viewer(records, steps=steps, device_id="Alice")
+
+        # Initial empty comment displays muted "None" with emptyComment class
+        self.assertEqual(snaps["initial"]["commentInput"], {"value": "", "disabled": False})
+        self.assertEqual(
+            snaps["initial"]["commentStatic"],
+            {"textContent": "None", "classes": ["emptyComment"]},
+        )
+
+        # Typing updates #commentStatic and removes emptyComment
+        self.assertEqual(snaps["typed"]["commentInput"], {"value": note, "disabled": False})
+        self.assertEqual(
+            snaps["typed"]["commentStatic"],
+            {"textContent": note, "classes": []},
+        )
+
+        # Clearing to whitespace restores "None" and emptyComment
+        self.assertEqual(
+            snaps["cleared_to_whitespace"]["commentStatic"],
+            {"textContent": "None", "classes": ["emptyComment"]},
+        )
+
+        # Save as edited HTML escapes < in #spo2-state and populates cloned comment DOM
+        downloads = snaps["saved_edited"]["savedDownloads"]
+        self.assertEqual(len(downloads), 1)
+        saved_html = downloads[0]["html"]
+        self.assertIn(f'<textarea id="commentInput">{note}</textarea>', saved_html)
+        self.assertIn(f'<div id="commentStatic" class="">{note}</div>', saved_html)
+
+        state_tag = '<script id="spo2-state" type="application/json">'
+        start = saved_html.index(state_tag) + len(state_tag)
+        saved_state_json = saved_html[start:saved_html.index("</script>", start)]
+        self.assertNotIn("</script", saved_state_json.lower())
+        self.assertIn("\\u003cscript>", saved_state_json)
+        saved_state = json.loads(saved_state_json)
+        self.assertEqual(saved_state["comment"], note)
+
+        # Reloading the saved _edited.html state restores the comment
+        reloaded = self._run_viewer(records, state_override=saved_state_json)["initial"]
+        self.assertEqual(reloaded["commentInput"], {"value": note, "disabled": False})
+        self.assertEqual(reloaded["commentStatic"], {"textContent": note, "classes": []})
+
+    def test_comment_frozen_report_with_text_and_empty_and_legacy_state(self):
+        records = _make_sample_recording()
+        note = "CPAP mask leaked around 03:00."
+        steps = [
+            {"action": "set_value", "id": "commentInput", "value": note},
+            {"action": "dispatch", "target": "saveReportButton", "type": "click"},
+            {"action": "snapshot", "name": "saved_report"},
+        ]
+        snaps = self._run_viewer(records, steps=steps, device_id="Alice")
+        saved_html = snaps["saved_report"]["savedDownloads"][0]["html"]
+        state_tag = '<script id="spo2-state" type="application/json">'
+        start = saved_html.index(state_tag) + len(state_tag)
+        saved_state_json = saved_html[start:saved_html.index("</script>", start)]
+
+        # Frozen report with comment disables #commentInput, ignores edits, shows comment in #commentStatic
+        frozen = self._run_viewer(
+            records,
+            state_override=saved_state_json,
+            steps=[
+                {"action": "set_value", "id": "commentInput", "value": "Tampered"},
+                {"action": "snapshot", "name": "after_attempt"},
+            ],
+        )
+        self.assertTrue(frozen["initial"]["commentInput"]["disabled"])
+        self.assertEqual(frozen["initial"]["commentStatic"], {"textContent": note, "classes": []})
+        self.assertEqual(frozen["after_attempt"]["commentStatic"], {"textContent": note, "classes": []})
+
+        # Frozen report with empty comment displays "None" with emptyComment class
+        empty_report = self._run_viewer(
+            records,
+            steps=[
+                {"action": "dispatch", "target": "saveReportButton", "type": "click"},
+                {"action": "snapshot", "name": "saved_empty_report"},
+            ],
+        )
+        empty_html = empty_report["saved_empty_report"]["savedDownloads"][0]["html"]
+        self.assertIn('<div id="commentStatic" class="emptyComment">None</div>', empty_html)
+        empty_start = empty_html.index(state_tag) + len(state_tag)
+        empty_state_json = empty_html[empty_start:empty_html.index("</script>", empty_start)]
+        reloaded_empty = self._run_viewer(records, state_override=empty_state_json)["initial"]
+        self.assertTrue(reloaded_empty["commentInput"]["disabled"])
+        self.assertEqual(
+            reloaded_empty["commentStatic"],
+            {"textContent": "None", "classes": ["emptyComment"]},
+        )
+
+        # Legacy #spo2-state without comment field hydrates cleanly to empty / "None"
+        legacy = self._run_viewer(
+            records,
+            state_override=json.dumps({"version": 1, "state": "edited", "frozen": False, "device_id": "Bob"}),
+        )["initial"]
+        self.assertEqual(legacy["commentInput"], {"value": "", "disabled": False})
+        self.assertEqual(legacy["commentStatic"], {"textContent": "None", "classes": ["emptyComment"]})
 
 
 if __name__ == "__main__":

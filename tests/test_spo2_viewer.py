@@ -288,12 +288,34 @@ class TestViewerEventBandLegendMarkup(unittest.TestCase):
         self.assertEqual(state["state"], "original")
         self.assertFalse(state["frozen"])
         self.assertEqual(state["device_id"], "</script><script>x")
+        self.assertEqual(state["comment"], "")
         self.assertEqual(state["parameters"], {"drop": 4, "min_time": 10, "max_time": 180, "criteria": 88})
         self.assertEqual(state["pulse_parameters"], {"drop": 6, "min_time": 8, "max_time": 180})
         self.assertEqual(
             state["show"],
             {"spo2": True, "heart_rate": True, "desaturation_events": True, "pulse_events": True},
         )
+
+    def test_comment_section_markup_and_css(self):
+        self.assertIn('<div id="commentSection">', self.html)
+        self.assertLess(
+            self.html.index('<div id="frozenParametersSummary"></div>'),
+            self.html.index('<div id="commentSection">'),
+        )
+        self.assertIn('<label for="commentInput">Comment</label>', self.html)
+        self.assertIn(
+            '<textarea id="commentInput" placeholder="Add notes about this recording..."></textarea>',
+            self.html,
+        )
+        self.assertIn('<div id="commentStatic" class="emptyComment">None</div>', self.html)
+        self.assertIn("#commentSection {", self.html)
+        self.assertIn("#commentInput {", self.html)
+        self.assertIn("min-height: 13.5em;", self.html)
+        self.assertIn("#commentStatic {", self.html)
+        self.assertIn("#commentStatic.emptyComment { color: #888; font-style: italic; }", self.html)
+        self.assertIn("body.frozen #commentInput { display: none !important; }", self.html)
+        self.assertIn("body.frozen #commentStatic { display: block; }", self.html)
+        self.assertIn("#commentStatic { display: block !important; border: 1px solid #999; min-height: 13.5em; }", self.html)
 
 
 if __name__ == "__main__":

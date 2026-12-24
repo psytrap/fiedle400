@@ -25,6 +25,7 @@
     state: initialState.state || 'original',
     frozen: Boolean(initialState.frozen),
     device_id: resolvedDeviceId,
+    comment: typeof initialState.comment === 'string' ? initialState.comment : '',
     parameters: Object.assign({}, analysis.parameters, initialState.parameters || {}),
     pulse_parameters: Object.assign({}, analysis.pulse.parameters, initialState.pulse_parameters || {}),
     show: Object.assign(
@@ -50,12 +51,39 @@
   }
   syncDeviceId(state.device_id);
 
+  var commentInput = document.getElementById('commentInput');
+  var commentStatic = document.getElementById('commentStatic');
+  function syncComment(rawText) {
+    var text = typeof rawText === 'string' ? rawText : '';
+    state.comment = text;
+    if (commentInput && commentInput.value !== text) commentInput.value = text;
+    if (commentStatic) {
+      if (text.trim()) {
+        commentStatic.textContent = text;
+        if (commentStatic.classList) commentStatic.classList.remove('emptyComment');
+      } else {
+        commentStatic.textContent = 'None';
+        if (commentStatic.classList) commentStatic.classList.add('emptyComment');
+      }
+    }
+  }
+  if (commentInput) {
+    commentInput.value = state.comment;
+    commentInput.addEventListener('input', function (inputEvent) {
+      if (state.frozen) return;
+      syncComment(inputEvent.target.value);
+    });
+  }
+  syncComment(state.comment);
+
   var meta = document.getElementById('meta');
   var recordCount = records.length;
   if (recordCount === 0) {
     meta.textContent = 'No records in this recording.';
-    if (state.frozen && document.body && document.body.classList) {
-      document.body.classList.add('frozen');
+    if (state.frozen) {
+      if (document.body && document.body.classList) document.body.classList.add('frozen');
+      if (deviceIdInput) deviceIdInput.disabled = true;
+      if (commentInput) commentInput.disabled = true;
     }
     return;
   }
@@ -613,6 +641,7 @@
       state: frozen ? 'report' : 'edited',
       frozen: Boolean(frozen),
       device_id: state.device_id,
+      comment: state.comment,
       parameters: {
         drop: analysis.parameters.drop,
         min_time: analysis.parameters.min_time,
@@ -659,6 +688,18 @@
     }
     var clonedStatic = clone.querySelector('#deviceIdStatic');
     if (clonedStatic) clonedStatic.textContent = nextState.device_id || 'fiedle400 recording';
+    var clonedCommentInput = clone.querySelector('#commentInput');
+    if (clonedCommentInput) clonedCommentInput.textContent = nextState.comment;
+    var clonedCommentStatic = clone.querySelector('#commentStatic');
+    if (clonedCommentStatic) {
+      if (nextState.comment.trim()) {
+        clonedCommentStatic.textContent = nextState.comment;
+        if (clonedCommentStatic.classList) clonedCommentStatic.classList.remove('emptyComment');
+      } else {
+        clonedCommentStatic.textContent = 'None';
+        if (clonedCommentStatic.classList) clonedCommentStatic.classList.add('emptyComment');
+      }
+    }
     var clonedTitle = clone.querySelector('title');
     if (clonedTitle) {
       clonedTitle.textContent = nextState.device_id ? ('Recording - ' + nextState.device_id) : 'fiedle400 recording';
@@ -724,6 +765,7 @@
   if (state.frozen) {
     if (document.body && document.body.classList) document.body.classList.add('frozen');
     if (deviceIdInput) deviceIdInput.disabled = true;
+    if (commentInput) commentInput.disabled = true;
     ['dropPercent', 'minimumTime', 'criteriaLevel', 'pulseDropBpm', 'pulseMinimumTime'].forEach(function (id) {
       var input = document.getElementById(id);
       if (input) input.disabled = true;

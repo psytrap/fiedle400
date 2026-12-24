@@ -5,7 +5,7 @@
 - **Roadmap:** Active below (sync on close).
 
 ## Roadmap
-- **HTML viewer features:** `P023`, `P056`
+- **HTML viewer features:** `P023`
 - **Manual-mode & erase protocol:** `P072`, `P073`, `P074`, `P082`, `P085`
 - **SpO2 Assistant validation & decode coverage:** `P021`, `P035`, `P070`
 - **Other PO-x00 models:** `P102`
@@ -18,7 +18,6 @@
 | [P021](P021-broader-spo2-assistant-decode-coverage.md) | Broader real SpO2 Assistant `.spo2` decode coverage |
 | [P023](P023-viewer-blocked-areas-and-exportable-settings.md) | Viewer area-exclusion selection |
 | [P035](P035-validate-pulse-events-and-basal-spo2-in-spo2-assistant.md) | Validate the decoded pulse-rate events and Basal SpO2 rule in SpO2 Assistant |
-| [P056](P056-html-viewer-comment-field.md) | Comment field in the HTML viewer |
 | [P070](P070-fresh-spo2-assistant-desat-rerun.md) | Fresh real SpO2 Assistant run of the desaturation-event probe |
 | [P071](P071-manual-mode-remaining-byte-mysteries.md) | Manual-mode subframe bytes 3..4, `D0` bytes 8..9, and `D0` kinds 1/4 |
 | [P072](P072-investigate-manual-mode-erase.md) | Investigate `fiedle400 clear` against a Manual-mode recording |

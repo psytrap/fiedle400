@@ -53,17 +53,32 @@
   .parameterGroup { padding: 0.6em 0 0.2em; margin-top: 0.4em; border-top: 1px solid #e5e5e5; }
   .parameterGroup:first-of-type { border-top: none; }
   #frozenParametersSummary { display: none; margin-top: 0.8em; font-size: 0.85em; color: #444; }
+  #commentSection { margin-top: 1em; padding-top: 0.6em; border-top: 1px solid #e5e5e5; font-size: 0.9em; }
+  #commentSection label { display: block; font-weight: bold; margin-bottom: 0.3em; }
+  #commentInput {
+    width: 100%; min-height: 13.5em; box-sizing: border-box; font: inherit; color: #222;
+    background: #fff; border: 1px solid #ccc; border-radius: 4px; padding: 6px 8px; resize: vertical;
+  }
+  #commentStatic {
+    display: none; width: 100%; min-height: 13.5em; box-sizing: border-box; padding: 6px 8px;
+    border: 1px solid #ccc; border-radius: 4px; background: #fff;
+    white-space: pre-wrap; word-wrap: break-word;
+  }
+  #commentStatic.emptyComment { color: #888; font-style: italic; }
   body.frozen .stateBadge { display: inline-block; }
   body.frozen #deviceIdInput { display: none; }
   body.frozen #deviceIdStatic { display: inline; }
   body.frozen #saveEditedButton, body.frozen #saveReportButton { display: none; }
   body.frozen .parameterGroup { display: none; }
   body.frozen #frozenParametersSummary { display: block; }
+  body.frozen #commentInput { display: none !important; }
+  body.frozen #commentStatic { display: block; }
   @page { size: landscape; margin: 10mm; }
   @media print {
     body { margin: 0.5em; background: #fff; }
-    .actionBar, .stateBadge, #deviceIdInput, #resetZoom, #legend input[type=checkbox] { display: none !important; }
+    .actionBar, .stateBadge, #deviceIdInput, #commentInput, #resetZoom, #legend input[type=checkbox] { display: none !important; }
     #deviceIdStatic { display: inline !important; }
+    #commentStatic { display: block !important; border: 1px solid #999; min-height: 13.5em; }
     .dot { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     #tooltip { display: none !important; }
     canvas { border: 1px solid #999; }
@@ -109,6 +124,11 @@
 </table>
 </div>
 <div id="frozenParametersSummary"></div>
+<div id="commentSection">
+  <label for="commentInput">Comment</label>
+  <textarea id="commentInput" placeholder="Add notes about this recording..."></textarea>
+  <div id="commentStatic" class="emptyComment">None</div>
+</div>
 <script id="spo2-data" type="application/json">%%DATA%%</script>
 <script id="spo2-events" type="application/json">%%EVENTS%%</script>
 <script id="spo2-state" type="application/json">%%STATE%%</script>
