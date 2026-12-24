@@ -3,6 +3,7 @@
 Needs tkinter and a display; skipped otherwise.
 """
 
+import gc
 import os
 import sys
 import unittest
@@ -51,7 +52,17 @@ class TestWizardGuiMockup(unittest.TestCase):
         self.module.styles(self.root, None)
 
     def tearDown(self):
-        self.root.destroy()
+        if self.root is not None:
+            try:
+                self.root.update_idletasks()
+            except tk.TclError:
+                pass
+            try:
+                self.root.destroy()
+            except tk.TclError:
+                pass
+        self.root = None
+        gc.collect()
 
     def test_every_screen_builds(self):
         for screen in self.module.SCREENS:

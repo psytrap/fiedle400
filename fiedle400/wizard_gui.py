@@ -153,6 +153,8 @@ class WizardApp:
         self._cancel_event: Optional[threading.Event] = None
         self._download_queue: Optional[queue.Queue] = None
         self._scan_queue: Optional[queue.Queue] = None
+        self._scan_thread: Optional[threading.Thread] = None
+        self._download_thread: Optional[threading.Thread] = None
         self._download_poll_id = None
         self._scan_poll_id = None
         self._poll_timer_id = None
@@ -188,6 +190,7 @@ class WizardApp:
         self._download_poll_id = None
         if self._cancel_event is not None:
             self._cancel_event.set()
+        self.open_browser_var = None
         self.root.destroy()
 
     def _schedule_poll(self) -> None:
@@ -247,7 +250,9 @@ class WizardApp:
                 )
             scan_queue.put(result)
 
-        threading.Thread(target=worker, name="fiedle400-wizard-scan", daemon=True).start()
+        scan_thread = threading.Thread(target=worker, name="fiedle400-wizard-scan", daemon=True)
+        self._scan_thread = scan_thread
+        scan_thread.start()
         self._scan_poll_id = self.root.after(40, self._drain_scan_queue)
 
     def _drain_scan_queue(self) -> None:
@@ -502,7 +507,11 @@ class WizardApp:
         initial_directory, initial_filename = self.controller.default_save_dialog_target(
             selected_sessions, extension="html"
         )
-        selected_type = self._tkinter.StringVar(value="HTML report") if self._uses_native_save_as else None
+        selected_type = (
+            self._tkinter.StringVar(master=self.root, value="HTML report")
+            if self._uses_native_save_as
+            else None
+        )
         options = {
             "parent": self.root,
             "title": "Save recordings",
@@ -603,7 +612,9 @@ class WizardApp:
                 )
             download_queue.put(("done", outcome))
 
-        threading.Thread(target=worker, name="fiedle400-wizard-download", daemon=True).start()
+        download_thread = threading.Thread(target=worker, name="fiedle400-wizard-download", daemon=True)
+        self._download_thread = download_thread
+        download_thread.start()
         self._download_poll_id = self.root.after(40, self._drain_download_queue)
 
     def _update_progress_view(self, progress: DownloadProgress) -> None:
@@ -879,7 +890,11 @@ class WizardApp:
             )
             next_row += 1
 
-        self.open_browser_var = self._tkinter.BooleanVar(value=False) if show_browser_checkbox else None
+        self.open_browser_var = (
+            self._tkinter.BooleanVar(master=dialog, value=False)
+            if show_browser_checkbox
+            else None
+        )
         if show_browser_checkbox:
             ttk.Checkbutton(
                 frame,
@@ -901,6 +916,7 @@ class WizardApp:
                 and bool(saved_path)
             )
             dialog.destroy()
+            self.open_browser_var = None
             self.completed_dialog = None
             self._modal_open = False
             if should_open and saved_path:

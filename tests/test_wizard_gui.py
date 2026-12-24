@@ -4,6 +4,7 @@ Needs tkinter and a display (XWayland locally, xvfb-run -a on Ubuntu CI); skips 
 """
 
 from datetime import datetime
+import gc
 import os
 import sys
 import tempfile
@@ -49,6 +50,7 @@ def _button(widget, label):
 class TestWizardGui(unittest.TestCase):
     def setUp(self):
         self.root = _make_root()
+        self._app = None
         self.temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
         environment = {
@@ -63,7 +65,32 @@ class TestWizardGui(unittest.TestCase):
         scrub_environment()
 
     def tearDown(self):
-        self.root.destroy()
+        if self._app is not None:
+            self._app._destroyed = True
+            self._app._cancel_after(self._app._poll_timer_id)
+            self._app._cancel_after(self._app._scan_poll_id)
+            self._app._cancel_after(self._app._download_poll_id)
+            self._app._poll_timer_id = None
+            self._app._scan_poll_id = None
+            self._app._download_poll_id = None
+            if self._app._cancel_event is not None:
+                self._app._cancel_event.set()
+            for thread in (self._app._scan_thread, self._app._download_thread):
+                if thread is not None and thread.is_alive():
+                    thread.join(timeout=2.0)
+            self._app.open_browser_var = None
+        if self.root is not None:
+            try:
+                self.root.update_idletasks()
+            except tk.TclError:
+                pass
+            try:
+                self.root.destroy()
+            except tk.TclError:
+                pass
+        self._app = None
+        self.root = None
+        gc.collect()
 
     def _wait_until(self, predicate, timeout_seconds=3.0):
         deadline = time.time() + timeout_seconds
@@ -81,6 +108,7 @@ class TestWizardGui(unittest.TestCase):
             snapshot_function=lambda _backend: (),
         )
         app = wizard_gui.WizardApp(self.root, controller, enable_polling=False)
+        self._app = app
         self.assertTrue(app.state.connected)
         self.assertIsNone(app.scan_button)
         self.assertEqual(str(app.download_button.cget("state")), "normal")
@@ -103,6 +131,7 @@ class TestWizardGui(unittest.TestCase):
             snapshot_function=lambda _backend: (),
         )
         app = wizard_gui.WizardApp(self.root, controller, enable_polling=False)
+        self._app = app
         self.assertFalse(app.state.connected)
         self.assertIsNotNone(app.scan_button)
         self.assertEqual(str(app.download_button.cget("state")), "disabled")
@@ -125,6 +154,7 @@ class TestWizardGui(unittest.TestCase):
             enable_polling=False,
             ask_save_as=lambda **_kwargs: save_path,
         )
+        self._app = app
         app.download_button.invoke()
         self.assertTrue(self._wait_until(lambda: app.completed_dialog is not None))
         self.assertTrue(os.path.exists(save_path))
@@ -154,6 +184,7 @@ class TestWizardGui(unittest.TestCase):
             ask_yes_no=fake_yes_no,
             ask_ok_cancel=lambda *_args, **_kwargs: True,
         )
+        self._app = app
         app.set_username_button.invoke()
         self.assertEqual(config.get_username(), "Alice")
         self.assertEqual(app.state.username, "Alice")
@@ -181,6 +212,7 @@ class TestWizardGui(unittest.TestCase):
             ask_open_spo2=lambda **_kwargs: spo2_path,
             ask_save_html=lambda **_kwargs: html_path,
         )
+        self._app = app
         app.convert_button.invoke()
         self.assertTrue(os.path.exists(html_path))
         self.assertIsNotNone(app.completed_dialog)
