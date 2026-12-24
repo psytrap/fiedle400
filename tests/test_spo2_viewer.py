@@ -255,6 +255,15 @@ class TestViewerEventBandLegendMarkup(unittest.TestCase):
             self.html,
         )
 
+    def test_title_and_heading_use_escaped_username_or_default(self):
+        self.assertIn("<title>fiedle400 recording</title>", self.html)
+        self.assertIn("<h1>fiedle400 recording</h1>", self.html)
+
+        named_html = spo2_viewer.build_viewer_html([], username=" Alice <1> & Co ")
+        self.assertIn("<title>Alice &lt;1&gt; &amp; Co</title>", named_html)
+        self.assertIn("<h1>Alice &lt;1&gt; &amp; Co</h1>", named_html)
+        self.assertNotIn("<h1>fiedle400 recording</h1>", named_html)
+
 
 if __name__ == "__main__":
     unittest.main()
