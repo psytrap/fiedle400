@@ -435,12 +435,18 @@ def _run_backend_checks(backend: str, device_path_arg: Optional[str], verbose: i
 
 def command_selftest(args) -> int:
     """Handler for 'selftest': read-only hardware check across available backends."""
+    from fiedle400 import serial_port
     from fiedle400.hid_driver import available_backends
 
     explicit_backend = getattr(args, "backend", None)
     device_path_arg = getattr(args, "device", None)
     verbose = getattr(args, "verbose", 0)
-    backends = [explicit_backend] if explicit_backend else available_backends()
+    if explicit_backend:
+        backends = [explicit_backend]
+    elif serial_port.is_serial_path(device_path_arg):
+        backends = ["serial"]
+    else:
+        backends = available_backends()
 
     print(f"Running selftest on backend '{backends[0]}'...\n")
     primary_checks = _run_backend_checks(backends[0], device_path_arg, verbose=verbose)

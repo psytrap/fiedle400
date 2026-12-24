@@ -375,6 +375,18 @@ class TestCliOverSerial(SerialCase):
         # Only the connect probe went out (unlock, model query); no erase command.
         self.assertEqual(self.fake.opcodes_sent(), [0xA7, 0x81])
 
+    def test_selftest_with_serial_path_uses_only_serial_backend(self):
+        args = types.SimpleNamespace(device="/dev/ttyACM1", backend=None, verbose=0)
+        buffer = io.StringIO()
+        with mock.patch.object(cli, "_run_backend_checks", return_value=[("Connect", True, "/dev/ttyACM1")]) as run_checks, \
+                mock.patch("fiedle400.hid_driver.find_pulsox_hid_devices") as find_hid, \
+                contextlib.redirect_stdout(buffer):
+            exit_code = cli.command_selftest(args)
+        self.assertEqual(exit_code, 0)
+        run_checks.assert_called_once_with("serial", "/dev/ttyACM1", verbose=0)
+        find_hid.assert_not_called()
+        self.assertIn("Running selftest on backend 'serial'", buffer.getvalue())
+
 
 class ScriptedPort:
     """A serial port that answers every write with fixed bytes (or nothing)."""
