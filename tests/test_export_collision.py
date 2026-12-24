@@ -56,9 +56,9 @@ class TestExportCollision(unittest.TestCase):
             self.assertEqual(first_path, expected_first)
             self.assertEqual(second_path, expected_second)
 
-            with open(first_path, "r", encoding="utf-8") as first_file:
+            with open(first_path, encoding="utf-8") as first_file:
                 self.assertIn("97,64", first_file.read())
-            with open(second_path, "r", encoding="utf-8") as second_file:
+            with open(second_path, encoding="utf-8") as second_file:
                 self.assertIn("95,70", second_file.read())
 
     def test_export_records_html_embeds_username(self):
@@ -70,7 +70,7 @@ class TestExportCollision(unittest.TestCase):
                 format="html",
                 username="Alice",
             )
-            with open(saved_path, "r", encoding="utf-8") as report_file:
+            with open(saved_path, encoding="utf-8") as report_file:
                 html_text = report_file.read()
 
         marker = '<script id="spo2-events" type="application/json">'
@@ -89,7 +89,7 @@ class TestExportCollision(unittest.TestCase):
                     format="html",
                     username=value,
                 )
-                with open(saved_path, "r", encoding="utf-8") as report_file:
+                with open(saved_path, encoding="utf-8") as report_file:
                     html_text = report_file.read()
                 marker = '<script id="spo2-events" type="application/json">'
                 start_index = html_text.index(marker) + len(marker)

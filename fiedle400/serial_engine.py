@@ -5,18 +5,18 @@ New code should import directly from `fiedle400.engine`.
 """
 
 from .engine import (
-    SerialByteStreamBuffer,
-    SerialPacketDetector,
-    SerialDeviceEngine,
     Cms50F37Engine,
     DecodedPacket,
+    SerialByteStreamBuffer,
+    SerialDeviceEngine,
+    SerialPacketDetector,
 )
 from .protocol import (
+    Commands,
     DataPoint,
-    SessionInfo,
     DeviceInfo,
     Parsers,
-    Commands,
+    SessionInfo,
     decode_status_flags,
 )
 

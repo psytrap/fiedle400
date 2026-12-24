@@ -11,11 +11,11 @@ Supports three driver backends:
 
 import os
 import sys
-from typing import List, Optional, Tuple
+from typing import Any
 
+from . import serial_port
 from .protocol.hardware import HID_USB_IDS
 from .protocol.models import Framing
-from . import serial_port
 
 VENDOR_ID_HEX = "28E9"
 PRODUCT_ID_HEX = "028A"
@@ -42,7 +42,7 @@ def resolve_default_backend() -> str:
     return "hid"
 
 
-def available_backends() -> List[str]:
+def available_backends() -> list[str]:
     """Every backend this platform can attempt, default first.
 
     Linux can attempt both ('hidraw' then 'hid'); everywhere else only 'hid'
@@ -69,13 +69,13 @@ def _uevent_matches(uevent: str) -> bool:
     return any(f"{vid:04X}" in uevent_upper and f"{pid:04X}" in uevent_upper for vid, pid in HID_USB_IDS)
 
 
-def find_pulsox_hid_devices() -> List[Tuple[str, str, bool]]:
+def find_pulsox_hid_devices() -> list[tuple[str, str, bool]]:
     """Scans system for connected Contec HID oximeters (PO-400 and the other SpO2 Assistant HID ID) via Linux sysfs.
-    
+
     Returns:
         List of tuples: (device_path, uevent_info, is_readable)
     """
-    found_devices = []
+    found_devices: list[tuple[str, str, bool]] = []
     sys_hidraw = SYSFS_HIDRAW_ROOT
 
     if not os.path.exists(sys_hidraw):
@@ -85,7 +85,7 @@ def find_pulsox_hid_devices() -> List[Tuple[str, str, bool]]:
         uevent_path = os.path.join(sys_hidraw, node, "device", "uevent")
         if os.path.exists(uevent_path):
             try:
-                with open(uevent_path, "r", encoding="utf-8", errors="ignore") as uevent:
+                with open(uevent_path, encoding="utf-8", errors="ignore") as uevent:
                     content = uevent.read()
                     if _uevent_matches(content):
                         device_path = os.path.join(DEVICE_ROOT, node)
@@ -97,52 +97,52 @@ def find_pulsox_hid_devices() -> List[Tuple[str, str, bool]]:
     return found_devices
 
 
-def get_usb_sysfs_info(device_path: str) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+def get_usb_sysfs_info(device_path: str) -> tuple[str | None, str | None, str | None]:
     """Traverses sysfs tree dynamically to read USB Manufacturer, Product, and Bus ID.
-    
+
     Returns:
         tuple: (manufacturer_str, product_str, bus_id)
     """
     node_name = os.path.basename(device_path)
     sysfs_device_directory = os.path.join(SYSFS_HIDRAW_ROOT, node_name, "device")
-    
+
     if not os.path.exists(sysfs_device_directory):
         return None, None, None
 
     real_path = os.path.realpath(sysfs_device_directory)
     current = real_path
-    
+
     manufacturer, product, bus_id = None, None, None
-    
+
     # Traverse parent directory tree
     for _ in range(SYSFS_MAX_PARENT_DEPTH):
         if not current or current == "/sys" or current == "/":
             break
-            
+
         manufacturer_file = os.path.join(current, "manufacturer")
         product_file = os.path.join(current, "product")
-        
+
         if os.path.exists(manufacturer_file) and manufacturer is None:
             try:
-                with open(manufacturer_file, "r") as manufacturer_handle:
+                with open(manufacturer_file) as manufacturer_handle:
                     manufacturer = manufacturer_handle.read().strip()
             except Exception:
                 pass
-                
+
         if os.path.exists(product_file) and product is None:
             try:
-                with open(product_file, "r") as product_handle:
+                with open(product_file) as product_handle:
                     product = product_handle.read().strip()
             except Exception:
                 pass
-                
+
         if manufacturer and product:
             bus_id = os.path.basename(current)
             break
         elif manufacturer or product:
             if bus_id is None:
                 bus_id = os.path.basename(current)
-            
+
         current = os.path.dirname(current)
 
     return manufacturer, product, bus_id
@@ -151,9 +151,9 @@ def get_usb_sysfs_info(device_path: str) -> Tuple[Optional[str], Optional[str], 
 class LinuxHidrawBackend:
     """Direct Linux /dev/hidraw driver backend using standard library POSIX file descriptors."""
 
-    def __init__(self, device_path: Optional[str] = None):
+    def __init__(self, device_path: str | None = None):
         self.device_path = device_path
-        self._file_descriptor: Optional[int] = None
+        self._file_descriptor: int | None = None
 
     def connect(self) -> str:
         """Locates and opens the HID device node."""
@@ -191,7 +191,7 @@ class LinuxHidrawBackend:
             raise RuntimeError("Device is not connected.")
         return os.write(self._file_descriptor, report_bytes)
 
-    def read_report(self, max_bytes: int = Framing.REPORT_LENGTH) -> Optional[bytes]:
+    def read_report(self, max_bytes: int = Framing.REPORT_LENGTH) -> bytes | None:
         if self._file_descriptor is None:
             raise RuntimeError("Device is not connected.")
         try:
@@ -203,13 +203,13 @@ class LinuxHidrawBackend:
     read_report_blocking = serial_port.read_report_blocking
 
     @staticmethod
-    def _parse_hidraw_uevent(uevent_file: str) -> Tuple[Optional[str], Optional[str]]:
+    def _parse_hidraw_uevent(uevent_file: str) -> tuple[str | None, str | None]:
         """Reads `HID_ID` and `HID_NAME` from a Linux hidraw sysfs uevent file."""
         hid_id, hid_name = None, None
         if not os.path.exists(uevent_file):
             return hid_id, hid_name
         try:
-            with open(uevent_file, "r", encoding="utf-8", errors="ignore") as uevent:
+            with open(uevent_file, encoding="utf-8", errors="ignore") as uevent:
                 for line in uevent:
                     if line.startswith("HID_ID="):
                         hid_id = line.strip().split("=", 1)[1]
@@ -261,7 +261,7 @@ class LinuxHidrawBackend:
             self._file_descriptor = None
 
 
-def _no_device_message(enumerate_error: Optional[BaseException] = None) -> str:
+def _no_device_message(enumerate_error: BaseException | None = None) -> str:
     """Message for an empty enumeration, distinguishing a broken hidapi from an absent device."""
     if enumerate_error is not None:
         return (
@@ -279,10 +279,10 @@ def _no_device_message(enumerate_error: Optional[BaseException] = None) -> str:
 class HidBackend:
     """Cross-platform driver backend using the `import hid` library."""
 
-    def __init__(self, device_path: Optional[str] = None):
+    def __init__(self, device_path: str | None = None):
         self.device_path = device_path
-        self._device = None
-        self._enum_info = {}
+        self._device: Any = None
+        self._enum_info: dict[str, Any] = {}
 
     def _get_hid_module(self):
         try:
@@ -311,15 +311,15 @@ class HidBackend:
                 return entry
         return {}
 
-    def _matched_ids(self) -> Tuple[int, int]:
+    def _matched_ids(self) -> tuple[int, int]:
         """VID/PID of the enumerated device, for opening it when hidapi gave no path."""
         info = self._enum_info or {}
         return info.get("vendor_id", VENDOR_ID_INT), info.get("product_id", PRODUCT_ID_INT)
 
-    def _enumerate_matching_entries(self, hid) -> Tuple[list, Optional[BaseException]]:
+    def _enumerate_matching_entries(self, hid) -> tuple[list, BaseException | None]:
         """Scans `HID_USB_IDS` and populates `self._enum_info` for the chosen or first matching entry."""
         matched_list = []
-        enumerate_error: Optional[BaseException] = None
+        enumerate_error: BaseException | None = None
         self._enum_info = {}
         try:
             for vid, pid in HID_USB_IDS:
@@ -344,7 +344,7 @@ class HidBackend:
             enumerate_error = error
         return matched_list, enumerate_error
 
-    def _open_ctypes_device(self, hid, matched_list: list, enumerate_error: Optional[BaseException]) -> Tuple[object, Optional[str]]:
+    def _open_ctypes_device(self, hid, matched_list: list, enumerate_error: BaseException | None) -> tuple[object, str | None]:
         """Opens a device via the ctypes `hid.Device` layout (apmorton/pyhidapi)."""
         connected_path = self.device_path
         if self.device_path:
@@ -364,7 +364,7 @@ class HidBackend:
         device.nonblocking = True
         return device, connected_path
 
-    def _open_cython_device(self, hid, matched_list: list, enumerate_error: Optional[BaseException]) -> Tuple[object, Optional[str]]:
+    def _open_cython_device(self, hid, matched_list: list, enumerate_error: BaseException | None) -> tuple[object, str | None]:
         """Opens a device via the cython `hid.device` layout (trezor/cython-hidapi)."""
         connected_path = self.device_path
         device = hid.device()
@@ -419,7 +419,7 @@ class HidBackend:
             payload = report_bytes
         return self._device.write(payload)
 
-    def read_report(self, max_bytes: int = Framing.REPORT_LENGTH) -> Optional[bytes]:
+    def read_report(self, max_bytes: int = Framing.REPORT_LENGTH) -> bytes | None:
         if self._device is None:
             raise RuntimeError("Device is not connected.")
         try:
@@ -430,7 +430,7 @@ class HidBackend:
 
     read_report_blocking = serial_port.read_report_blocking
 
-    def _read_live_descriptor_string(self, getter_name: str, property_name: str) -> Optional[str]:
+    def _read_live_descriptor_string(self, getter_name: str, property_name: str) -> str | None:
         """Reads one live USB string descriptor from either cython or ctypes hid handle."""
         if self._device is None:
             return None
@@ -444,7 +444,7 @@ class HidBackend:
         return None
 
     @staticmethod
-    def _clean_descriptor_string(value) -> Optional[str]:
+    def _clean_descriptor_string(value) -> str | None:
         if isinstance(value, str) and value.strip():
             return value.strip()
         return None
@@ -500,12 +500,12 @@ class HidBackend:
 
 class PulsoxHidDevice:
     """Manager for communicating with the Pulsox PO-400 raw HID node.
-    
+
     Supports 'hidraw' (default on Linux, 0 external dependencies) and
     'hid' (default on Windows/macOS, available on Linux for testing).
     """
 
-    def __init__(self, device_path: Optional[str] = None, backend: Optional[str] = None):
+    def __init__(self, device_path: str | None = None, backend: str | None = None):
         self.device_path = device_path
         # With no backend chosen, a missing HID device falls back to a USB-serial one (T-101).
         self._auto_backend = backend is None and not device_path
@@ -523,6 +523,7 @@ class PulsoxHidDevice:
             else:
                 raise ValueError(f"Unknown backend '{backend}'. Supported backends: 'hidraw', 'hid', 'serial'.")
 
+        self._backend: serial_port.SerialBackend | LinuxHidrawBackend | HidBackend
         if self.backend_name == "serial":
             self._backend = serial_port.SerialBackend(device_path=self.device_path)
         elif self.backend_name == "hidraw":
@@ -536,12 +537,12 @@ class PulsoxHidDevice:
             self._backend = HidBackend(device_path=self.device_path)
 
     @property
-    def _file_descriptor(self) -> Optional[int]:
+    def _file_descriptor(self) -> int | None:
         """Provides access to the underlying file descriptor when using LinuxHidrawBackend."""
         return getattr(self._backend, "_file_descriptor", None)
 
     @_file_descriptor.setter
-    def _file_descriptor(self, value: Optional[int]):
+    def _file_descriptor(self, value: int | None):
         if hasattr(self._backend, "_file_descriptor"):
             self._backend._file_descriptor = value
 
@@ -598,11 +599,13 @@ class PulsoxHidDevice:
     def write_report(self, report_bytes: bytes) -> int:
         return self._backend.write_report(report_bytes)
 
-    def read_report(self, max_bytes: int = Framing.REPORT_LENGTH) -> Optional[bytes]:
+    def read_report(self, max_bytes: int = Framing.REPORT_LENGTH) -> bytes | None:
         return self._backend.read_report(max_bytes)
 
     def write_raw(self, data: bytes) -> int:
         """Unpadded write; serial only (protocol B, PROTOCOL_B.md §1)."""
+        if not isinstance(self._backend, serial_port.SerialBackend):
+            raise RuntimeError("write_raw is only supported on serial backends.")
         return self._backend.write_raw(data)
 
     @property
@@ -611,11 +614,11 @@ class PulsoxHidDevice:
         return getattr(self._backend, "protocol", "po400")
 
     @property
-    def model_string(self) -> Optional[str]:
+    def model_string(self) -> str | None:
         """The model string the serial probe read, or None (HID, or no answer)."""
         return getattr(self._backend, "model_string", None)
 
-    def read_report_blocking(self, max_bytes: int = Framing.REPORT_LENGTH, timeout_seconds: float = 2.0) -> Optional[bytes]:
+    def read_report_blocking(self, max_bytes: int = Framing.REPORT_LENGTH, timeout_seconds: float = 2.0) -> bytes | None:
         return self._backend.read_report_blocking(max_bytes, timeout_seconds)
 
     def get_descriptor_info(self) -> dict:

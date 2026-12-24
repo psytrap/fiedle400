@@ -1,25 +1,24 @@
 """Inbound HID report decoders and Parsers factory class."""
 
 from datetime import datetime
-from typing import List, Optional, Tuple
 
 from .checksums import calculate_checksum_7bit, unpack_7bit_le_28bit
-from .models import (
-    DataPoint,
-    DeviceInfo,
-    Framing,
-    HEART_RATE_MAX,
-    HEART_RATE_MIN_LIVE,
-    ResponseHeader,
-    SPO2_MAX,
-    SPO2_MIN_LIVE,
-    SessionInfo,
-)
 from .decompression import (
     ED_STORED_SUBTYPE,
     ED_SUBFRAME_LENGTH,
     ED_SUBFRAME_PAYLOAD_END,
     decode_ed_subframes,
+)
+from .models import (
+    HEART_RATE_MAX,
+    HEART_RATE_MIN_LIVE,
+    SPO2_MAX,
+    SPO2_MIN_LIVE,
+    DataPoint,
+    DeviceInfo,
+    Framing,
+    ResponseHeader,
+    SessionInfo,
 )
 
 SERIAL_REPORT_MIN_LENGTH = 12
@@ -46,7 +45,7 @@ _INDEX_TABLE_HEADERS = (ResponseHeader.COMMAND_ACK, Framing.HEADER_BYTE_0)
 _DATA_FRAME_HEADERS = (ResponseHeader.STORED_DATA, ResponseHeader.LIVE_STREAM)
 
 
-def parse_serial_response(report_bytes: bytes) -> Tuple[Optional[str], Optional[str]]:
+def parse_serial_response(report_bytes: bytes) -> tuple[str | None, str | None]:
     """Parses 0xFE / 0xF1 device info input report to extract (serial_number, user_profile)."""
     serial_number, user_profile = None, None
     if len(report_bytes) >= SERIAL_REPORT_MIN_LENGTH:
@@ -68,7 +67,7 @@ def parse_serial_response(report_bytes: bytes) -> Tuple[Optional[str], Optional[
     return serial_number, user_profile
 
 
-def parse_storage_architecture_response(report_bytes: bytes) -> Optional[str]:
+def parse_storage_architecture_response(report_bytes: bytes) -> str | None:
     """Parses 0x9E / 0x9F Flash storage architecture report into payload and block size string."""
     if len(report_bytes) >= GEOMETRY_REPORT_MIN_LENGTH and report_bytes[0] in _GEOMETRY_HEADERS:   # not 0xF0: a bare ACK (f0 70) is no geometry
         chunk_size = report_bytes[1]
@@ -98,7 +97,7 @@ def parse_device_info(report_bytes: bytes) -> DeviceInfo:
                 info.firmware_version = f"v{version_major}.{version_minor}.{version_patch}"
             else:
                 info.firmware_version = None
-            
+
         if len(report_bytes) >= SERIAL_REPORT_MIN_LENGTH:
             # T-113 #10: inner 0x00 bytes are part of the number; only the trailing padding goes.
             serial_bytes = bytes(report_bytes[5:SERIAL_REPORT_MIN_LENGTH]).rstrip(b"\x00")
@@ -115,7 +114,7 @@ def _safe_session_datetime(
     hour_byte: int,
     minute_byte: int = 0,
     second_byte: int = 0,
-) -> Optional[datetime]:
+) -> datetime | None:
     """Clamps raw protocol date/time bytes into a valid datetime, or None on invalid calendar date."""
     year = YEAR_BASE + year_offset if year_offset < 100 else FALLBACK_YEAR
     month = max(1, min(12, month_byte))
@@ -129,7 +128,7 @@ def _safe_session_datetime(
         return None
 
 
-def _parse_ec_session_report(report_bytes: bytes) -> List[SessionInfo]:
+def _parse_ec_session_report(report_bytes: bytes) -> list[SessionInfo]:
     """Parses one 0xEC segment metadata report into a single-item SessionInfo list (or empty)."""
     user_id = report_bytes[2] if len(report_bytes) > 2 else 1
     session_id = report_bytes[3] if len(report_bytes) > 3 else 1
@@ -162,9 +161,9 @@ def _parse_ec_session_report(report_bytes: bytes) -> List[SessionInfo]:
     )]
 
 
-def _parse_multi_session_table(report_bytes: bytes) -> List[SessionInfo]:
+def _parse_multi_session_table(report_bytes: bytes) -> list[SessionInfo]:
     """Parses a 0xF0 / 0x7D multi-session index table report."""
-    sessions: List[SessionInfo] = []
+    sessions: list[SessionInfo] = []
     total_sessions = report_bytes[2]
     if total_sessions == 0:
         return sessions
@@ -203,7 +202,7 @@ def _parse_multi_session_table(report_bytes: bytes) -> List[SessionInfo]:
     return sessions
 
 
-def parse_session_index_table(report_bytes: bytes) -> List[SessionInfo]:
+def parse_session_index_table(report_bytes: bytes) -> list[SessionInfo]:
     """Parses a 0x9C / 0xA5 storage index report or 0xEC segment metadata report into SessionInfo objects."""
     if len(report_bytes) < SESSION_INDEX_MIN_LENGTH:
         return []
@@ -222,13 +221,13 @@ def parse_user_id_descriptor(report_bytes: bytes) -> int:
     return 1
 
 
-def parse_ed_data_frames(report_bytes: bytes, base_timestamp: Optional[datetime] = None,
-                         state: Optional[dict] = None) -> List[DataPoint]:
+def parse_ed_data_frames(report_bytes: bytes, base_timestamp: datetime | None = None,
+                         state: dict | None = None) -> list[DataPoint]:
     """Parses 0xED / 0xEB session streaming and storage sub-chunks extracted from Pulsox PO-400 / CMS-60D v2.
 
     Pass the same `state` dict for the frames of one series, so a base value set in an earlier
     frame carries over (T-113 #8)."""
-    datapoints = []
+    datapoints: list[DataPoint] = []
     if base_timestamp is None:
         base_timestamp = datetime.now()
 
@@ -289,33 +288,33 @@ parse_eb_data_frames = parse_ed_data_frames
 
 class Parsers:
     """Stateless Factory for parsing inbound 64-byte USB HID Response Reports."""
-    
+
     @staticmethod
     def parse_device_info(report_bytes: bytes) -> DeviceInfo:
         return parse_device_info(report_bytes)
 
     @staticmethod
-    def parse_serial(report_bytes: bytes) -> Tuple[Optional[str], Optional[str]]:
+    def parse_serial(report_bytes: bytes) -> tuple[str | None, str | None]:
         return parse_serial_response(report_bytes)
 
     @staticmethod
-    def parse_geometry(report_bytes: bytes) -> Optional[str]:
+    def parse_geometry(report_bytes: bytes) -> str | None:
         return parse_storage_architecture_response(report_bytes)
 
     @staticmethod
-    def parse_eb_frames(report_bytes: bytes, base_timestamp: Optional[datetime] = None) -> List[DataPoint]:
+    def parse_eb_frames(report_bytes: bytes, base_timestamp: datetime | None = None) -> list[DataPoint]:
         return parse_eb_data_frames(report_bytes, base_timestamp)
 
     @staticmethod
-    def parse_ed_frames(report_bytes: bytes, base_timestamp: Optional[datetime] = None) -> List[DataPoint]:
+    def parse_ed_frames(report_bytes: bytes, base_timestamp: datetime | None = None) -> list[DataPoint]:
         return parse_ed_data_frames(report_bytes, base_timestamp)
 
     @staticmethod
-    def decode_ed_subframes(subframes: List[bytes], is_spo2: bool = True) -> List[Optional[int]]:
+    def decode_ed_subframes(subframes: list[bytes], is_spo2: bool = True) -> list[int | None]:
         return decode_ed_subframes(subframes, is_spo2)
 
     @staticmethod
-    def parse_session_index(report_bytes: bytes) -> List[SessionInfo]:
+    def parse_session_index(report_bytes: bytes) -> list[SessionInfo]:
         return parse_session_index_table(report_bytes)
 
     @staticmethod

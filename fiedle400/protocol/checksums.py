@@ -1,13 +1,12 @@
 """7-Bit modulo-128 checksums and 7-bit Little-Endian integer unpacking utilities."""
 
-from typing import List, Union
 
 SEVEN_BIT_MASK = 0x7F
 SEVEN_BIT_SHIFT = 7
 MSB_BIT = 0x80
 
 
-def calculate_checksum_7bit(data: Union[bytes, bytearray, List[int]]) -> int:
+def calculate_checksum_7bit(data: bytes | bytearray | list[int]) -> int:
     """Calculates 7-bit Modulo-128 sum checksum: (sum(data)) mod 128."""
     return sum(data) & SEVEN_BIT_MASK
 

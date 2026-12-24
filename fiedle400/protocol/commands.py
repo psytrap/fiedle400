@@ -2,10 +2,9 @@
 
 from datetime import datetime
 from enum import IntEnum
-from typing import List, Optional
 
-from .models import Framing, Opcode
 from .checksums import SEVEN_BIT_MASK, SEVEN_BIT_SHIFT, calculate_checksum_7bit
+from .models import Framing, Opcode
 
 
 class StorageSubcommand(IntEnum):
@@ -38,22 +37,22 @@ SET_RTC_TRAILER = [0x01, 0x34]
 READ_RTC_SUBCOMMAND = 0x02
 
 
-def build_hid_command(command_code: int, args: Optional[List[int]] = None) -> bytes:
+def build_hid_command(command_code: int, args: list[int] | None = None) -> bytes:
     """Builds a 64-byte HID output report formatted for Contec/GigaDevice HID controllers.
-    
+
     Format: 0x7D, 0x81, command_code, [args...], padded to 64 bytes with 0x80.
     """
     payload = [Framing.HEADER_BYTE_0, Framing.HEADER_BYTE_1, command_code & 0xFF]
     if args:
         payload.extend([argument & 0xFF for argument in args])
-    
+
     padding_length = Framing.REPORT_LENGTH - len(payload)
     return bytes(payload + [Framing.PADDING_BYTE] * padding_length)
 
 
 def build_unlock_negotiate_handshake() -> bytes:
     """Builds the 64-byte combined unlock & storage negotiation HID report (Packet #549).
-    
+
     Concatenates Opcode.UNLOCK_HANDSHAKE (0xA7) and Opcode.STORAGE_NEGOTIATION (0xA2)
     to unlock the PO-400 microcontroller state machine.
     """
@@ -96,7 +95,7 @@ def build_session_data_command(sub_command: int, block_id: int, session_id: int)
         ]
         checksum = calculate_checksum_7bit(base)
         command = base + [checksum]
-    
+
     command.extend([BARE_REPORT_PADDING] * (Framing.REPORT_LENGTH - len(command)))
     return bytes(command)
 
@@ -205,7 +204,7 @@ def build_delete_entry_command(user_id: int, entry: int, series: int = SERIES_PU
     return bytes(command + [BARE_REPORT_PADDING] * (Framing.REPORT_LENGTH - len(command)))
 
 
-def build_set_time_command(date_time: Optional[datetime] = None) -> bytes:
+def build_set_time_command(date_time: datetime | None = None) -> bytes:
     """Builds a 64-byte 0x83 HID report to set the device Real-Time Clock (RTC)."""
     if date_time is None:
         date_time = datetime.now()
@@ -234,9 +233,9 @@ def build_read_time_command() -> bytes:
 
 class Commands:
     """Stateless Factory for constructing 64-byte USB HID Outbound Command Reports."""
-    
+
     @staticmethod
-    def build_hid(command_code: int, args: Optional[List[int]] = None) -> bytes:
+    def build_hid(command_code: int, args: list[int] | None = None) -> bytes:
         return build_hid_command(command_code, args)
 
     @staticmethod
@@ -292,5 +291,5 @@ class Commands:
         return build_read_time_command()
 
     @staticmethod
-    def set_time(date_time: Optional[datetime] = None) -> bytes:
+    def set_time(date_time: datetime | None = None) -> bytes:
         return build_set_time_command(date_time)

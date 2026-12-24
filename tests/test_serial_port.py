@@ -25,8 +25,14 @@ except ImportError:
     pty = termios = None
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from hwsim import scrub_environment, FakeOximeter, Trace, VirtualClock, make_fake_hid_module  # noqa: E402
 import test_hwsim_realtrace as rt  # noqa: E402
+from hwsim import (  # noqa: E402
+    FakeOximeter,
+    Trace,
+    VirtualClock,
+    make_fake_hid_module,
+    scrub_environment,
+)
 
 from fiedle400 import cli, device_helpers, protocol, serial_port  # noqa: E402
 from fiedle400.engine import SerialDeviceEngine  # noqa: E402

@@ -14,7 +14,7 @@ import json
 import os
 import struct
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from fiedle400.export import (
     SPO2_HEADER_SIZE,
@@ -34,7 +34,7 @@ RECORDING_EXTENSIONS = (".spo2", ".csv", ".json")
 _value = reading_value  # shared with the .SpO2 writer (T-115 #6)
 
 
-def _record_from_text(timestamp_text: str, spo2: Optional[int], heart_rate: Optional[int]) -> Dict[str, Any]:
+def _record_from_text(timestamp_text: str, spo2: int | None, heart_rate: int | None) -> dict[str, Any]:
     return {
         "timestamp": timestamp_text,
         "spo2": spo2,
@@ -43,11 +43,11 @@ def _record_from_text(timestamp_text: str, spo2: Optional[int], heart_rate: Opti
     }
 
 
-def _record(timestamp: datetime, spo2: Optional[int], heart_rate: Optional[int]) -> Dict[str, Any]:
+def _record(timestamp: datetime, spo2: int | None, heart_rate: int | None) -> dict[str, Any]:
     return _record_from_text(timestamp.isoformat(), spo2, heart_rate)
 
 
-def read_spo2_file(filepath: str) -> Tuple[Optional[datetime], List[Dict[str, Any]]]:
+def read_spo2_file(filepath: str) -> tuple[datetime | None, list[dict[str, Any]]]:
     """Parse a Contec .SpO2 binary file (SPO2_FORMAT.md) into start time and records.
 
     Clockless recordings (e.g. PO-250 / CMS50D+ saved by SpO2 Assistant or fiedle400) store
@@ -78,8 +78,8 @@ def read_spo2_file(filepath: str) -> Tuple[Optional[datetime], List[Dict[str, An
         return None, records
     try:
         start_date_time = datetime(year, month, day, hour, minute, second)
-    except ValueError:
-        raise ValueError(f"Invalid start time in the .SpO2 header: {year}-{month}-{day} {hour}:{minute}:{second}")
+    except ValueError as error:
+        raise ValueError(f"Invalid start time in the .SpO2 header: {year}-{month}-{day} {hour}:{minute}:{second}") from error
     records = [
         _record(
             start_date_time + timedelta(seconds=i),
@@ -91,13 +91,13 @@ def read_spo2_file(filepath: str) -> Tuple[Optional[datetime], List[Dict[str, An
     return start_date_time, records
 
 
-def _from_rows(rows: List[Dict[str, Any]], filepath: str) -> Tuple[Optional[datetime], List[Dict[str, Any]]]:
+def _from_rows(rows: list[dict[str, Any]], filepath: str) -> tuple[datetime | None, list[dict[str, Any]]]:
     """Records from dict rows (CSV or JSON). A row without a usable timestamp follows
     the previous one by a second; the first row must have one, since the viewer's
     time axis would otherwise be invented. Supports both ISO datetimes and elapsed HH:MM:SS."""
-    records: List[Dict[str, Any]] = []
-    previous_datetime: Optional[datetime] = None
-    previous_elapsed: Optional[int] = None
+    records: list[dict[str, Any]] = []
+    previous_datetime: datetime | None = None
+    previous_elapsed: int | None = None
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError(f"Unexpected record {row!r} in {filepath}")
@@ -133,16 +133,16 @@ def _from_rows(rows: List[Dict[str, Any]], filepath: str) -> Tuple[Optional[date
     return parse_record_datetime(records[0]["timestamp"]), records
 
 
-def read_csv_file(filepath: str) -> Tuple[Optional[datetime], List[Dict[str, Any]]]:
+def read_csv_file(filepath: str) -> tuple[datetime | None, list[dict[str, Any]]]:
     """Parse a fiedle400 CSV export (columns timestamp, spo2, heart_rate, ...)."""
     # utf-8-sig: Excel's "CSV UTF-8" starts with a byte-order mark (T-115 #4).
-    with open(filepath, "r", encoding="utf-8-sig", newline="") as csv_file:
+    with open(filepath, encoding="utf-8-sig", newline="") as csv_file:
         return _from_rows(list(csv.DictReader(csv_file)), filepath)
 
 
-def read_json_file(filepath: str) -> Tuple[Optional[datetime], List[Dict[str, Any]]]:
+def read_json_file(filepath: str) -> tuple[datetime | None, list[dict[str, Any]]]:
     """Parse a fiedle400 JSON export (a list of records, or {"samples": [...]})."""
-    with open(filepath, "r", encoding="utf-8") as json_file:
+    with open(filepath, encoding="utf-8") as json_file:
         data = json.load(json_file)
     rows = data.get("samples") if isinstance(data, dict) else data
     if not isinstance(rows, list):
@@ -150,7 +150,7 @@ def read_json_file(filepath: str) -> Tuple[Optional[datetime], List[Dict[str, An
     return _from_rows(rows, filepath)
 
 
-def load_session_file(filepath: str) -> Tuple[Optional[datetime], List[Dict[str, Any]]]:
+def load_session_file(filepath: str) -> tuple[datetime | None, list[dict[str, Any]]]:
     """Load a recording from a .spo2, .csv or .json file (chosen by extension)."""
     if not os.path.isfile(filepath):
         raise FileNotFoundError(f"File not found: {filepath}")
@@ -164,7 +164,7 @@ def load_session_file(filepath: str) -> Tuple[Optional[datetime], List[Dict[str,
     raise ValueError(f"Unsupported file format '{extension}' for {filepath} (use .spo2, .csv or .json)")
 
 
-def find_latest_session_file(search_directory: str = ".") -> Optional[str]:
+def find_latest_session_file(search_directory: str = ".") -> str | None:
     """The most recently modified .spo2/.csv/.json file in `search_directory`, or None."""
     candidates = {
         os.path.abspath(candidate_path)

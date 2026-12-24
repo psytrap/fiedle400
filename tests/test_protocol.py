@@ -1,9 +1,10 @@
 import unittest
 from datetime import datetime
+
 from fiedle400.protocol import (
     Commands,
-    Parsers,
     Opcode,
+    Parsers,
     SessionInfo,
     decode_usb_vid_pid,
 )
@@ -37,7 +38,7 @@ class TestProtocol(unittest.TestCase):
         raw = bytes([0xED, 0x04, 0x01, 0x00, 0x00, 0x03, 0x00, 0x00, 0x76, 0x71, 0x10] + [0] * 18)
         checksum = sum(raw[:29]) & 0x7F
         raw_full = raw[:29] + bytes([checksum])
-        
+
         points = Parsers.parse_ed_frames(raw_full)
         self.assertGreater(len(points), 0)
         self.assertEqual(points[0].spo2, 96)

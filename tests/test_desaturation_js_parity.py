@@ -18,8 +18,9 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from fiedle400 import desaturation, spo2_viewer  # noqa: E402
 import make_desat_probe  # noqa: E402
+
+from fiedle400 import desaturation, spo2_viewer  # noqa: E402
 
 BEGIN, END = "// BEGIN desaturation-port", "// END desaturation-port"
 
@@ -115,7 +116,7 @@ class TestJsMatchesPython(unittest.TestCase):
         cases = [dict(spo2=case_series, drop=drop, min_time=min_time, criteria=criteria) for case_series in series_list for drop, min_time, criteria in parameters]
         got = self._run_js(cases)
         self.assertEqual(len(got), len(cases))
-        for case, js_result in zip(cases, got):
+        for case, js_result in zip(cases, got, strict=True):
             events = desaturation.detect_events(case["spo2"], drop=case["drop"], min_time=case["min_time"])
             python_result = json.loads(json.dumps({"events": events,
                                         "summary": desaturation.summarize(case["spo2"], events, case["criteria"])}))
@@ -164,7 +165,7 @@ class TestJsMatchesPython(unittest.TestCase):
         cases = [dict(spo2=case_series, drop=drop, min_time=min_time, pulse=True) for case_series in series_list for drop, min_time in (parameters or self.PULSE_PARAMETERS)]
         got = self._run_js(cases)
         self.assertEqual(len(got), len(cases))
-        for case, js_result in zip(cases, got):
+        for case, js_result in zip(cases, got, strict=True):
             events = desaturation.detect_pulse_events(case["spo2"], drop=case["drop"], min_time=case["min_time"])
             python_result = json.loads(json.dumps({"events": events, "summary": desaturation.summarize_pulse(case["spo2"], events)}))
             where = f"pulse drop={case['drop']} min_time={case['min_time']} series={case['spo2']}"

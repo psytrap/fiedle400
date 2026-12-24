@@ -1,13 +1,13 @@
 """Headless unit tests for fiedle400/wizard.py and default GUI dispatch (P040, P057, P093, P128)."""
 
 import contextlib
-from datetime import datetime, timedelta
 import io
 import os
 import sys
 import tempfile
 import threading
 import unittest
+from datetime import datetime, timedelta
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -260,7 +260,7 @@ class TestWizardController(WizardControllerTestBase):
         self.assertEqual(outcome.saved_path, os.path.abspath(save_path))
         self.assertEqual(outcome.finished_count, 2)
         self.assertTrue(progress_events)
-        with open(save_path, "r", encoding="utf-8") as handle:
+        with open(save_path, encoding="utf-8") as handle:
             content = handle.read()
         self.assertIn('"username": "Alice"', content)
 
@@ -398,7 +398,7 @@ class TestWizardController(WizardControllerTestBase):
         self.assertEqual(suggested_name, "sample.html")
         written = controller.convert_spo2_to_html(spo2_path, html_path)
         self.assertEqual(written, os.path.abspath(html_path))
-        with open(html_path, "r", encoding="utf-8") as handle:
+        with open(html_path, encoding="utf-8") as handle:
             self.assertIn('"username": "Bob"', handle.read())
 
     def test_format_session_start_clockless_and_convert_zero_date_spo2(self):
@@ -421,7 +421,7 @@ class TestWizardController(WizardControllerTestBase):
         controller = wizard.WizardController(snapshot_function=lambda _backend: ())
         written = controller.convert_spo2_to_html(spo2_path, html_path)
         self.assertEqual(written, os.path.abspath(html_path))
-        with open(html_path, "r", encoding="utf-8") as handle:
+        with open(html_path, encoding="utf-8") as handle:
             html_content = handle.read()
         self.assertIn("00:00:00", html_content)
         self.assertIn("00:00:01", html_content)

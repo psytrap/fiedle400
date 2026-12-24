@@ -3,26 +3,27 @@
 import queue
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import List, Optional, Dict, Any, Union, Callable
+from typing import Any, TextIO
 
 from ..device_helpers import ERASE_REFUSED, erase_supported
 from ..protocol import (
+    SEVEN_BIT_MASK,
     Commands,
     DeviceInfo,
     Framing,
     Opcode,
     Parsers,
     ResponseHeader,
-    SEVEN_BIT_MASK,
     SessionInfo,
     calculate_checksum_7bit,
+    manual,
 )
 from ..protocol.commands import SERIES_PULSE, SERIES_SPO2
-from ..protocol import manual
 from .buffer import SerialByteStreamBuffer
-from .detector import SerialPacketDetector, DecodedPacket
+from .detector import DecodedPacket, SerialPacketDetector
 
 # The device answers the clock query, but with the same bytes every time (PROTOCOL.md §3.3).
 CLOCK_NOT_REPORTED = "not reported by the device"
@@ -111,11 +112,11 @@ class _SessionTransferState:
     session_info: SessionInfo
     base_timestamp: datetime
     target_records: int
-    records: List[Dict[str, Any]] = field(default_factory=list)
-    block_spo2_packets: List[DecodedPacket] = field(default_factory=list)
-    block_heart_rate_packets: List[DecodedPacket] = field(default_factory=list)
-    last_block_spo2: Optional[int] = None
-    last_block_heart_rate: Optional[int] = None
+    records: list[dict[str, Any]] = field(default_factory=list)
+    block_spo2_packets: list[DecodedPacket] = field(default_factory=list)
+    block_heart_rate_packets: list[DecodedPacket] = field(default_factory=list)
+    last_block_spo2: int | None = None
+    last_block_heart_rate: int | None = None
     total_packets: int = 0
     total_sequence_gaps: int = 0
     corrupt_frames: int = 0
@@ -129,11 +130,11 @@ class SerialDeviceEngine:
         self.device = device
         self.buffer = SerialByteStreamBuffer()
         self.detector = SerialPacketDetector()
-        self.dump_file = None
-        self.last_dump_time = None
+        self.dump_file: TextIO | None = None
+        self.last_dump_time: float | None = None
         self._is_mock = hasattr(device, "responses")  # test doubles script replies; real devices never do
         self.single_erase_unsupported = False  # set by clear_memory, T-074
-        self.download_warnings: List[str] = []  # populated by download_session/download_manual, T-094
+        self.download_warnings: list[str] = []  # populated by download_session/download_manual, T-094
 
         # T-088: an opt-in background thread that continuously drains the HID fd into a queue,
         # decoupled from whatever this engine's caller is doing at the time -- removing read-loop
@@ -142,10 +143,10 @@ class SerialDeviceEngine:
         # `background_reader=True` explicitly. Nothing else may call `self.device.read_report()`
         # directly once this is on -- everything goes through `_dequeue_report()` instead, so
         # the fd only ever has one reader.
-        self._report_queue: "queue.Queue[bytes]" = queue.Queue()
-        self._reader_error: Optional[BaseException] = None  # why the reader thread stopped, T-112
+        self._report_queue: queue.Queue[bytes] = queue.Queue()
+        self._reader_error: BaseException | None = None  # why the reader thread stopped, T-112
         self._manual_carry = b""  # a Manual-mode frame cut off at the end of the last read, T-112
-        self._reader_thread: Optional[threading.Thread] = None
+        self._reader_thread: threading.Thread | None = None
         self._reader_stop = threading.Event()
         self._use_background_reader = background_reader and not self._is_mock and not SIMULATED_DEVICE_ACTIVE
         if self._use_background_reader:
@@ -180,7 +181,7 @@ class SerialDeviceEngine:
         self._stop_reader_thread()
         self.device.close()
 
-    def _dequeue_report(self, timeout: float = 0.0) -> Optional[bytes]:
+    def _dequeue_report(self, timeout: float = 0.0) -> bytes | None:
         """Returns the next HID report, or None if none is available within `timeout` seconds.
 
         With the background reader active, reports already pulled off the fd are served from
@@ -198,7 +199,7 @@ class SerialDeviceEngine:
                     f"The device stopped answering (unplugged?): {self._reader_error}") from self._reader_error
             return None
 
-    def _flush_before_command(self, debug: Union[bool, int] = 0):
+    def _flush_before_command(self, debug: bool | int = 0):
         """Drains whatever is already queued/buffered before writing a new command (T-090).
 
         Unifies what was ~9 separate `while self._dequeue_report(): pass` copies into one
@@ -217,7 +218,7 @@ class SerialDeviceEngine:
         if int(debug) >= 1 and drained:
             print(f"[DEBUG] _flush_before_command() dropped {drained} stale report(s)")
 
-    def read_raw_report(self, timeout: float = 0.0) -> Optional[bytes]:
+    def read_raw_report(self, timeout: float = 0.0) -> bytes | None:
         """Reads one raw HID report with no packet decoding -- for one-off protocol steps (like
         the CLI's initial handshake probe) that need the device's immediate reply directly."""
         return self._dequeue_report(timeout=timeout)
@@ -244,7 +245,7 @@ class SerialDeviceEngine:
         self._log_dump("OUT", report_bytes, description)
         return self.device.write_report(report_bytes)
 
-    def read_packets(self, base_timestamp: Optional[datetime] = None, debug: Union[bool, int] = 0) -> List[DecodedPacket]:
+    def read_packets(self, base_timestamp: datetime | None = None, debug: bool | int = 0) -> list[DecodedPacket]:
         """Reads next available report from physical HID device and detects embedded packet events."""
         report = self._dequeue_report()
         if not report:
@@ -275,11 +276,11 @@ class SerialDeviceEngine:
 
     def wait_for_packet(
         self,
-        expected_types: Union[str, tuple, list, set],
-        base_timestamp: Optional[datetime] = None,
+        expected_types: str | tuple | list | set,
+        base_timestamp: datetime | None = None,
         timeout: float = 1.0,
-        debug: Union[bool, int] = 0,
-    ) -> Optional[DecodedPacket]:
+        debug: bool | int = 0,
+    ) -> DecodedPacket | None:
         """Reads packets until one with a `packet_type` in `expected_types` arrives, or
         `timeout` seconds pass with no match -- the "wait for the expected reply, discard
         anything else" half of a clean request/response exchange (T-089). Every decoded
@@ -299,7 +300,7 @@ class SerialDeviceEngine:
                 self._sleep(IDLE_READ_SLEEP)
         return None
 
-    def _await_eb_count(self, target_count: int, max_timeout: float, debug: Union[bool, int] = 0) -> int:
+    def _await_eb_count(self, target_count: int, max_timeout: float, debug: bool | int = 0) -> int:
         """Reads live stream packets until `target_count` 0xEB events arrive, timeout expires, or stream is empty."""
         eb_count = 0
         start_time = time.time()
@@ -330,7 +331,7 @@ class SerialDeviceEngine:
             print(f"[DEBUG IN] Received {eb_count}/{target_count} 0xEB stream messages (elapsed: {time.time() - start_time:.2f}s).")
         return eb_count
 
-    def _drain_residual_eb_reports(self, debug: Union[bool, int] = 0) -> int:
+    def _drain_residual_eb_reports(self, debug: bool | int = 0) -> int:
         """Drains residual 0xEB reports until quiet; keeps any first non-stream report in `self.buffer`."""
         # Drain residual stream reports until none came for 200 ms (T-112: it used to stop after
         # two empty polls, about 5 ms). A non-stream report ends the drain and is kept in the
@@ -359,7 +360,7 @@ class SerialDeviceEngine:
             print(f"[DEBUG IN] Drained {drained_reports} residual HID reports.")
         return drained_reports
 
-    def wait_for_eb_stream(self, target_count: int = 10, max_timeout: float = 10.0, debug: Union[bool, int] = 0) -> int:
+    def wait_for_eb_stream(self, target_count: int = 10, max_timeout: float = 10.0, debug: bool | int = 0) -> int:
         """Enables periodic streaming (0x9B) and listens until target_count (default 10) 0xEB messages have been reported before starting other communication."""
         stream_command = Commands.query_data_stream()
         if int(debug) >= 1:
@@ -380,7 +381,7 @@ class SerialDeviceEngine:
         self._drain_residual_eb_reports(debug=debug)
         return eb_count
 
-    def _send_segment_ack(self, debug: Union[bool, int] = 0) -> None:
+    def _send_segment_ack(self, debug: bool | int = 0) -> None:
         ack_command = Commands.segment_ack()
         if int(debug) >= 1:
             print(f"[DEBUG OUT] Serial Engine Non-Destructive Segment Ack (0x9D 0x02): {ack_command[:16].hex()}")
@@ -464,7 +465,7 @@ class SerialDeviceEngine:
             transfer.block_spo2_packets.append(event)
         elif event.heart_rate is not None:
             transfer.block_heart_rate_packets.append(event)
-        elif event.invalid_sample:
+        elif event.invalid_sample and event.block_id is not None:
             target_list = (
                 transfer.block_spo2_packets
                 if event.block_id % 2 == 1
@@ -479,8 +480,8 @@ class SerialDeviceEngine:
         page_index: int,
         data_type: int,
         label: str,
-        target_buffer: List[DecodedPacket],
-        debug: Union[bool, int] = 0,
+        target_buffer: list[DecodedPacket],
+        debug: bool | int = 0,
     ) -> bool:
         """Requests one SpO2 or Pulse page window and drains frames until quiet, complete, or timed out."""
         command = Commands.session_page(
@@ -538,10 +539,10 @@ class SerialDeviceEngine:
     def download_session(
         self,
         session_info: SessionInfo,
-        debug: Union[bool, int] = 0,
-        on_progress: Optional[Callable[[int, int], None]] = None,
-        cancel_check: Optional[Callable[[], bool]] = None,
-    ) -> List[Dict[str, Any]]:
+        debug: bool | int = 0,
+        on_progress: Callable[[int, int], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> list[dict[str, Any]]:
         """Downloads stored oximetry session records using SerialPacketDetector engine."""
         if session_info.manual:
             return self.download_manual(
@@ -678,7 +679,7 @@ class SerialDeviceEngine:
             model = firmware_report[1:9].decode("ascii", errors="ignore").strip()
             info.hardware_id = "".join(char for char in model if char.isalnum() or char in "-_ ").strip() or None
 
-    def _query_serial_and_profile(self, info: DeviceInfo, debug: Union[bool, int] = 0) -> None:
+    def _query_serial_and_profile(self, info: DeviceInfo, debug: bool | int = 0) -> None:
         """Queries 0x8E and reads up to SERIAL_PROFILE_READ_ATTEMPTS direct F1/FE replies."""
         # T-089: NOT migrated to wait_for_packet(). The detector's SERIAL_PROFILE branch only
         # fires on `header == 0x8E` (detector.py:detect_and_decode_stream), but the real reply's
@@ -709,7 +710,7 @@ class SerialDeviceEngine:
             info.user_profile = profile_from_reply
         self._sleep(COMMAND_PACE_SECONDS)
 
-    def read_device_info(self, debug: Union[bool, int] = 0) -> Dict[str, Any]:
+    def read_device_info(self, debug: bool | int = 0) -> dict[str, Any]:
         """Queries and returns device hardware, firmware, RTC clock, user profile, and geometry info."""
         info = DeviceInfo()
         active_user_id = 1
@@ -762,7 +763,7 @@ class SerialDeviceEngine:
             "rtc_time_text": rtc_time_text,
         }
 
-    def list_sessions(self, debug: Union[bool, int] = 0, attempts: int = 3, retry_delay: float = 0.3) -> List[SessionInfo]:
+    def list_sessions(self, debug: bool | int = 0, attempts: int = 3, retry_delay: float = 0.3) -> list[SessionInfo]:
         """Queries device session index table using packet detection.
 
         An empty result is known to show up sporadically even when the device does have
@@ -781,7 +782,7 @@ class SerialDeviceEngine:
                 self._sleep(retry_delay)
         return sessions
 
-    def _list_sessions_once(self, debug: Union[bool, int] = 0) -> List[SessionInfo]:
+    def _list_sessions_once(self, debug: bool | int = 0) -> list[SessionInfo]:
         self._write_report(Commands.unlock_handshake(), "Unlock Handshake (0xA7/0xA2)")
         self._sleep(HANDSHAKE_PACE_SECONDS)
         self._flush_before_command(debug=debug)  # Flush ACK
@@ -826,9 +827,9 @@ class SerialDeviceEngine:
         return sessions
 
     # --- Manual mode (PROTOCOL.md 3.14, T-042) ---------------------------------------------------
-    def _manual_frames(self, done, timeout: float = 1.0, quiet: float = 0.3, debug: Union[bool, int] = 0) -> List[bytes]:
+    def _manual_frames(self, done, timeout: float = 1.0, quiet: float = 0.3, debug: bool | int = 0) -> list[bytes]:
         """Reads reports until done(frames) is true, nothing new came for `quiet` s, or `timeout` s passed."""
-        got: List[bytes] = []
+        got: list[bytes] = []
         start = last = time.time()
         while time.time() - start < timeout and time.time() - last < quiet:
             report = self._dequeue_report()
@@ -846,7 +847,7 @@ class SerialDeviceEngine:
                 self._sleep(IDLE_READ_SLEEP)
         return got
 
-    def read_manual_header(self, debug: Union[bool, int] = 0) -> Optional[manual.ManualHeader]:
+    def read_manual_header(self, debug: bool | int = 0) -> manual.ManualHeader | None:
         """Asks for the Manual-mode recording's header (`A0`); None when the device does not answer."""
         self._flush_before_command(debug=debug)
         self._write_report(manual.header_query(), "Manual header (0xA0)")
@@ -865,9 +866,9 @@ class SerialDeviceEngine:
     @staticmethod
     def _consume_manual_batch(
         reply: int,
-        got: List[bytes],
-        values: List[int],
-        pending: Dict[int, List[int]],
+        got: list[bytes],
+        values: list[int],
+        pending: dict[int, list[int]],
     ) -> bool:
         """Applies one round of Manual-mode subframes against `values` and out-of-order cache `pending`."""
         progressed = False
@@ -892,10 +893,10 @@ class SerialDeviceEngine:
         opcode: int,
         reply: int,
         samples: int,
-        debug: Union[bool, int] = 0,
-        on_progress: Optional[Callable[[int, int], None]] = None,
-        cancel_check: Optional[Callable[[], bool]] = None,
-    ) -> List[int]:
+        debug: bool | int = 0,
+        on_progress: Callable[[int, int], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> list[int]:
         """One series, 27 values per subframe. A missing subframe is asked for again from where
         the series broke off, as SpO2 Assistant does (`9N 7F`, then `9N 00` from that subframe).
 
@@ -919,10 +920,10 @@ class SerialDeviceEngine:
         A resume (stop + re-request) is only issued when a whole round made zero progress, and
         gives up only after `MAX_CONSECUTIVE_STALLS` *consecutive* no-progress rounds, reset on
         any progress -- not a fixed total budget that a single early gap could exhaust."""
-        values: List[int] = []
+        values: list[int] = []
         self._write_report(manual.series_request(opcode), f"Manual series (0x{opcode:02X})")
         consecutive_stalls = 0
-        pending: Dict[int, List[int]] = {}  # subframe seq -> decoded values, received ahead of `expected`
+        pending: dict[int, list[int]] = {}  # subframe seq -> decoded values, received ahead of `expected`
 
         def enough(frames) -> bool:
             if cancel_check is not None and cancel_check():
@@ -966,10 +967,10 @@ class SerialDeviceEngine:
     def download_manual(
         self,
         session_info: SessionInfo,
-        debug: Union[bool, int] = 0,
-        on_progress: Optional[Callable[[int, int], None]] = None,
-        cancel_check: Optional[Callable[[], bool]] = None,
-    ) -> List[Dict[str, Any]]:
+        debug: bool | int = 0,
+        on_progress: Callable[[int, int], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> list[dict[str, Any]]:
         """Downloads the Manual-mode recording: SpO2 (`A3`), ack (`A7 01`), pulse (`A2`), ack (`A7 00`),
         then `A3 7F` / `A2 7F` to end. Read-only: nothing here erases the recording."""
         samples = session_info.record_count
@@ -1039,10 +1040,10 @@ class SerialDeviceEngine:
         target_session: int = 0,
         download_all: bool = True,
         timeout_override: float = 0,
-        debug: Union[bool, int] = 0,
-        dump_file: Optional[str] = None,
-        records_out: Optional[List[Dict[str, Any]]] = None,
-    ) -> List[Dict[str, Any]]:
+        debug: bool | int = 0,
+        dump_file: str | None = None,
+        records_out: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
         """Extracts stored records for targeted or all session IDs.
 
         `records_out`, when given, is filled session by session and returned, so a caller
@@ -1108,7 +1109,7 @@ class SerialDeviceEngine:
                 self.dump_file.close()
                 self.dump_file = None
 
-    def read_rtc_time(self, debug: Union[bool, int] = 0) -> Optional[bytes]:
+    def read_rtc_time(self, debug: bool | int = 0) -> bytes | None:
         """Sends the clock query and returns the raw 0xF2 reply, or None if none came.
 
         The reply has been the same 8 bytes in every recording (PROTOCOL.md §3.3), so it
@@ -1121,7 +1122,7 @@ class SerialDeviceEngine:
         rtc_event = self.wait_for_packet("RTC_RESPONSE", timeout=HANDSHAKE_PACE_SECONDS, debug=debug)
         return rtc_event.raw_payload if rtc_event else None
 
-    def set_rtc_time(self, target_date_time: Optional[datetime] = None, debug: Union[bool, int] = 0) -> bool:
+    def set_rtc_time(self, target_date_time: datetime | None = None, debug: bool | int = 0) -> bool:
         """Sets device RTC timestamp."""
         unlock_command = Commands.unlock_handshake()
         if int(debug) >= 1:
@@ -1136,7 +1137,7 @@ class SerialDeviceEngine:
         self._write_report(set_command, "Set RTC (0x83)")
         return self._wait_for_set_time_reply(debug=debug)
 
-    def _wait_for_set_time_reply(self, timeout: float = SET_TIME_REPLY_TIMEOUT, debug: Union[bool, int] = 0) -> bool:
+    def _wait_for_set_time_reply(self, timeout: float = SET_TIME_REPLY_TIMEOUT, debug: bool | int = 0) -> bool:
         """True only when the device answers the clock-set with its own reply, `F3 ...`
         (`F3 00 73` to the vendor's SET_RTC, PROTOCOL.md §3.3). Before T-111 any decoded
         event counted, including a stale stream report or a bare `F0 70`. The detector has
@@ -1154,7 +1155,7 @@ class SerialDeviceEngine:
                 return True
         return False
 
-    def unlock_handshake(self, debug: Union[bool, int] = 0) -> int:
+    def unlock_handshake(self, debug: bool | int = 0) -> int:
         """Executes unlock handshake (0xA7) & storage negotiation (0xA2) and returns active User ID.
 
         T-089: left as a raw, unfiltered read rather than migrated onto wait_for_packet(). The
@@ -1175,7 +1176,7 @@ class SerialDeviceEngine:
             return Parsers.parse_user_id(report)
         return 1
 
-    def clear_memory(self, session_id: int = 0, debug: Union[bool, int] = 0) -> bool:
+    def clear_memory(self, session_id: int = 0, debug: bool | int = 0) -> bool:
         """Erases one recording (`session_id` > 0) or all of them -- dispatches to `_clear_auto()`
         or `_clear_manual()` depending on which kind of recording `session_id` (or "erase all")
         actually refers to on the device right now.
@@ -1196,7 +1197,7 @@ class SerialDeviceEngine:
             return self._clear_manual(debug=debug)
         return self._clear_auto(session_id, before, debug=debug)
 
-    def _clear_auto(self, session_id: int, before: List[SessionInfo], debug: Union[bool, int] = 0) -> bool:
+    def _clear_auto(self, session_id: int, before: list[SessionInfo], debug: bool | int = 0) -> bool:
         """Erases Auto-mode recording(s): `9D 7F 7F 7F 7F` for all (`_clear_auto_all`), or for
         one, `9D 7F 02 [user] [entry]` (pulse series) then `9D 7F 01 [user] [entry]` (SpO2
         series) once the device has confirmed the first (`_clear_auto_entry`), as the vendor
@@ -1251,7 +1252,7 @@ class SerialDeviceEngine:
         matching_after = sum(1 for session in after if looks_like_target(session))
         return matching_after < matching_before
 
-    def _clear_auto_all(self, debug: Union[bool, int] = 0) -> None:
+    def _clear_auto_all(self, debug: bool | int = 0) -> None:
         """Sends the "erase all" step (`9D 7F`) and waits for its erase-reply status. Just the
         one step -- verification (did it actually disappear) happens back in `_clear_auto()`."""
         command, description = Commands.delete_all(), "Delete All (0x9D 0x7F)"
@@ -1263,7 +1264,7 @@ class SerialDeviceEngine:
         if int(debug) >= 1:
             print(f"[DEBUG] Erase reply status: {'none' if status is None else status}")
 
-    def _clear_auto_entry(self, target: SessionInfo, debug: Union[bool, int] = 0) -> None:
+    def _clear_auto_entry(self, target: SessionInfo, debug: bool | int = 0) -> None:
         """Sends the two-step single-entry delete for `target` -- pulse series (`9D 7F 02 [user]
         [entry]`), then SpO2 series (`9D 7F 01 [user] [entry]`) -- each gated on the previous
         step's erase-reply status, as the vendor tool does. If the device does not answer the
@@ -1288,7 +1289,7 @@ class SerialDeviceEngine:
                 self.single_erase_unsupported = True
                 break
 
-    def _clear_manual(self, debug: Union[bool, int] = 0) -> bool:
+    def _clear_manual(self, debug: bool | int = 0) -> bool:
         """Erases the Manual-mode recording with SpO2.exe's `A1`/`D1` sequence (PROTOCOL.md
         3.14 G, T-072/T-073): `A1 00`, then `A1 01` unless the first step returned a non-zero
         error status (continuing on status 0 or no reply). `A1 04` (third series) is not sent --
@@ -1308,7 +1309,7 @@ class SerialDeviceEngine:
         after = self.list_sessions(debug=debug)
         return not any(session.manual for session in after)
 
-    def _manual_delete_step(self, step: int, debug: Union[bool, int] = 0) -> Optional[int]:
+    def _manual_delete_step(self, step: int, debug: bool | int = 0) -> int | None:
         """Sends one Manual-mode erase step (`A1`) and returns its `D1` reply's status byte
         (0 = done), or None if no reply came."""
         self._flush_before_command(debug=debug)
@@ -1320,7 +1321,7 @@ class SerialDeviceEngine:
         parsed = manual.parse_delete_reply(reply)
         return parsed[1] if parsed else None
 
-    def _erase_status(self, timeout: float = 1.0, quiet: float = 0.3) -> Optional[int]:
+    def _erase_status(self, timeout: float = 1.0, quiet: float = 0.3) -> int | None:
         """Reads what the device sent after an erase command and returns the status byte of its
         `ED 7F [series] [user] [entry] [status] [chk]` reply (0 = done), or None if none came.
 

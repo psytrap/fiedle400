@@ -3,11 +3,11 @@
 Provides stream buffering, packet detection, and high-level device controller workflows.
 """
 
+from ..protocol import DecodedPacket
 from .buffer import SerialByteStreamBuffer
+from .cms50f37 import Cms50F37Engine
 from .detector import SerialPacketDetector
 from .device import SerialDeviceEngine
-from .cms50f37 import Cms50F37Engine
-from ..protocol import DecodedPacket
 
 __all__ = [
     "SerialByteStreamBuffer",

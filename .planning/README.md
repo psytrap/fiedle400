@@ -48,7 +48,7 @@
 | [P109](P109-po250-owner-confirmation.md) | An owner of a real PO-250 confirms a download |
 | [P119](P119-hardware-emulator-bluetooth-hid.md) | Hardware emulator over Bluetooth and over USB HID |
 | [P140](P140-detector-block-switch-state-bug.md) | Analyze and fix `has_active_series` block-type switch regression in `detector.py` |
-| `P141` | *(next ID)* |
+| `P142` | *(next ID)* |
 
 ## Plan Template
 
@@ -67,6 +67,6 @@
 
 ## Verification
 - `python3 -m unittest discover -s tests -t .`
-- `.venv/bin/python -m pyflakes fiedle400 tests scripts`
+- `.venv/bin/python -m ruff check fiedle400 tests scripts && .venv/bin/python -m mypy fiedle400`
 - <Docs / contracts to sync per `AGENTS.md`, or "No docs affected">
 ```

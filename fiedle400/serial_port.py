@@ -15,7 +15,7 @@ Untested on real hardware: nobody on the project owns a serial model yet (T-102,
 import os
 import sys
 import time
-from typing import List, Optional, Tuple
+from typing import Any
 
 from .protocol import cms50f37, manual
 from .protocol.checksums import SEVEN_BIT_MASK, calculate_checksum_7bit
@@ -104,7 +104,7 @@ def _fixed_length(data: bytes) -> int:
     return 0
 
 
-def is_serial_path(path: Optional[str]) -> bool:
+def is_serial_path(path: str | None) -> bool:
     """True for a path that names a serial port rather than a HID node."""
     if not path:
         return False
@@ -120,16 +120,16 @@ def is_serial_path(path: Optional[str]) -> bool:
     return base.startswith(("ttyUSB", "ttyACM", "cu.", "tty."))
 
 
-def _read_text(path: str) -> Optional[str]:
+def _read_text(path: str) -> str | None:
     try:
-        with open(path, "r", encoding="utf-8", errors="ignore") as text_file:
+        with open(path, encoding="utf-8", errors="ignore") as text_file:
             return text_file.read().strip()
     except OSError:
         return None
 
 
-def _linux_candidates() -> List[Tuple[str, str, str]]:
-    found = []
+def _linux_candidates() -> list[tuple[str, str, str]]:
+    found: list[tuple[str, str, str]] = []
     if not os.path.isdir(SYSFS_TTY_ROOT):
         return found
     wanted = {(f"{vendor:04X}", f"{product:04X}") for vendor, product in SERIAL_USB_IDS}
@@ -149,7 +149,7 @@ def _linux_candidates() -> List[Tuple[str, str, str]]:
     return found
 
 
-def _windows_present_ports(winreg) -> Optional[set]:
+def _windows_present_ports(winreg) -> set | None:
     """COM ports that exist right now (HARDWARE\\DEVICEMAP\\SERIALCOMM, the list SpO2.exe reads
     too), or None if it cannot be read. The USB Enum keys also remember unplugged devices."""
     try:
@@ -167,7 +167,7 @@ def _windows_present_ports(winreg) -> Optional[set]:
     return ports
 
 
-def _windows_candidates(winreg=None) -> List[Tuple[str, str, str]]:
+def _windows_candidates(winreg=None) -> list[tuple[str, str, str]]:
     if winreg is None:
         import winreg  # noqa: F811  (Windows only)
     present = _windows_present_ports(winreg)
@@ -195,7 +195,7 @@ def _windows_candidates(winreg=None) -> List[Tuple[str, str, str]]:
     return found
 
 
-def find_serial_candidates() -> List[Tuple[str, str, str]]:
+def find_serial_candidates() -> list[tuple[str, str, str]]:
     """Serial ports whose USB ID is one SpO2 Assistant scans for: (port, vid_hex, pid_hex).
 
     Linux reads sysfs and Windows the registry. On macOS nothing is listed; pass the port
@@ -212,7 +212,7 @@ def find_serial_candidates() -> List[Tuple[str, str, str]]:
     return []
 
 
-def find_model_frame(data: bytes) -> Optional[str]:
+def find_model_frame(data: bytes) -> str | None:
     """The model string of the first valid `0xF1` reply in `data`, or None.
 
     Valid means the PO-400's reply shape (PROTOCOL.md §3, `81 01`): `F1`, eight printable ASCII
@@ -230,7 +230,7 @@ def find_model_frame(data: bytes) -> Optional[str]:
     return None
 
 
-def probe_model(backend, timeout: float = PROBE_TIMEOUT_SECONDS) -> Optional[str]:
+def probe_model(backend, timeout: float = PROBE_TIMEOUT_SECONDS) -> str | None:
     """Asks a just-opened device for its model; None if it does not answer like an oximeter.
 
     Sends what `info` sends first (unlock, then `81 01`), so an oximeter sees nothing new. A
@@ -256,7 +256,7 @@ def probe_model(backend, timeout: float = PROBE_TIMEOUT_SECONDS) -> Optional[str
     return None
 
 
-def probe_cms50f37(backend, timeout: float = PROBE_TIMEOUT_SECONDS) -> Tuple[bool, Optional[str]]:
+def probe_cms50f37(backend, timeout: float = PROBE_TIMEOUT_SECONDS) -> tuple[bool, str | None]:
     """Protocol-B discovery (T-105): (answered, model). answered is True only for a device
     that answers like protocol B; model is its `A8` string, or None if it gave none.
 
@@ -301,7 +301,7 @@ def _drain(backend, reads: int = DRAIN_READS) -> None:
             break
 
 
-def read_report_blocking(self, max_bytes: int = REPORT_SIZE, timeout_seconds: float = 2.0) -> Optional[bytes]:
+def read_report_blocking(self, max_bytes: int = REPORT_SIZE, timeout_seconds: float = 2.0) -> bytes | None:
     """`read_report` until a report comes or `timeout_seconds` pass; shared by every backend
     as their `read_report_blocking` method (T-114 #11)."""
     start = time.time()
@@ -313,7 +313,7 @@ def read_report_blocking(self, max_bytes: int = REPORT_SIZE, timeout_seconds: fl
     return None
 
 
-def probe_any(backend) -> Tuple[Optional[str], Optional[str]]:
+def probe_any(backend) -> tuple[str | None, str | None]:
     """(model, protocol): the PO-x00 protocol first, then protocol B. protocol is "po400",
     "cms50f37" (protocol B; a PO-250 unless `cms50f37.is_refused_model(model)`), or None if
     neither answered. The model can be None for a protocol-B device that gave no `A8` reply."""
@@ -387,10 +387,17 @@ class _PosixPort:
 class _WindowsPort:
     """A raw serial port via the Win32 COM API (ctypes). Reads return at once."""
 
+    _kernel32: Any
+    _get_last_error: Any
+    handle: Any
+
     def __init__(self, path: str):
+        if sys.platform != "win32":
+            raise RuntimeError("_WindowsPort is only supported on Windows")
         import ctypes
         from ctypes import wintypes
         self._ctypes = ctypes
+        self._get_last_error = ctypes.get_last_error
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         self._kernel32 = kernel32
         # Explicit argtypes: without them ctypes passes ints as 32-bit C ints, which truncates a
@@ -457,7 +464,7 @@ class _WindowsPort:
         from ctypes import wintypes
         written = wintypes.DWORD(0)
         if not self._kernel32.WriteFile(self.handle, bytes(data), len(data), self._ctypes.byref(written), None):
-            raise OSError(self._ctypes.get_last_error(), "WriteFile failed")
+            raise OSError(self._get_last_error(), "WriteFile failed")
         if written.value != len(data):
             raise OSError(f"serial write timed out with {len(data) - written.value} of {len(data)} bytes unsent")
         return written.value
@@ -467,7 +474,7 @@ class _WindowsPort:
         buffer = self._ctypes.create_string_buffer(size)
         got = wintypes.DWORD(0)
         if not self._kernel32.ReadFile(self.handle, buffer, size, self._ctypes.byref(got), None):
-            raise OSError(self._ctypes.get_last_error(), "ReadFile failed")
+            raise OSError(self._get_last_error(), "ReadFile failed")
         return buffer.raw[:got.value]
 
     def close(self) -> None:
@@ -498,12 +505,12 @@ class SerialBackend:
     and the engine's parsers work unchanged.
     """
 
-    def __init__(self, device_path: Optional[str] = None):
+    def __init__(self, device_path: str | None = None):
         self.device_path = device_path
         self._port = None
         self._pending = b""
-        self._usb_id: Optional[Tuple[str, str]] = None
-        self.model_string: Optional[str] = None  # from the probe
+        self._usb_id: tuple[str, str] | None = None
+        self.model_string: str | None = None  # from the probe
         self.protocol = "po400"  # or "cms50f37": protocol B, a PO-250 (PROTOCOL_B.md, T-105)
 
     def connect(self) -> str:
@@ -571,7 +578,7 @@ class SerialBackend:
         return port
 
     @staticmethod
-    def _refuse_cms50f37(port: str, model: Optional[str]) -> None:
+    def _refuse_cms50f37(port: str, model: str | None) -> None:
         raise RuntimeError(
             f"Found a {model} device at {port}. It speaks protocol B, which fiedle400 supports "
             "only for the PO-250; CMS50F v3.7, CMS50I and CMS50H devices are not supported "
@@ -609,7 +616,7 @@ class SerialBackend:
         self._port.write(bytes(data))
         return len(data)
 
-    def read_report(self, max_bytes: int = REPORT_SIZE) -> Optional[bytes]:
+    def read_report(self, max_bytes: int = REPORT_SIZE) -> bytes | None:
         if self._port is None:
             raise RuntimeError("Device is not connected.")
         if not self._pending:

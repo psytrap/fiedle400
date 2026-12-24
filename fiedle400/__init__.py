@@ -3,16 +3,15 @@
 __version__ = "0.6.1"
 
 from .engine import (
-    SerialByteStreamBuffer,
-    SerialPacketDetector,
-    SerialDeviceEngine,
     DecodedPacket,
+    SerialByteStreamBuffer,
+    SerialDeviceEngine,
+    SerialPacketDetector,
 )
 from .export import (
-    export_records,
     build_spo2_binary,
+    export_records,
 )
-
 
 __all__ = [
     "SerialByteStreamBuffer",

@@ -6,13 +6,24 @@ preferences, RTC synchronization, PO-400 flash erase, and .spo2-to-HTML conversi
 Contains zero GUI toolkit imports so it stays testable without a display server.
 """
 
-from dataclasses import dataclass, field
-from datetime import datetime
 import os
 import sys
-from typing import Callable, List, Optional, Tuple
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
 
-from fiedle400 import browser, config, device_helpers, export, hid_driver, protocol, recording, serial_engine, serial_port, spo2_viewer
+from fiedle400 import (
+    browser,
+    config,
+    device_helpers,
+    export,
+    hid_driver,
+    protocol,
+    recording,
+    serial_engine,
+    serial_port,
+    spo2_viewer,
+)
 from fiedle400.hid_driver import PulsoxHidDevice
 from fiedle400.protocol.hardware import HID_USB_IDS
 
@@ -33,7 +44,7 @@ class DeviceState:
     clock_text: str = "—"
     user_id: int = 1
     username: str = "user"
-    sessions: List[protocol.SessionInfo] = field(default_factory=list)
+    sessions: list[protocol.SessionInfo] = field(default_factory=list)
     can_erase: bool = False
     can_set_time: bool = False
     protocol_name: str = "po400"
@@ -61,10 +72,10 @@ class DownloadOutcome:
 
     ok: bool
     cancelled: bool
-    saved_path: Optional[str]
+    saved_path: str | None
     finished_count: int
-    warnings: List[str] = field(default_factory=list)
-    error_message: Optional[str] = None
+    warnings: list[str] = field(default_factory=list)
+    error_message: str | None = None
 
 
 format_duration_clock = export.format_elapsed_timestamp
@@ -77,7 +88,7 @@ def format_session_start(session: protocol.SessionInfo) -> str:
     return session.timestamp.strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _normalize_backend(backend: Optional[str]) -> Optional[str]:
+def _normalize_backend(backend: str | None) -> str | None:
     if backend is None:
         return None
     normalized = backend.lower().strip()
@@ -90,10 +101,10 @@ def _normalize_backend(backend: Optional[str]) -> Optional[str]:
     return normalized
 
 
-def passive_device_snapshot(backend: Optional[str] = None) -> tuple:
+def passive_device_snapshot(backend: str | None = None) -> tuple:
     """Return an immutable snapshot of OS-enumerated devices without opening any handle."""
     selected_backend = _normalize_backend(backend)
-    entries = []
+    entries: list[tuple[str | bool, ...]] = []
 
     if selected_backend in (None, "hidraw") and sys.platform.startswith("linux"):
         try:
@@ -141,13 +152,13 @@ class WizardController:
 
     def __init__(
         self,
-        device_path: Optional[str] = None,
-        backend: Optional[str] = None,
+        device_path: str | None = None,
+        backend: str | None = None,
         verbose: int = 0,
         device_factory=PulsoxHidDevice,
         engine_factory=serial_engine.make_engine,
-        snapshot_function: Callable[[Optional[str]], tuple] = passive_device_snapshot,
-        browser_opener: Optional[Callable[[str], bool]] = None,
+        snapshot_function: Callable[[str | None], tuple] = passive_device_snapshot,
+        browser_opener: Callable[[str], bool] | None = None,
     ):
         self.device_path = device_path
         self.backend = backend
@@ -156,7 +167,7 @@ class WizardController:
         self.engine_factory = engine_factory
         self.snapshot_function = snapshot_function
         self.browser_opener = browser_opener
-        self.last_snapshot: Optional[tuple] = None
+        self.last_snapshot: tuple | None = None
 
     def _open_engine(self):
         device = self.device_factory(device_path=self.device_path, backend=self.backend)
@@ -253,7 +264,7 @@ class WizardController:
         """Return the configured local username for User #1 exports."""
         return config.get_username()
 
-    def set_username(self, username: Optional[str]) -> str:
+    def set_username(self, username: str | None) -> str:
         """Persist the local username for User #1 exports and return the normalized value."""
         config.set_username(username)
         return config.get_username()
@@ -280,9 +291,9 @@ class WizardController:
 
     def default_save_dialog_target(
         self,
-        selected_sessions: List[protocol.SessionInfo],
+        selected_sessions: list[protocol.SessionInfo],
         extension: str = "html",
-    ) -> Tuple[str, str]:
+    ) -> tuple[str, str]:
         """Return (initialdir, initialfile) with upfront collision postfixing (P057)."""
         folder = self.default_open_directory()
         filename = export.generate_iso_filename(selected_sessions, extension=extension)
@@ -301,7 +312,7 @@ class WizardController:
         if usable:
             config.set_workdir(usable)
 
-    def _save_records(self, records: List[dict], target_path: str) -> str:
+    def _save_records(self, records: list[dict], target_path: str) -> str:
         return export.export_records(
             records,
             output_filename=target_path,
@@ -310,7 +321,7 @@ class WizardController:
 
     @staticmethod
     def _make_progress_reporter(
-        on_progress: Optional[Callable[[DownloadProgress], None]],
+        on_progress: Callable[[DownloadProgress], None] | None,
         session_index: int,
         total_sessions: int,
         session_start_text: str,
@@ -349,12 +360,12 @@ class WizardController:
 
     def _finalize_partial_save(
         self,
-        completed_records: List[dict],
+        completed_records: list[dict],
         target_path: str,
         finished_count: int,
-        warnings: List[str],
+        warnings: list[str],
         cancelled: bool,
-        base_error: Optional[str] = None,
+        base_error: str | None = None,
     ) -> DownloadOutcome:
         """Save completed sessions after cancellation or mid-download error."""
         if not completed_records:
@@ -390,9 +401,9 @@ class WizardController:
 
     def download_sessions(
         self,
-        selected_sessions: List[protocol.SessionInfo],
+        selected_sessions: list[protocol.SessionInfo],
         target_path: str,
-        on_progress: Optional[Callable[[DownloadProgress], None]] = None,
+        on_progress: Callable[[DownloadProgress], None] | None = None,
         cancel_event=None,
     ) -> DownloadOutcome:
         """Download selected sessions oldest-first and write the requested output file."""
@@ -403,7 +414,7 @@ class WizardController:
             key=lambda session: (session.timestamp is None, session.timestamp or datetime.min),
         )
         overall_target = sum(max(session.record_count, 0) for session in ordered_sessions)
-        completed_records: List[dict] = []
+        completed_records: list[dict] = []
         completed_count = 0
         finished_count = 0
         cancel_check = cancel_event.is_set if cancel_event is not None else None
@@ -496,7 +507,7 @@ class WizardController:
             error_message=None,
         )
 
-    def delete_all_recordings(self) -> Tuple[bool, DeviceState]:
+    def delete_all_recordings(self) -> tuple[bool, DeviceState]:
         """Erase all stored recordings (PO-400 only) and return (ok, refreshed_state)."""
         try:
             device, _node_path, engine = self._open_engine()
@@ -516,7 +527,7 @@ class WizardController:
         refreshed = self.scan()
         return erase_ok, refreshed
 
-    def sync_device_time(self, now_function: Callable[[], datetime] = datetime.now) -> Tuple[bool, str]:
+    def sync_device_time(self, now_function: Callable[[], datetime] = datetime.now) -> tuple[bool, str]:
         """Synchronize the device RTC clock to system time."""
         try:
             _device, _node_path, engine = self._open_engine()
@@ -536,7 +547,7 @@ class WizardController:
             return True, ""
         return False, "The device did not confirm the new time (no 0xF3 reply)."
 
-    def suggest_converted_html_target(self, source_path: str) -> Tuple[str, str]:
+    def suggest_converted_html_target(self, source_path: str) -> tuple[str, str]:
         """Return (directory, filename) for converting a recording file to HTML."""
         directory = os.path.dirname(os.path.abspath(source_path)) or os.getcwd()
         stem = os.path.splitext(os.path.basename(source_path))[0]

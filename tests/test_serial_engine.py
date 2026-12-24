@@ -238,8 +238,8 @@ class TestSerialEngine(unittest.TestCase):
 
     def test_download_session_terminates_on_flash_sentinel(self):
         """A FLASH_SENTINEL packet (block_id=0) must terminate the session download cleanly."""
-        from fiedle400.serial_engine import SerialDeviceEngine
         from fiedle400.protocol import SessionInfo
+        from fiedle400.serial_engine import SerialDeviceEngine
 
         eb_frame     = bytes([0xEB, 0x00, 0x04, 64, 0x00, 96] + [0] * 58)
         unlock_ack   = bytes([0xF0, 0x70, 0x01] + [0] * 61)
@@ -264,8 +264,8 @@ class TestSerialEngine(unittest.TestCase):
 
     def test_download_session_preserves_probe_out_and_valid_blocks(self):
         """Probe-out records are preserved with status flags; session continues without dropping records."""
-        from fiedle400.serial_engine import SerialDeviceEngine
         from fiedle400.protocol import SessionInfo
+        from fiedle400.serial_engine import SerialDeviceEngine
 
         eb_frame   = bytes([0xEB, 0x00, 0x04, 64, 0x00, 96] + [0] * 58)
         unlock_ack = bytes([0xF0, 0x70, 0x01] + [0] * 61)
@@ -312,8 +312,8 @@ class TestSerialEngine(unittest.TestCase):
 
     def test_download_session_multipage_and_no_ppg_wave(self):
         """Verify multi-page iteration across Page 0 and Page 1 and absence of ppg_wave in records."""
-        from fiedle400.serial_engine import SerialDeviceEngine
         from fiedle400.protocol import SessionInfo
+        from fiedle400.serial_engine import SerialDeviceEngine
 
         eb_frame   = bytes([0xEB, 0x00, 0x04, 64, 0x00, 96] + [0] * 58)
         unlock_ack = bytes([0xF0, 0x70, 0x01] + [0] * 61)

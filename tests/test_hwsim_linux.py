@@ -22,11 +22,26 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from hwsim import scrub_environment, FakeOximeter, HidrawSim, Trace, VirtualClock, command_key  # noqa: E402
+from hwsim import (  # noqa: E402
+    FakeOximeter,
+    HidrawSim,
+    Trace,
+    VirtualClock,
+    command_key,
+    scrub_environment,
+)
 
 from fiedle400 import cli, export, hid_driver  # noqa: E402
-from fiedle400.engine import SerialDeviceEngine, SerialPacketDetector, SerialByteStreamBuffer  # noqa: E402
-from fiedle400.hid_driver import LinuxHidrawBackend, PulsoxHidDevice, find_pulsox_hid_devices  # noqa: E402
+from fiedle400.engine import (  # noqa: E402
+    SerialByteStreamBuffer,
+    SerialDeviceEngine,
+    SerialPacketDetector,
+)
+from fiedle400.hid_driver import (  # noqa: E402
+    LinuxHidrawBackend,
+    PulsoxHidDevice,
+    find_pulsox_hid_devices,
+)
 from fiedle400.protocol import Commands  # noqa: E402
 from fiedle400.protocol.decompression import decode_ed_subframes  # noqa: E402
 

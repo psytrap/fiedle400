@@ -14,6 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hwsim import scrub_environment  # noqa: E402
+
 from fiedle400 import cli, export, recording, spo2_viewer  # noqa: E402
 
 RECORDS = [

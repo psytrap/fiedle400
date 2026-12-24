@@ -32,16 +32,16 @@ import argparse
 import os
 import sys
 import time
-from typing import List, Optional
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 
 from hwsim import Trace, command_key  # noqa: E402
-from fiedle400.protocol import Commands  # noqa: E402
+
 from fiedle400.engine import SerialDeviceEngine  # noqa: E402
 from fiedle400.hid_driver import PulsoxHidDevice  # noqa: E402
+from fiedle400.protocol import Commands  # noqa: E402
 
 
 class RefusedCommand(RuntimeError):
@@ -53,7 +53,7 @@ class RecordingDevice:
 
     def __init__(self, device):
         self._device = device
-        self.exchanges: List[list] = []  # [out_report, [in_reports]]
+        self.exchanges: list[list] = []  # [out_report, [in_reports]]
 
     def write_report(self, data: bytes) -> int:
         key = command_key(data)
@@ -62,7 +62,7 @@ class RecordingDevice:
         self.exchanges.append([bytes(data), []])
         return self._device.write_report(data)
 
-    def read_report(self, max_bytes: int = 64) -> Optional[bytes]:
+    def read_report(self, max_bytes: int = 64) -> bytes | None:
         report = self._device.read_report(max_bytes)
         if report and self.exchanges:
             self.exchanges[-1][1].append(bytes(report))
@@ -103,7 +103,7 @@ def probe_firmware(record, clock=time) -> None:
     _drain(record, clock=clock)
 
 
-def probe_offsets(record, session_id: int, user_id: int, offsets: List[int], clock=time) -> None:
+def probe_offsets(record, session_id: int, user_id: int, offsets: list[int], clock=time) -> None:
     """SpO2 reads at the given sample offsets, as the download does for pages 0, 1, 2 (read-only)."""
     while record.read_report(64):
         pass
@@ -122,14 +122,14 @@ def probe_offsets(record, session_id: int, user_id: int, offsets: List[int], clo
     _drain(record, clock=clock)
 
 
-def parse_offsets(text: str) -> List[int]:
+def parse_offsets(text: str) -> list[int]:
     output = [int(part) for part in text.split(",") if part.strip()]
     if not output or any(not 0 <= offset < 1 << 21 for offset in output):
         raise ValueError("offsets are comma separated integers in 0..2097151")
     return output
 
 
-def record(device, download: bool = True, session: int = 0, offsets: Optional[List[int]] = None,
+def record(device, download: bool = True, session: int = 0, offsets: list[int] | None = None,
            firmware: bool = False, clock=time) -> Trace:
     """Run the read-only flows on a connected device and return what was exchanged."""
     recorder = RecordingDevice(device)

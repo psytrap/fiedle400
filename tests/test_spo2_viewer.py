@@ -114,7 +114,7 @@ class TestViewerDesaturationEvents(unittest.TestCase):
 
     def test_events_and_summary_are_injected(self):
         spo2 = [97] * 30 + [96, 96, 96, 95, 95, 95, 94, 94, 94, 93, 93, 93] + [95, 97] * 5
-        records = [{"timestamp": "t%d" % i, "spo2": value, "heart_rate": 70, "flags": "ok"} for i, value in enumerate(spo2)]
+        records = [{"timestamp": f"t{i}", "spo2": value, "heart_rate": 70, "flags": "ok"} for i, value in enumerate(spo2)]
         analysis = self._analysis(spo2_viewer.build_viewer_html(records))
         self.assertEqual(len(analysis["events"]), 1)
         self.assertEqual(analysis["summary"]["total_event"], 1)
@@ -140,9 +140,9 @@ class TestViewerAcrossSessionGap(unittest.TestCase):
             return {"timestamp": timestamp, "spo2": spo2, "heart_rate": 70, "flags": "ok"}
         first_series = [98] * 30 + [98, 98, 98, 98, 97, 97, 97, 97]
         second_series = [96, 96, 95, 95, 95, 94, 94] + [97] * 30
-        records = [make_record("2026-10-16T08:37:%02d" % (31 + i) if i < 29 else "2026-10-16T08:38:%02d" % (i - 29), value)
+        records = [make_record(f"2026-10-16T08:37:{31 + i:02d}" if i < 29 else f"2026-10-16T08:38:{i - 29:02d}", value)
                 for i, value in enumerate(first_series)]
-        records += [make_record("2026-10-16T08:41:%02d" % (10 + i) if i < 50 else "2026-10-16T08:42:%02d" % (i - 50), value)
+        records += [make_record(f"2026-10-16T08:41:{10 + i:02d}" if i < 50 else f"2026-10-16T08:42:{i - 50:02d}", value)
                  for i, value in enumerate(second_series)]
         return records
 
@@ -199,7 +199,7 @@ class TestViewerConfigurableEventParameters(unittest.TestCase):
         # from analysis.parameters in JS, so desaturation.py's constants stay the one
         # source of truth for the page's initial numbers.
         for input_id in ("dropPercent", "minimumTime", "criteriaLevel"):
-            self.assertNotRegex(self.html, r'id="%s"[^>]*value=' % input_id)
+            self.assertNotRegex(self.html, rf'id="{input_id}"[^>]*value=')
         self.assertIn("document.getElementById('dropPercent').value = analysis.parameters.drop", self.html)
         self.assertIn("document.getElementById('minimumTime').value = analysis.parameters.min_time", self.html)
         self.assertIn("document.getElementById('criteriaLevel').value = analysis.parameters.criteria", self.html)
@@ -238,7 +238,7 @@ class TestViewerPulseRateEvents(unittest.TestCase):
     def test_defaults_come_from_desaturation_py_not_the_template(self):
         from fiedle400 import desaturation
         for input_id in ("pulseDropBpm", "pulseMinimumTime"):
-            self.assertNotRegex(self.html, r'id="%s"[^>]*value=' % input_id)
+            self.assertNotRegex(self.html, rf'id="{input_id}"[^>]*value=')
         self.assertIn("document.getElementById('pulseDropBpm').value = analysis.pulse.parameters.drop", self.html)
         self.assertIn("document.getElementById('pulseMinimumTime').value = analysis.pulse.parameters.min_time", self.html)
         parameters = self._analysis([])["pulse"]["parameters"]
@@ -250,7 +250,7 @@ class TestViewerPulseRateEvents(unittest.TestCase):
 
     def test_pulse_events_and_summary_are_injected(self):
         def make_record(i, heart_rate):
-            return {"timestamp": "2026-10-20T22:%02d:%02d" % (i // 60, i % 60), "spo2": 97, "heart_rate": heart_rate, "flags": "ok"}
+            return {"timestamp": f"2026-10-20T22:{i // 60:02d}:{i % 60:02d}", "spo2": 97, "heart_rate": heart_rate, "flags": "ok"}
         heart_rate = [80] * 30 + [80 - (6 * k + 9) // 10 for k in range(1, 11)] + [80] * 30
         pulse = self._analysis([make_record(i, heart_rate_value) for i, heart_rate_value in enumerate(heart_rate)])["pulse"]
         self.assertEqual(len(pulse["events"]), 1)

@@ -1,6 +1,5 @@
 """Shared device metadata, erase-safety, and sentinel-alert helpers."""
 
-from typing import List, Optional
 
 from fiedle400 import protocol
 
@@ -28,7 +27,7 @@ def erase_supported(device) -> bool:
     return (vid.upper(), pid.upper()) == ERASE_USB_ID
 
 
-def model_lines(device, model_string) -> List[str]:
+def model_lines(device, model_string) -> list[str]:
     """Return human-readable model/transport line and optional untested-model warning."""
     try:
         meta = device.get_descriptor_info()
@@ -49,7 +48,7 @@ def model_lines(device, model_string) -> List[str]:
     return lines
 
 
-def probe_out_alert(records: List[dict]) -> Optional[str]:
+def probe_out_alert(records: list[dict]) -> str | None:
     """Return a one-time alert if any record uses the storage-path probe-out sentinel.
 
     Only matches the literal string `"probe-out"` (RELEASE_PLAN.md T1 sentinel path),

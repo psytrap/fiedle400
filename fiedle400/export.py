@@ -15,7 +15,7 @@ import re
 import struct
 import warnings
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from .protocol.models import HEART_RATE_MAX, SPO2_MAX, SPO2_MIN_STORED
 
@@ -59,7 +59,7 @@ def format_elapsed_timestamp(total_seconds: int) -> str:
     return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
 
 
-def parse_elapsed_seconds(timestamp_value: Any) -> Optional[int]:
+def parse_elapsed_seconds(timestamp_value: Any) -> int | None:
     """Parse an unclocked elapsed HH:MM:SS timestamp into total seconds, or None."""
     if not isinstance(timestamp_value, str):
         return None
@@ -70,7 +70,7 @@ def parse_elapsed_seconds(timestamp_value: Any) -> Optional[int]:
     return int(hours) * 3600 + int(minutes) * 60 + int(seconds)
 
 
-def parse_record_datetime(timestamp_value: Any) -> Optional[datetime]:
+def parse_record_datetime(timestamp_value: Any) -> datetime | None:
     """Helper to parse a timestamp from ISO string or datetime object."""
     if isinstance(timestamp_value, datetime):
         return timestamp_value
@@ -82,7 +82,7 @@ def parse_record_datetime(timestamp_value: Any) -> Optional[datetime]:
     return None
 
 
-def reading_value(raw: Any, high: int) -> Optional[int]:
+def reading_value(raw: Any, high: int) -> int | None:
     """`raw` as an int if it is a number in 1..high (text such as "97.0" too), else None.
     NaN and anything that is not a number are None (T-115 #6)."""
     if raw is None or raw == "" or raw == "None":
@@ -96,7 +96,7 @@ def reading_value(raw: Any, high: int) -> Optional[int]:
     return int(round(value))
 
 
-def _sample_positions(records: List[Dict[str, Any]]) -> List[int]:
+def _sample_positions(records: list[dict[str, Any]]) -> list[int]:
     """File position (second since the first record) of each record.
 
     A .SpO2 file has one start time and one sample per second, so a pause between
@@ -114,12 +114,12 @@ def _sample_positions(records: List[Dict[str, Any]]) -> List[int]:
         if (records and first_datetime is None)
         else None
     )
-    positions: List[int] = []
+    positions: list[int] = []
     unpadded = 0  # seconds of over-long pauses left out of the file so far
     warned_earlier = False
     for i, record in enumerate(records):
         position = positions[-1] + 1 if i else 0
-        real: Optional[int] = None
+        real: int | None = None
         if first_datetime is not None and i:
             timestamp = parse_record_datetime(record.get("timestamp"))
             if timestamp is not None:
@@ -160,7 +160,7 @@ def _sample_positions(records: List[Dict[str, Any]]) -> List[int]:
     return positions
 
 
-def pad_records(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def pad_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Return `records` with one entry per elapsed second, gaps filled with probe-out records.
 
     Same placement as build_spo2_binary (it uses the same positions), for callers that
@@ -174,12 +174,12 @@ def pad_records(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         return list(records)
     first_datetime = parse_record_datetime(records[0].get("timestamp"))
     first_elapsed = parse_elapsed_seconds(records[0].get("timestamp")) if first_datetime is None else None
-    out: List[Dict[str, Any]] = []
+    out: list[dict[str, Any]] = []
     # Fillers are dated from the last real record before them, so a break left out of the file
     # (over MAX_GAP_FILL_S) does not date the fillers after it too early (T-115 #2).
     if first_datetime is not None:
         anchor_position, anchor_time = 0, first_datetime
-        for position, record in zip(positions, records):
+        for position, record in zip(positions, records, strict=True):
             while len(out) < position:
                 second = len(out)
                 out.append({
@@ -194,7 +194,7 @@ def pad_records(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 anchor_position, anchor_time = position, record_time
         return out
     anchor_position, anchor_elapsed = 0, first_elapsed if first_elapsed is not None else 0
-    for position, record in zip(positions, records):
+    for position, record in zip(positions, records, strict=True):
         while len(out) < position:
             second = len(out)
             out.append({
@@ -211,15 +211,15 @@ def pad_records(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def _resolve_spo2_start_fields(
-    records: List[Dict[str, Any]],
-    start_date_time: Optional[datetime],
-) -> Tuple[int, int, int, int, int, int]:
+    records: list[dict[str, Any]],
+    start_date_time: datetime | None,
+) -> tuple[int, int, int, int, int, int]:
     """Return the 6 header datetime uint32s (year, month, day, hour, minute, second).
 
     Clockless recordings (e.g. PO-250) store (0, 0, 0) for year/month/day to match
     SpO2.exe / OSCAR.
     """
-    elapsed_start: Optional[int] = None
+    elapsed_start: int | None = None
     if start_date_time is None:
         if records and records[0].get("timestamp"):
             start_date_time = parse_record_datetime(records[0]["timestamp"])
@@ -249,14 +249,14 @@ def _resolve_spo2_start_fields(
 
 
 def _pack_spo2_payload(
-    records: List[Dict[str, Any]],
-    positions: List[int],
+    records: list[dict[str, Any]],
+    positions: list[int],
     sample_count: int,
 ) -> bytearray:
     """Pack 1 Hz [SpO2, Heart Rate] payload bytes with synchronized sentinel pairs."""
     # Seconds with no record (a pause between sessions) stay probe-out.
     payload = bytearray([SPO2_INVALID_SPO2, SPO2_INVALID_HEART_RATE] * sample_count)
-    for position, record in zip(positions, records):
+    for position, record in zip(positions, records, strict=True):
         spo2 = reading_value(record.get("spo2"), SPO2_MAX)
         heart_rate = reading_value(record.get("heart_rate"), HEART_RATE_MAX)
 
@@ -276,8 +276,8 @@ def _pack_spo2_payload(
 
 
 def build_spo2_binary(
-    records: List[Dict[str, Any]],
-    start_date_time: Optional[datetime] = None,
+    records: list[dict[str, Any]],
+    start_date_time: datetime | None = None,
 ) -> bytes:
     """Build binary .SpO2 file content from extracted session records.
 
@@ -310,7 +310,7 @@ def build_spo2_binary(
     return bytes(header + payload)
 
 
-def generate_iso_filename(selected_sessions: List[Any], extension: str = "spo2") -> str:
+def generate_iso_filename(selected_sessions: list[Any], extension: str = "spo2") -> str:
     """Generates a uniform filename with ISO start and end datetimes.
 
     Format (clocked sessions): fiedle400_{start_iso}_{end_iso}.{ext}
@@ -333,7 +333,7 @@ def generate_iso_filename(selected_sessions: List[Any], extension: str = "spo2")
     return f"fiedle400_{start_iso}_{end_iso}.{clean_extension}"
 
 
-def default_filename_for_records(records: List[Dict[str, Any]], extension: str = "html") -> str:
+def default_filename_for_records(records: list[dict[str, Any]], extension: str = "html") -> str:
     """Generate a default export filename directly from downloaded records.
 
     Clocked records: fiedle400_{first_iso}_{last_iso}.{ext}
@@ -381,11 +381,11 @@ def get_next_available_filename(filepath: str, max_attempts: int = DEFAULT_FILEN
 
 
 def export_records(
-    records: List[Dict[str, Any]],
-    output_filename: Optional[str] = None,
+    records: list[dict[str, Any]],
+    output_filename: str | None = None,
     format: str = "spo2",
-    output_directory: Optional[str] = None,
-    username: Optional[str] = None,
+    output_directory: str | None = None,
+    username: str | None = None,
 ) -> str:
     """Save extracted records into the requested file format (.html, .spo2, .csv, or .json).
 

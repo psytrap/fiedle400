@@ -2,25 +2,26 @@
 
 import os
 import struct
+
+# Also import the reference decoder to test round-trip compatibility
+import sys
 import tempfile
 import unittest
 from datetime import datetime
 
 from fiedle400.export import (
-    SPO2_HEADER_SIZE,
-    SPO2_MAGIC,
-    SPO2_VERSION,
     SPO2_CHANNEL_FLAG,
-    SPO2_TAG_BLE,
-    SPO2_INVALID_SPO2,
+    SPO2_HEADER_SIZE,
     SPO2_INVALID_HEART_RATE,
+    SPO2_INVALID_SPO2,
+    SPO2_MAGIC,
+    SPO2_TAG_BLE,
+    SPO2_VERSION,
     build_spo2_binary,
     export_records,
     pad_records,
 )
 
-# Also import the reference decoder to test round-trip compatibility
-import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "capture_tools"))
 from decode_spo2 import parse_header, parse_samples
 
@@ -162,13 +163,13 @@ class TestExportSpO2(unittest.TestCase):
 
             output_csv = os.path.join(tmpdir, "my_session.csv")
             saved_csv = export_records(self.sample_records, output_filename=output_csv, format="spo2")
-            with open(saved_csv, "r", encoding="utf-8") as file:
+            with open(saved_csv, encoding="utf-8") as file:
                 content = file.read()
             self.assertTrue(content.startswith("session_id,user_id"))
 
             output_json = os.path.join(tmpdir, "my_session.json")
             saved_json = export_records(self.sample_records, output_filename=output_json, format="spo2")
-            with open(saved_json, "r", encoding="utf-8") as file:
+            with open(saved_json, encoding="utf-8") as file:
                 content = file.read()
             self.assertTrue(content.strip().startswith("["))
 
@@ -215,7 +216,7 @@ class TestMultiSessionGap(unittest.TestCase):
         self.assertEqual(samples[342]["spo2"], 97)
 
     def test_continuous_session_is_unchanged(self):
-        records = [self._record("2026-10-16T08:37:%02d" % second) for second in range(31, 41)]
+        records = [self._record(f"2026-10-16T08:37:{second:02d}") for second in range(31, 41)]
         data = build_spo2_binary(records)
         self.assertEqual(parse_header(data)["sample_count"], 10)
 
@@ -286,7 +287,7 @@ class TestPadRecords(unittest.TestCase):
         self.assertIs(output[4], records[1])
 
     def test_continuous_records_come_back_unchanged(self):
-        records = [self._record("2026-10-16T08:00:%02d" % i) for i in range(5)]
+        records = [self._record(f"2026-10-16T08:00:{i:02d}") for i in range(5)]
         self.assertEqual(pad_records(records), records)
         self.assertEqual(pad_records([]), [])
 

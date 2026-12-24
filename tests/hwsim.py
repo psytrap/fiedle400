@@ -48,7 +48,7 @@ import random
 import shutil
 import socket
 import tempfile
-from typing import Callable, List, Optional, Tuple
+from collections.abc import Callable
 from unittest import mock
 
 
@@ -83,7 +83,7 @@ _KEY_ARGS = {
 }
 
 
-def command_key(report: bytes) -> Optional[Tuple]:
+def command_key(report: bytes) -> tuple | None:
     """Reduce an outbound report to what the command *means*; None when unknown."""
     data = bytes(report)
     if len(data) > 2 and data[0] == 0x7D and data[1] == 0x81:
@@ -116,10 +116,10 @@ class Trace:
 
     def __init__(self, source: str = ""):
         self.source = source
-        self.groups: List[Tuple[bytes, Optional[Tuple], List[bytes]]] = []  # (raw out, key, [in reports])
+        self.groups: list[tuple[bytes, tuple | None, list[bytes]]] = []  # (raw out, key, [in reports])
 
     # -- building ---------------------------------------------------------
-    def add(self, output: bytes, replies: List[bytes]) -> None:
+    def add(self, output: bytes, replies: list[bytes]) -> None:
         self.groups.append((bytes(output), command_key(output), [bytes(i) for i in replies]))
 
     @classmethod
@@ -128,7 +128,7 @@ class Trace:
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "capture_tools"))
         from decode_pcap import parse_pcap_file  # noqa: E402
         trace = cls(source=os.path.basename(path))
-        current: Optional[Tuple[bytes, List[bytes]]] = None
+        current: tuple[bytes, list[bytes]] | None = None
         for endpoint, payload in parse_pcap_file(path):
             if len(payload) != REPORT_LENGTH:
                 continue  # USB setup / descriptor traffic, not HID reports
@@ -144,7 +144,7 @@ class Trace:
 
     @classmethod
     def from_json(cls, path: str) -> "Trace":
-        with open(path, "r", encoding="utf-8") as file:
+        with open(path, encoding="utf-8") as file:
             document = json.load(file)
         if document.get("format") != 1:
             raise ValueError(f"{path}: unsupported trace format {document.get('format')!r}")
@@ -175,10 +175,10 @@ class Trace:
         return trace
 
     # -- lookup -----------------------------------------------------------
-    def responses(self, key: Tuple) -> List[List[bytes]]:
+    def responses(self, key: tuple) -> list[list[bytes]]:
         return [replies for _, k, replies in self.groups if k == key]
 
-    def keys(self) -> List[Tuple]:
+    def keys(self) -> list[tuple]:
         seen, output = set(), []
         for _, k, _ in self.groups:
             if k is not None and k not in seen:
@@ -190,14 +190,14 @@ class Trace:
 class FakeOximeter:
     """Protocol-aware fake: replays recorded replies, logs everything, invents nothing."""
 
-    def __init__(self, trace: Trace, fault: Optional[Callable[[Tuple, int, bytes], Optional[bytes]]] = None,
+    def __init__(self, trace: Trace, fault: Callable[[tuple, int, bytes], bytes | None] | None = None,
                  strict: bool = False):
         self.trace = trace
         self.strict = strict            # True: a command asked more often than it was recorded is unanswered
         self.fault = fault              # (key, index in reply, report) -> replacement report, or None to drop it
-        self.sent: List[bytes] = []     # every report the host wrote, unmodified
-        self.unmatched: List[bytes] = []
-        self.destructive: List[bytes] = []
+        self.sent: list[bytes] = []     # every report the host wrote, unmodified
+        self.unmatched: list[bytes] = []
+        self.destructive: list[bytes] = []
         self.unplugged = False
         self._seen = collections.Counter()
         self._inbox = collections.deque()
@@ -227,10 +227,10 @@ class FakeOximeter:
                     continue
             self._inbox.append(reply)
 
-    def poll(self) -> Optional[bytes]:
+    def poll(self) -> bytes | None:
         return self._inbox.popleft() if self._inbox else None
 
-    def opcodes_sent(self) -> List[int]:
+    def opcodes_sent(self) -> list[int]:
         output = []
         for report in self.sent:
             payload = report[2:] if report[:2] == b"\x7d\x81" else report
@@ -272,7 +272,7 @@ class HidrawSim:
     def __init__(self, fake: FakeOximeter, present: bool = True):
         self.fake = fake
         self.present = present
-        self.open_flags: List[int] = []
+        self.open_flags: list[int] = []
         self.opened = 0
         self._temporary = None
         self._host = None
@@ -579,7 +579,7 @@ def long_recording_values(recording: int):
             [long_pulse(recording, second) for second in range(samples)])
 
 
-def encode_series(values: List[int]) -> bytes:
+def encode_series(values: list[int]) -> bytes:
     """The reassembled (8-bit) payload of one 9D 04 reply: base escapes `F_ F_`, two delta nibbles
     per byte (base minus value, 0..14), `F` filler after an odd last value, the FF FF terminator,
     then FF padding to whole 21-byte frames (PROTOCOL.md 3.5, the inverse of the detector)."""
@@ -598,7 +598,7 @@ def encode_series(values: List[int]) -> bytes:
     return bytes(payload)
 
 
-def ed_frames(series: int, payload: bytes) -> List[bytes]:
+def ed_frames(series: int, payload: bytes) -> list[bytes]:
     """Cuts a reassembled payload into 30-byte `ED 04` frames: 7-bit data, MSB masks m0..m2,
     sequence from 0, 7-bit checksum."""
     out = []
@@ -623,7 +623,7 @@ def session_header(user: int, entry: int, start, samples: int, last: bool) -> by
     return bytes(frame)
 
 
-def to_reports(stream: bytes) -> List[bytes]:
+def to_reports(stream: bytes) -> list[bytes]:
     """64-byte reports, frames running across report boundaries, the last one zero padded."""
     reports = [stream[start:start + REPORT_LENGTH] for start in range(0, len(stream), REPORT_LENGTH)]
     return [report + bytes(REPORT_LENGTH - len(report)) for report in reports]
@@ -646,10 +646,10 @@ class HidFramer:
         self.random = random.Random(seed)
         self.gap_chance = gap_chance
         self.max_gap = max_gap
-        self.lead_offsets: List[int] = []   # fill bytes before the first packet, per reply
+        self.lead_offsets: list[int] = []   # fill bytes before the first packet, per reply
         self.shared_reports = 0             # reports holding the start of two or more packets
 
-    def reports(self, packets: List[bytes]) -> List[bytes]:
+    def reports(self, packets: list[bytes]) -> list[bytes]:
         lead = self.random.randint(0, REPORT_LENGTH - 1)
         self.lead_offsets.append(lead)
         stream, starts = bytearray([self.FILL] * lead), []
@@ -672,15 +672,15 @@ class _SyntheticDevice:
     Without a framer a reply's packets are packed from offset 0 and the last report is zero
     padded (`pad`); with a HidFramer they are packed as the real HID side can."""
 
-    def __init__(self, framer: Optional[HidFramer] = None):
+    def __init__(self, framer: HidFramer | None = None):
         self.framer = framer
-        self.sent: List[bytes] = []
-        self.unmatched: List[bytes] = []     # FakeOximeter's interface; nothing is logged here
-        self.destructive: List[bytes] = []
+        self.sent: list[bytes] = []
+        self.unmatched: list[bytes] = []     # FakeOximeter's interface; nothing is logged here
+        self.destructive: list[bytes] = []
         self.unplugged = False
         self._inbox = collections.deque()
 
-    def _emit(self, packets: List[bytes], pad=None) -> None:
+    def _emit(self, packets: list[bytes], pad=None) -> None:
         if self.framer is not None:
             self._inbox.extend(self.framer.reports(packets))
         elif pad is not None:
@@ -691,7 +691,7 @@ class _SyntheticDevice:
     def handle_output(self, report: bytes) -> None:
         self.write_report(report)
 
-    def read_report(self, size: int = REPORT_LENGTH) -> Optional[bytes]:
+    def read_report(self, size: int = REPORT_LENGTH) -> bytes | None:
         return self._inbox.popleft() if self._inbox else None
 
     poll = read_report
@@ -707,11 +707,11 @@ class SyntheticOximeter(_SyntheticDevice):
     everything else gets no reply. Sends nothing on its own. `sent` logs every report written."""
 
     def __init__(self, sessions=LONG_SESSIONS, reply_samples: int = LONG_REPLY_SAMPLES,
-                 framer: Optional[HidFramer] = None):
+                 framer: HidFramer | None = None):
         super().__init__(framer)
         self.sessions = sessions
         self.reply_samples = reply_samples
-        self.offsets_read: List[Tuple[int, int, int]] = []  # (entry, series, offset)
+        self.offsets_read: list[tuple[int, int, int]] = []  # (entry, series, offset)
         self._slot = 0
 
     def write_report(self, report: bytes) -> int:
@@ -766,17 +766,17 @@ def manual_finger_out(second: int) -> bool:
     return MANUAL_FINGER_OUT <= second < MANUAL_FINGER_BACK
 
 
-def manual_spo2(second: int) -> Optional[int]:
+def manual_spo2(second: int) -> int | None:
     """92..98 in steps of 1 every 37 s; None while the finger is out."""
     return None if manual_finger_out(second) else 92 + _triangle(second // 37, 6)
 
 
-def manual_pulse(second: int) -> Optional[int]:
+def manual_pulse(second: int) -> int | None:
     """60..90 bpm in steps of 1 every 23 s; None while the finger is out."""
     return None if manual_finger_out(second) else 60 + _triangle(second // 23, 30)
 
 
-def manual_records() -> List[Tuple[Optional[int], Optional[int]]]:
+def manual_records() -> list[tuple[int | None, int | None]]:
     """(spo2, heart_rate) per second, as a download should return them."""
     return [(manual_spo2(second), manual_pulse(second)) for second in range(MANUAL_SAMPLES)]
 
@@ -787,7 +787,7 @@ def manual_header_frame(start=MANUAL_START, samples: int = MANUAL_SAMPLES) -> by
     return bytes(frame + [sum(frame) & 0x7F])
 
 
-def manual_data_subframe(opcode: int, sequence: int, values: List[Optional[int]]) -> bytes:
+def manual_data_subframe(opcode: int, sequence: int, values: list[int | None]) -> bytes:
     """One `D3` (SpO2) / `D2` (pulse) subframe of 27 values (None = invalid): first value, then
     sign/magnitude delta nibbles; an invalid value is the nibble F, and every nibble after it is
     F too (the inverse of manual.decode_subframe). A first value that is invalid makes the whole
@@ -809,7 +809,7 @@ def manual_data_subframe(opcode: int, sequence: int, values: List[Optional[int]]
     return bytes(body + [sum(body) & 0x7F])
 
 
-def _three_per_report(subframes: List[bytes]) -> List[bytes]:
+def _three_per_report(subframes: list[bytes]) -> list[bytes]:
     """Manual subframes as the reference capture packs them: three per report, zero padded."""
     reports = []
     for index in range(0, len(subframes), 3):
@@ -826,9 +826,9 @@ class SyntheticManualOximeter(_SyntheticDevice):
     dropping what is not read yet, and `A7 01`/`A7 00` with `D8`. `requests` logs each series
     request as (opcode, start subframe)."""
 
-    def __init__(self, framer: Optional[HidFramer] = None):
+    def __init__(self, framer: HidFramer | None = None):
         super().__init__(framer)
-        self.requests: List[Tuple[int, int]] = []
+        self.requests: list[tuple[int, int]] = []
 
     def write_report(self, report: bytes) -> int:
         report = bytes(report)
@@ -872,7 +872,7 @@ class SyntheticManualOximeter(_SyntheticDevice):
 PO250_NO_READING = (0, 30000, 30600)   # (recording, first second, end): finger out for 10 min
 
 
-def po250_sample(recording: int, second: int) -> Tuple[Optional[int], Optional[int]]:
+def po250_sample(recording: int, second: int) -> tuple[int | None, int | None]:
     """(SpO2, pulse) of a PO-250 recording at `second`; (None, None) without a reading."""
     index, first, end = PO250_NO_READING
     if recording == index and first <= second < end:
@@ -880,7 +880,7 @@ def po250_sample(recording: int, second: int) -> Tuple[Optional[int], Optional[i
     return long_spo2(recording, second), long_pulse(recording, second)
 
 
-def protocol_b_frame(code: int, data: List[int]) -> bytes:
+def protocol_b_frame(code: int, data: list[int]) -> bytes:
     """A protocol-B reply frame: code, the high bits of the data, then the data with bit 7 set."""
     high = 0x80
     for index, byte in enumerate(data):
@@ -899,16 +899,16 @@ class SyntheticPo250Port:
     `destructive` logs any `AA`/`AE`. Each read returns 1..`max_read` bytes, or with
     `pause_chance` none at all; seeded."""
 
-    def __init__(self, sessions=LONG_SESSIONS, model: Optional[str] = None, seed: int = 250,
+    def __init__(self, sessions=LONG_SESSIONS, model: str | None = None, seed: int = 250,
                  max_read: int = 256, pause_chance: float = 0.05):
         self.sessions = sessions
         self.model = model
         self.random = random.Random(seed)
         self.max_read = max_read
         self.pause_chance = pause_chance
-        self.written: List[bytes] = []
-        self.asked: List[Tuple[int, int]] = []
-        self.destructive: List[bytes] = []
+        self.written: list[bytes] = []
+        self.asked: list[tuple[int, int]] = []
+        self.destructive: list[bytes] = []
         self.read_sizes = collections.Counter()
         self.closed = False
         self._output = bytearray()
@@ -981,7 +981,7 @@ class SyntheticPo250Port:
         self.read_sizes[len(out)] += 1
         return out
 
-    def opcodes(self) -> List[int]:
+    def opcodes(self) -> list[int]:
         return [opcode for opcode, _ in self.asked]
 
     def close(self) -> None:

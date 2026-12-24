@@ -22,6 +22,7 @@ ROOT = os.path.dirname(HERE)
 EMULATOR_DIRECTORY = os.path.join(ROOT, "hardware", "serial-emulator")
 sys.path.insert(0, EMULATOR_DIRECTORY)
 import make_trace  # noqa: E402
+
 sys.path.insert(0, HERE)  # hwsim, for the long-recording model's data
 
 from fiedle400 import serial_engine  # noqa: E402
@@ -93,7 +94,10 @@ class TestHostSim(unittest.TestCase):
         """psytrap, 2026-11-05: a test quirk (not real PO-300 behavior, never captured) -- an
         unanswered erase (`9D 7F...`) makes the emulator report no sessions until a model-string
         query (`81 01`) is sent, which resets it. Verified against a real Arduino Uno first."""
-        from fiedle400.protocol.commands import build_delete_all_command, build_hid_command
+        from fiedle400.protocol.commands import (
+            build_delete_all_command,
+            build_hid_command,
+        )
         device, engine = self.connect("po300")
         self.assertEqual(len(self.quietly(engine.list_sessions)), 1)
         device._backend.write_report(build_delete_all_command())  # 0x00-padded: write_report is fine

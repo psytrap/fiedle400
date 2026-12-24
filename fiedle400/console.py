@@ -15,6 +15,8 @@ from ctypes import wintypes
 
 
 def _load_kernel32():
+    if sys.platform != "win32":
+        raise RuntimeError("kernel32 is only available on Windows")
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.GetConsoleProcessList.argtypes = [ctypes.POINTER(wintypes.DWORD), wintypes.DWORD]
     kernel32.GetConsoleProcessList.restype = wintypes.DWORD
@@ -38,8 +40,8 @@ def console_is_owned(kernel32, frozen: bool) -> bool:
 
 def detach_owned_console_for_gui(
     kernel32=None,
-    platform: str = None,
-    frozen: bool = None,
+    platform: str | None = None,
+    frozen: bool | None = None,
 ) -> bool:
     """Detach from a console that fiedle400 owns when launching the GUI.
 

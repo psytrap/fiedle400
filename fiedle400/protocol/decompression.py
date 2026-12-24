@@ -1,9 +1,9 @@
 """Subframe bitmask unmasking, delta-nibble decompression, and status flag decoding."""
 
-from typing import List, Optional, Tuple, Union, Dict, Any
+from typing import Any
 
 from .checksums import MSB_BIT
-from .models import HEART_RATE_MAX_STORED, ResponseHeader, SPO2_MAX
+from .models import HEART_RATE_MAX_STORED, SPO2_MAX, ResponseHeader
 
 ED_SUBFRAME_LENGTH = 30
 ED_SUBFRAME_PAYLOAD_END = 29
@@ -26,7 +26,7 @@ FALLBACK_SPO2_BASE = 98
 FALLBACK_HEART_RATE_BASE = 60
 
 
-def unmask_subframe_msb(chunk: Union[bytes, bytearray]) -> bytearray:
+def unmask_subframe_msb(chunk: bytes | bytearray) -> bytearray:
     """Restores Bit 7 (MSB) for payload bytes 8..28 using mask bytes 5 (m0), 6 (m1), and 7 (m2).
 
     Unmasking formula:
@@ -77,9 +77,9 @@ def decode_status_flags(flags: int) -> str:
 def _consume_escape_byte(
     unmasked: bytearray,
     position: int,
-    base_value: Optional[int],
-    pending_split: Optional[int],
-) -> Tuple[Optional[int], Optional[int], int, bool]:
+    base_value: int | None,
+    pending_split: int | None,
+) -> tuple[int | None, int | None, int, bool]:
     """Resolves split-base continuations and `0xF_` dynamic base / `0xFF 0xFF` terminator escapes.
 
     Returns `(base_value, pending_split, advance, terminated)`. `advance == 0` means the byte
@@ -108,7 +108,7 @@ def _consume_escape_byte(
     return base_value, None, 0, False
 
 
-def _decode_nibble_pair(byte: int, base_value: int, max_value: int) -> List[Optional[int]]:
+def _decode_nibble_pair(byte: int, base_value: int, max_value: int) -> list[int | None]:
     """Decompresses one delta-nibble byte into 1 or 2 range-validated samples."""
     high_nibble = (byte >> NIBBLE_SHIFT) & NIBBLE_MASK
     low_nibble = byte & NIBBLE_MASK
@@ -124,10 +124,10 @@ def _decode_nibble_pair(byte: int, base_value: int, max_value: int) -> List[Opti
 
 
 def decode_ed_subframes(
-    subframes: List[bytes],
+    subframes: list[bytes],
     is_spo2: bool = True,
-    state: Optional[Dict[str, Any]] = None,
-) -> List[Optional[int]]:
+    state: dict[str, Any] | None = None,
+) -> list[int | None]:
     """Decodes delta-compressed samples (one per second, T-075) from a sequence of 30-byte 0xED 0x04 subframes.
 
     Reversed from SpO2.exe (0x004c4fa7) and verified on PO-400 hardware:
@@ -142,9 +142,9 @@ def decode_ed_subframes(
         SpO2: 1..100 (out-of-range -> None for probe-out)
         HR:   1..254 (out-of-range -> None for probe-out)
     """
-    samples: List[Optional[int]] = []
-    base_value: Optional[int] = state.get("base_value") if state else None
-    pending_split: Optional[int] = state.get("pending_split") if state else None
+    samples: list[int | None] = []
+    base_value: int | None = state.get("base_value") if state else None
+    pending_split: int | None = state.get("pending_split") if state else None
     max_value = SPO2_MAX if is_spo2 else HEART_RATE_MAX_STORED
     fallback_base = FALLBACK_SPO2_BASE if is_spo2 else FALLBACK_HEART_RATE_BASE
 

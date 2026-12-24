@@ -3,13 +3,13 @@
 Needs tkinter and a display (XWayland locally, xvfb-run -a on Ubuntu CI); skips cleanly otherwise.
 """
 
-from datetime import datetime
 import gc
 import os
 import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -31,7 +31,7 @@ def _make_root():
     try:
         root = tk.Tk()
     except tk.TclError as error:
-        raise unittest.SkipTest(f"no display for tkinter: {error}")
+        raise unittest.SkipTest(f"no display for tkinter: {error}") from error
     root.withdraw()
     return root
 

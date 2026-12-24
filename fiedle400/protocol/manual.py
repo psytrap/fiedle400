@@ -6,12 +6,12 @@ instead of 0x9C/0x9D. Layouts follow SpO2 Assistant's handlers (SpO2.exe: header
 0x4b75c6) and the capture archive/capture/bum400_20261015_194301.pcap.
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Iterable, List, Optional, Tuple
 
 from .checksums import SEVEN_BIT_MASK, SEVEN_BIT_SHIFT, calculate_checksum_7bit
-from .models import Framing, HEART_RATE_MAX_STORED, ResponseHeader, SPO2_MAX
+from .models import HEART_RATE_MAX_STORED, SPO2_MAX, Framing, ResponseHeader
 
 HEADER = 0xD0
 SPO2_DATA = 0xD3
@@ -57,7 +57,7 @@ _FRAME_LENGTH = {
 
 def _report(*body: int) -> bytes:
     """A raw (unprefixed) command as SpO2 Assistant sends it: body, 7-bit checksum, zero padding."""
-    frame = list(body) + [calculate_checksum_7bit(body)]
+    frame = list(body) + [calculate_checksum_7bit(bytes(body))]
     return bytes(frame + [0] * (Framing.REPORT_LENGTH - len(frame)))
 
 
@@ -92,7 +92,7 @@ def delete_step(step: int) -> bytes:
     return _report(DELETE_REQUEST, step)
 
 
-def parse_delete_reply(frame: bytes) -> Optional[Tuple[int, int]]:
+def parse_delete_reply(frame: bytes) -> tuple[int, int] | None:
     """`D1 [step] [status] [chk]` -> `(step, status)`; status 0 means that step is done."""
     if len(frame) < ACK_LENGTH or frame[0] != DELETE_REPLY or not _checksum_ok(frame[:ACK_LENGTH]):
         return None
@@ -103,7 +103,7 @@ def _checksum_ok(frame: bytes) -> bool:
     return calculate_checksum_7bit(frame[:-1]) == frame[-1]
 
 
-def frames(reports: Iterable[bytes]) -> List[bytes]:
+def frames(reports: Iterable[bytes]) -> list[bytes]:
     """Splits device reports into frames, keeping the manual-mode ones with a valid checksum.
 
     Live-stream (0xEB) and acknowledgement (F0 70) frames and the zero padding are skipped.
@@ -112,11 +112,12 @@ def frames(reports: Iterable[bytes]) -> List[bytes]:
     return split_frames(b"".join(bytes(report) for report in reports))[0]
 
 
-def split_frames(stream: bytes) -> Tuple[List[bytes], bytes]:
+def split_frames(stream: bytes) -> tuple[list[bytes], bytes]:
     """Like `frames`, for a byte stream read piece by piece: returns the complete manual-mode
     frames and the bytes of a frame cut off at the end, to put in front of the next read
     (T-112: over serial, 64-byte reads often end inside a 20-byte subframe)."""
-    out, i = [], 0
+    out: list[bytes] = []
+    i = 0
     while i < len(stream):
         opcode = stream[i]
         frame_length = _FRAME_LENGTH.get(opcode)
@@ -137,12 +138,12 @@ def split_frames(stream: bytes) -> Tuple[List[bytes], bytes]:
 
 @dataclass
 class ManualHeader:
-    start: Optional[datetime]
+    start: datetime | None
     samples: int          # one per second
     kind: int             # byte 1; 0 in the only capture (other values select other decoders in SpO2.exe)
 
 
-def parse_header(frame: bytes) -> Optional[ManualHeader]:
+def parse_header(frame: bytes) -> ManualHeader | None:
     """`D0 kind YY MM DD hh mm ss ?? ?? n0 n1 n2 chk`: the sample count is 7-bit little-endian."""
     if len(frame) < HEADER_LENGTH or frame[0] != HEADER or not _checksum_ok(frame[:HEADER_LENGTH]):
         return None
@@ -158,7 +159,7 @@ def subframe_sequence(frame: bytes) -> int:
     return frame[1] | (frame[2] << SEVEN_BIT_SHIFT)
 
 
-def decode_subframe(frame: bytes) -> List[int]:
+def decode_subframe(frame: bytes) -> list[int]:
     """Always 27 values, as SpO2.exe decodes them: invalid ones are 0x7F (SpO2) or 0xFF (pulse).
 
     Byte 5 is the first value; bytes 6..18 each hold two deltas, high nibble first, as sign
@@ -185,13 +186,13 @@ def decode_subframe(frame: bytes) -> List[int]:
     return [value if 0 < value <= high else bad for value in values]
 
 
-def records(spo2: List[int], pulse: List[int], samples: int) -> List[Tuple[Optional[int], Optional[int]]]:
+def records(spo2: list[int], pulse: list[int], samples: int) -> list[tuple[int | None, int | None]]:
     """(SpO2, pulse) per second; both None where the SpO2 sample is invalid (no finger).
 
     The pulse decoder keeps "valid" bytes after an invalid sample (0xFF + 7 wraps to 6), so a
     pulse value only counts where SpO2 has one.
     """
-    out = []
+    out: list[tuple[int | None, int | None]] = []
     for i in range(samples):
         spo2_value = spo2[i] if i < len(spo2) else NO_SPO2
         pulse_value = pulse[i] if i < len(pulse) else NO_PULSE

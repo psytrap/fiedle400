@@ -1,19 +1,18 @@
 """Serial Packet Detector for Pulsox PO-400 / CMS-60D stream reports."""
 
 from datetime import datetime, timedelta
-from typing import List, Optional
 
 from ..protocol import (
-    DecodedPacket,
-    DeviceInfo,
     HEART_RATE_MAX,
     HEART_RATE_MIN_LIVE,
-    Parsers,
-    ResponseHeader,
     SEVEN_BIT_MASK,
     SEVEN_BIT_SHIFT,
     SPO2_MAX,
     SPO2_MIN_LIVE,
+    DecodedPacket,
+    DeviceInfo,
+    Parsers,
+    ResponseHeader,
     calculate_checksum_7bit,
     decode_ed_subframes,
     decode_status_flags,
@@ -69,13 +68,13 @@ _SINGLE_BYTE_SYNC_HEADERS = (
 
 class SerialPacketDetector:
     """Signature-based packet detector and stream decoder."""
-    base_value: Optional[int] = None
-    pending_split: Optional[int] = None
-    last_block_type: Optional[bool] = None
+    base_value: int | None = None
+    pending_split: int | None = None
+    last_block_type: bool | None = None
     # T-113 #4/#5: kept across calls (device.py calls once per report) until the next reset,
     # which device.py does before every page request.
-    last_block_id: Optional[int] = None
-    last_sequence: Optional[int] = None
+    last_block_id: int | None = None
+    last_sequence: int | None = None
     sample_index: int = 0  # samples of the current series so far: one per second (T-075)
 
     @classmethod
@@ -111,7 +110,7 @@ class SerialPacketDetector:
         )
 
     @staticmethod
-    def _decode_session_index(chunk: bytes, base_timestamp: datetime) -> List[DecodedPacket]:
+    def _decode_session_index(chunk: bytes, base_timestamp: datetime) -> list[DecodedPacket]:
         """Decodes a 16-byte Session Index Report (0xEC)."""
         sessions = Parsers.parse_session_index(chunk)
         return [
@@ -149,7 +148,7 @@ class SerialPacketDetector:
         )
 
     @staticmethod
-    def _decode_device_info(chunk: bytes, base_timestamp: datetime) -> Optional[DecodedPacket]:
+    def _decode_device_info(chunk: bytes, base_timestamp: datetime) -> DecodedPacket | None:
         """Decodes a 16-byte Device Info Response (0x81 / 0xFE / 0xF1 / 0xF0 non-ACK)."""
         device_info = Parsers.parse_device_info(chunk)
         if not (device_info.firmware_version or device_info.serial_number):
@@ -162,7 +161,7 @@ class SerialPacketDetector:
         )
 
     @staticmethod
-    def _decode_serial_profile(chunk: bytes, base_timestamp: datetime) -> Optional[DecodedPacket]:
+    def _decode_serial_profile(chunk: bytes, base_timestamp: datetime) -> DecodedPacket | None:
         """Decodes a 16-byte Serial Number / User Profile Response (0x8E)."""
         serial_number, user_profile = Parsers.parse_serial(chunk)
         if not (serial_number or user_profile):
@@ -175,7 +174,7 @@ class SerialPacketDetector:
         )
 
     @staticmethod
-    def _decode_geometry_info(chunk: bytes, base_timestamp: datetime) -> Optional[DecodedPacket]:
+    def _decode_geometry_info(chunk: bytes, base_timestamp: datetime) -> DecodedPacket | None:
         """Decodes a 16-byte Storage Architecture Geometry Response (0x9E)."""
         geometry = Parsers.parse_geometry(chunk)
         if not geometry:
@@ -229,8 +228,8 @@ class SerialPacketDetector:
         sequence: int,
         is_spo2_block: bool,
         sequence_gap: bool,
-        expected_sequence: Optional[int],
-    ) -> List[DecodedPacket]:
+        expected_sequence: int | None,
+    ) -> list[DecodedPacket]:
         """Decodes a delta-nibble time-series subframe, updating carried series state."""
         # The shared delta-nibble decoder (T-113 #13), with this detector's carried
         # base value. Out-of-range readings come back as None: the stream's
@@ -239,7 +238,7 @@ class SerialPacketDetector:
         values = decode_ed_subframes([chunk], is_spo2=is_spo2_block, state=state)
         cls.base_value, cls.pending_split = state["base_value"], state["pending_split"]
 
-        packets: List[DecodedPacket] = []
+        packets: list[DecodedPacket] = []
         for value in values:
             packets.append(DecodedPacket(
                 packet_type="STORED_BLOCK",
@@ -268,7 +267,7 @@ class SerialPacketDetector:
         sequence: int,
         flags: int,
         sequence_gap: bool,
-        expected_sequence: Optional[int],
+        expected_sequence: int | None,
     ) -> DecodedPacket:
         """Fallback decoder for single-sample header / legacy stored subframes."""
         status_text = decode_status_flags(flags)
@@ -316,7 +315,7 @@ class SerialPacketDetector:
         return packet
 
     @classmethod
-    def _decode_stored_subframe(cls, chunk: bytes, base_timestamp: datetime) -> List[DecodedPacket]:
+    def _decode_stored_subframe(cls, chunk: bytes, base_timestamp: datetime) -> list[DecodedPacket]:
         """Decodes one 30-byte 0xED 0x04 stored download subframe."""
         block_id = chunk[2]
         sequence = chunk[3] | (chunk[4] << SEVEN_BIT_SHIFT)  # 14 bits (PROTOCOL.md 3.5, T-113 #3)
@@ -407,10 +406,10 @@ class SerialPacketDetector:
     def detect_and_decode_stream(
         cls,
         stream_buffer: SerialByteStreamBuffer,
-        base_timestamp: Optional[datetime] = None,
-    ) -> List[DecodedPacket]:
+        base_timestamp: datetime | None = None,
+    ) -> list[DecodedPacket]:
         """Scans continuous stream buffer across HID report boundaries and returns complete DecodedPackets."""
-        events: List[DecodedPacket] = []
+        events: list[DecodedPacket] = []
         if base_timestamp is None:
             base_timestamp = datetime.now()
 
@@ -491,7 +490,7 @@ class SerialPacketDetector:
         return events
 
     @staticmethod
-    def detect_and_decode(report_bytes: bytes, base_timestamp: Optional[datetime] = None) -> List[DecodedPacket]:
+    def detect_and_decode(report_bytes: bytes, base_timestamp: datetime | None = None) -> list[DecodedPacket]:
         """Decodes `report_bytes` on their own: a new buffer and a fresh decoder state."""
         SerialPacketDetector.reset_decoder_state()
         buffer = SerialByteStreamBuffer()

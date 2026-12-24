@@ -47,12 +47,12 @@ class TestInstall(unittest.TestCase):
         self.assertEqual(result.stderr, "")
 
         installed_binary = os.path.join(self.home, ".local", "bin", "fiedle400")
-        with open(installed_binary, "r", encoding="utf-8") as handle:
+        with open(installed_binary, encoding="utf-8") as handle:
             self.assertEqual(handle.read(), "override-binary")
         self.assertTrue(os.stat(installed_binary).st_mode & stat.S_IXUSR)
 
         desktop_file = os.path.join(self.home, ".local", "share", "applications", "fiedle400.desktop")
-        with open(desktop_file, "r", encoding="utf-8") as handle:
+        with open(desktop_file, encoding="utf-8") as handle:
             desktop_content = handle.read()
         self.assertIn(f'Exec="{installed_binary}"', desktop_content)
         self.assertIn("Terminal=false", desktop_content)
@@ -71,7 +71,7 @@ class TestInstall(unittest.TestCase):
         self.assertEqual(result.stderr, "")
 
         installed_binary = os.path.join(self.home, ".local", "bin", "fiedle400")
-        with open(installed_binary, "r", encoding="utf-8") as handle:
+        with open(installed_binary, encoding="utf-8") as handle:
             self.assertEqual(handle.read(), "override-binary")
 
     def test_desktop_exec_quoted_when_home_contains_spaces(self):
@@ -82,7 +82,7 @@ class TestInstall(unittest.TestCase):
         result = self._run_install(home=spaced_home, extra_env={"FIEDLE400_BIN": override_binary})
         self.assertEqual(result.returncode, 0, result.stderr)
         desktop_file = os.path.join(spaced_home, ".local", "share", "applications", "fiedle400.desktop")
-        with open(desktop_file, "r", encoding="utf-8") as handle:
+        with open(desktop_file, encoding="utf-8") as handle:
             desktop_content = handle.read()
         expected_binary = os.path.join(spaced_home, ".local", "bin", "fiedle400")
         self.assertIn(f'Exec="{expected_binary}"', desktop_content)
@@ -106,7 +106,7 @@ class TestInstall(unittest.TestCase):
         self.assertEqual(result.stderr, "")
 
         installed_binary = os.path.join(self.home, ".local", "bin", "fiedle400")
-        with open(installed_binary, "r", encoding="utf-8") as handle:
+        with open(installed_binary, encoding="utf-8") as handle:
             self.assertEqual(handle.read(), "release-binary")
         self.assertTrue(os.stat(installed_binary).st_mode & stat.S_IXUSR)
 
@@ -115,7 +115,7 @@ class TestInstall(unittest.TestCase):
 
         desktop_file = os.path.join(self.home, ".local", "share", "applications", "fiedle400.desktop")
         self.assertTrue(os.stat(desktop_file).st_mode & stat.S_IXUSR)
-        with open(desktop_file, "r", encoding="utf-8") as handle:
+        with open(desktop_file, encoding="utf-8") as handle:
             desktop_content = handle.read()
         self.assertIn(f'Exec="{installed_binary}"', desktop_content)
         self.assertIn(f"Path={work_directory}", desktop_content)

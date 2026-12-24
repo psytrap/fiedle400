@@ -24,7 +24,7 @@ def _make_root():
     try:
         root = tk.Tk()
     except tk.TclError as error:
-        raise unittest.SkipTest(f"no display for tkinter: {error}")
+        raise unittest.SkipTest(f"no display for tkinter: {error}") from error
     root.withdraw()
     return root
 

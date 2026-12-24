@@ -12,6 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hwsim import scrub_environment  # noqa: E402
+
 from fiedle400 import browser, cli, config, device_helpers  # noqa: E402
 
 

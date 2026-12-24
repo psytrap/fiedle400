@@ -30,13 +30,12 @@ try:
 except ImportError:  # Windows
     fcntl = None
 
+from fiedle400 import config
 from fiedle400.hid_driver import (
     PulsoxHidDevice,
     find_pulsox_hid_devices,
 )
-from fiedle400 import config
 from fiedle400.serial_engine import SerialDeviceEngine
-
 
 IS_LINUX = sys.platform.startswith("linux")
 LINUX_ONLY_REASON = f"Linux-only (sysfs / hidraw); not applicable on {sys.platform}."
@@ -122,10 +121,10 @@ def acquire_device_lock(path: str = LOCK_PATH, timeout: float = LOCK_TIMEOUT_SEC
         try:
             fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return file
-        except BlockingIOError:
+        except BlockingIOError as error:
             if time.monotonic() >= deadline:
                 file.close()
-                raise TimeoutError(f"Another live-device test run still holds {path} after {timeout:.0f}s.")
+                raise TimeoutError(f"Another live-device test run still holds {path} after {timeout:.0f}s.") from error
             time.sleep(0.1)
 
 

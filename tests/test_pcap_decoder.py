@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "capture_tools"))
-from decode_pcap import parse_pcap_file, decode_pcap_reports
+from decode_pcap import decode_pcap_reports, parse_pcap_file
 
 PCAP_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "analysis", "bum400_20260906_100516.pcap"))
 

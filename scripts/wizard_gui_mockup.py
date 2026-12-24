@@ -14,10 +14,10 @@ Standard library only (tkinter.ttk); needs python3-tk on Linux distros that spli
 """
 
 import argparse
-from datetime import datetime
 import os
 import sys
 import tkinter as tk
+from datetime import datetime
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 try:

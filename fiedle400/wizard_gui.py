@@ -8,7 +8,8 @@ import os
 import queue
 import sys
 import threading
-from typing import Callable, Optional
+from collections.abc import Callable
+from typing import Any
 
 from fiedle400 import __version__, console
 from fiedle400.wizard import (
@@ -67,7 +68,7 @@ def _sync_extension_with_type(path: str, selected_type: str) -> str:
     return path
 
 
-def _ensure_tk_icon(root, tkinter_module, icon_name: str) -> Optional[str]:
+def _ensure_tk_icon(root, tkinter_module, icon_name: str) -> str | None:
     try:
         if icon_name not in root.tk.call("image", "names"):
             tk_library = root.tk.call("set", "::tk_library")
@@ -79,7 +80,7 @@ def _ensure_tk_icon(root, tkinter_module, icon_name: str) -> Optional[str]:
     return None
 
 
-def _configure_styles(root, ttk_module, theme: Optional[str] = None) -> None:
+def _configure_styles(root, ttk_module, theme: str | None = None) -> None:
     style = ttk_module.Style(root)
     if theme:
         style.theme_use(theme)
@@ -99,7 +100,7 @@ class WizardApp:
         self,
         root,
         controller: WizardController,
-        initial_state: Optional[DeviceState] = None,
+        initial_state: DeviceState | None = None,
         ask_save_as=None,
         ask_open_spo2=None,
         ask_save_html=None,
@@ -136,35 +137,35 @@ class WizardApp:
         self.ask_overwrite = ask_overwrite or messagebox_module.askyesno
 
         self.state = DeviceState(connected=False, status_text="Scanning…", username=self.controller.get_username())
-        self.body = None
-        self.tree = None
-        self.checked_sessions = set()
-        self.download_button = None
-        self.delete_button = None
-        self.set_time_button = None
-        self.set_username_button = None
-        self.convert_button = None
-        self.scan_button = None
-        self.progress_bar = None
-        self.completed_dialog = None
-        self.open_browser_var = None
+        self.body: Any = None
+        self.tree: Any = None
+        self.checked_sessions: set[int] = set()
+        self.download_button: Any = None
+        self.delete_button: Any = None
+        self.set_time_button: Any = None
+        self.set_username_button: Any = None
+        self.convert_button: Any = None
+        self.scan_button: Any = None
+        self.progress_bar: Any = None
+        self.completed_dialog: Any = None
+        self.open_browser_var: Any = None
         self.downloading = False
 
         self._modal_open = False
         self._scanning = False
         self._destroyed = False
-        self._pending_scan_state: Optional[DeviceState] = None
-        self._cancel_event: Optional[threading.Event] = None
-        self._download_queue: Optional[queue.Queue] = None
-        self._scan_queue: Optional[queue.Queue] = None
-        self._scan_thread: Optional[threading.Thread] = None
-        self._download_thread: Optional[threading.Thread] = None
-        self._download_poll_id = None
-        self._scan_poll_id = None
-        self._poll_timer_id = None
-        self._progress_session_label = None
-        self._progress_percent_label = None
-        self._progress_detail_label = None
+        self._pending_scan_state: DeviceState | None = None
+        self._cancel_event: threading.Event | None = None
+        self._download_queue: queue.Queue | None = None
+        self._scan_queue: queue.Queue | None = None
+        self._scan_thread: threading.Thread | None = None
+        self._download_thread: threading.Thread | None = None
+        self._download_poll_id: Any = None
+        self._scan_poll_id: Any = None
+        self._poll_timer_id: Any = None
+        self._progress_session_label: Any = None
+        self._progress_percent_label: Any = None
+        self._progress_detail_label: Any = None
 
         root.title(TITLE)
         root.resizable(False, False)
@@ -315,7 +316,7 @@ class WizardApp:
             self.tree.item(str(session_id), values=current_values)
         self._update_download_button()
 
-    def _on_tree_click(self, event) -> Optional[str]:
+    def _on_tree_click(self, event) -> str | None:
         if self.tree is None:
             return None
         region = self.tree.identify_region(event.x, event.y)
@@ -327,7 +328,7 @@ class WizardApp:
                 return "break"
         return None
 
-    def _on_tree_space(self, _event) -> Optional[str]:
+    def _on_tree_space(self, _event) -> str | None:
         if self.tree is None:
             return None
         targets = self.tree.selection()
@@ -677,7 +678,7 @@ class WizardApp:
         self._download_poll_id = None
         if self._destroyed or self._download_queue is None:
             return
-        finished_outcome: Optional[DownloadOutcome] = None
+        finished_outcome: DownloadOutcome | None = None
         while True:
             try:
                 event_type, payload = self._download_queue.get_nowait()
@@ -926,8 +927,8 @@ class WizardApp:
     def _close_completed_dialog(
         self,
         dialog,
-        saved_path: Optional[str],
-        on_close: Optional[Callable[[], None]],
+        saved_path: str | None,
+        on_close: Callable[[], None] | None,
         allow_open: bool,
     ) -> None:
         should_open = (
@@ -953,9 +954,9 @@ class WizardApp:
         heading: str,
         filename: str,
         show_browser_checkbox: bool,
-        saved_path: Optional[str] = None,
+        saved_path: str | None = None,
         warning_text: str = "",
-        on_close: Optional[Callable[[], None]] = None,
+        on_close: Callable[[], None] | None = None,
     ) -> None:
         """Open the modal completion dialog with an optional unchecked browser checkbox."""
         ttk = self._ttk

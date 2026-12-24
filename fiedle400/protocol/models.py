@@ -3,8 +3,6 @@
 from dataclasses import dataclass
 from datetime import datetime
 from enum import IntEnum
-from typing import Optional
-
 
 # Valid physiological reading bounds shared across protocol decoders, export, and analysis.
 SPO2_MIN_LIVE = 30
@@ -60,9 +58,9 @@ class ResponseHeader(IntEnum):
 class DataPoint:
     """Instantaneous physiological sample."""
     timestamp: datetime
-    spo2: Optional[int] = None
-    heart_rate: Optional[int] = None
-    ppg_wave: Optional[int] = None
+    spo2: int | None = None
+    heart_rate: int | None = None
+    ppg_wave: int | None = None
     status_flags: int = 0
 
     @property
@@ -83,7 +81,7 @@ class SessionInfo:
     user_id: int = 1
     record_count: int = 0
     stored_duration_seconds: int = 0
-    timestamp: Optional[datetime] = None
+    timestamp: datetime | None = None
     raw_samples: int = 0   # samples stored (0xEC header), one per second, so equal to record_count (T-075)
     manual: bool = False   # the Manual-mode recording (0xD0 header, PROTOCOL.md 3.14), not an 0xEC entry
 
@@ -114,13 +112,13 @@ class SessionInfo:
 @dataclass
 class DeviceInfo:
     """Hardware and firmware descriptors."""
-    firmware_version: Optional[str] = None
-    hardware_id: Optional[str] = None
-    vendor_id: Optional[str] = None
-    product_id: Optional[str] = None
-    serial_number: Optional[str] = None
-    user_profile: Optional[str] = None
-    flash_geometry: Optional[str] = None
+    firmware_version: str | None = None
+    hardware_id: str | None = None
+    vendor_id: str | None = None
+    product_id: str | None = None
+    serial_number: str | None = None
+    user_profile: str | None = None
+    flash_geometry: str | None = None
 
 
 @dataclass
@@ -128,16 +126,16 @@ class DecodedPacket:
     """Represents a single parsed packet event detected from the byte stream."""
     packet_type: str  # "SESSION_INDEX", "STORED_BLOCK", "LIVE_STREAM", "COMMAND_ACK", "RTC_RESPONSE", "DEVICE_INFO", "SERIAL_PROFILE", "GEOMETRY_INFO", "FLASH_SENTINEL", "CORRUPT_FRAME"
     timestamp: datetime
-    spo2: Optional[int] = None
-    heart_rate: Optional[int] = None
+    spo2: int | None = None
+    heart_rate: int | None = None
     ppg_wave: int = 0
     status_flags: int = 0x00
     status_text: str = "ok"
-    session_info: Optional[SessionInfo] = None
-    device_info: Optional[DeviceInfo] = None
-    raw_payload: Optional[bytes] = None
-    block_id: Optional[int] = None
-    sequence: Optional[int] = None
+    session_info: SessionInfo | None = None
+    device_info: DeviceInfo | None = None
+    raw_payload: bytes | None = None
+    block_id: int | None = None
+    sequence: int | None = None
     sequence_gap: bool = False
-    expected_sequence: Optional[int] = None
+    expected_sequence: int | None = None
     invalid_sample: bool = False  # stored series pair outside the physiological range (finger out): value is None

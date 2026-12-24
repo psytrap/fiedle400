@@ -8,9 +8,10 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from fiedle400 import desaturation  # noqa: E402
 import make_desat_probe  # noqa: E402
 import make_pulse_basal_probe  # noqa: E402
+
+from fiedle400 import desaturation  # noqa: E402
 
 # Flat, in-range baseline readings a test descent starts from and recovers back to --
 # any steady in-range value works here, these just match what SpO2 Assistant's own

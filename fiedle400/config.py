@@ -24,7 +24,6 @@ FIEDLE400_* ones are unset.
 import json
 import os
 import sys
-from typing import Optional
 
 APP_NAME = "fiedle400"
 LEGACY_APP_NAME = "po400"
@@ -47,7 +46,7 @@ def getenv(name: str, default: str = "") -> str:
     return os.environ[found] if found else default
 
 
-def environment_source(name: str) -> Optional[str]:
+def environment_source(name: str) -> str | None:
     """Return which variable actually supplies `name` (new or legacy), or None."""
     if name in os.environ:
         return name
@@ -91,7 +90,7 @@ def migrate_legacy_config() -> bool:
     if os.path.exists(new) or not os.path.isfile(old):
         return False
     try:
-        with open(old, "r", encoding="utf-8") as file:
+        with open(old, encoding="utf-8") as file:
             content = file.read()
         os.makedirs(os.path.dirname(new), exist_ok=True)
         with open(new, "w", encoding="utf-8") as file:
@@ -122,14 +121,14 @@ def load_config() -> dict:
     """Read the settings file. A missing or unreadable file yields {}."""
     migrate_legacy_config()
     try:
-        with open(config_path(), "r", encoding="utf-8") as file:
+        with open(config_path(), encoding="utf-8") as file:
             data = json.load(file)
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
 
 
-def save_config(data: dict) -> Optional[str]:
+def save_config(data: dict) -> str | None:
     """Write the settings file, creating its directory. Returns the path, or None on failure."""
     path = config_path()
     try:
@@ -142,13 +141,13 @@ def save_config(data: dict) -> Optional[str]:
         return None  # A read-only or unwritable home must not break the command
 
 
-def get_workdir() -> Optional[str]:
+def get_workdir() -> str | None:
     """Return the configured working directory, or None when unset."""
     value = load_config().get(WORKDIR_KEY)
     return value if isinstance(value, str) and value.strip() else None
 
 
-def set_workdir(path: str) -> Optional[str]:
+def set_workdir(path: str) -> str | None:
     """Store the working directory, preserving any other settings."""
     data = load_config()
     data[WORKDIR_KEY] = path
@@ -161,14 +160,14 @@ def get_username() -> str:
     return value.strip() if isinstance(value, str) and value.strip() else DEFAULT_USERNAME
 
 
-def set_username(username: Optional[str]) -> Optional[str]:
+def set_username(username: str | None) -> str | None:
     """Store the local username (resetting blanks to DEFAULT_USERNAME), preserving other settings."""
     data = load_config()
     data[USERNAME_KEY] = (username or "").strip() or DEFAULT_USERNAME
     return save_config(data)
 
 
-def ensure_usable_directory(path: str) -> Optional[str]:
+def ensure_usable_directory(path: str) -> str | None:
     """Create the directory if needed and confirm it is writable.
 
     Returns the absolute path, or None when it cannot be created or written to.
@@ -183,7 +182,7 @@ def ensure_usable_directory(path: str) -> Optional[str]:
     return path
 
 
-def explicit_workdir(flag_value: Optional[str] = None) -> Optional[str]:
+def explicit_workdir(flag_value: str | None = None) -> str | None:
     """Return a per-run working directory from the --workdir flag or FIEDLE400_WORKDIR.
 
     The flag beats the environment variable. Neither is saved to the settings
@@ -192,6 +191,7 @@ def explicit_workdir(flag_value: Optional[str] = None) -> Optional[str]:
     to resolve_workdir(). An explicit choice that is unusable raises
     WorkdirError instead of silently writing somewhere else.
     """
+    source: str | None
     if flag_value and flag_value.strip():
         source, value = "--workdir", flag_value
     else:
@@ -258,7 +258,7 @@ def _stdin_is_interactive() -> bool:
         return False
 
 
-def _prompt_for_workdir(default: str, stream) -> Optional[str]:
+def _prompt_for_workdir(default: str, stream) -> str | None:
     """Ask once where recordings should go. Returns None to fall back to the cwd."""
     print("", file=stream)
     print("Recordings will be saved in:", file=stream)

@@ -18,10 +18,9 @@ protocol B, but `FLASH_CLEAR` in the PO-400's protocol) are deliberately left ou
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import List, Optional, Tuple
 
 from .checksums import MSB_BIT, SEVEN_BIT_MASK
-from .models import Framing, SPO2_MAX
+from .models import SPO2_MAX, Framing
 
 HELLO1 = 0xA7            # stop stored data stream; answered with code 0x0C
 HELLO2 = 0xA2            # stop live data stream; answered with code 0x0C
@@ -84,7 +83,7 @@ def build_command(opcode: int, session: int = 0, user: int = 0) -> bytes:
     ])
 
 
-def split_frames(buffer: bytes, strict: bool = False) -> Tuple[List[Frame], bytes]:
+def split_frames(buffer: bytes, strict: bool = False) -> tuple[list[Frame], bytes]:
     """Cuts a byte stream into Frames, data with bit 7 restored.
 
     Bytes that cannot start a frame are skipped. With `strict`, so are frames whose bytes after
@@ -92,7 +91,7 @@ def split_frames(buffer: bytes, strict: bool = False) -> Tuple[List[Frame], byte
     bytes from a foreign device from passing for a reply. Returns the frames and the incomplete
     rest.
     """
-    frames: List[Frame] = []
+    frames: list[Frame] = []
     i = 0
     while i < len(buffer):
         code = buffer[i]
@@ -119,7 +118,7 @@ def _text(data: bytes) -> str:
     return data.replace(b"\x00", b" ").decode("ascii", errors="replace").strip()
 
 
-def model_from_frames(frames: List[Frame]) -> Optional[str]:
+def model_from_frames(frames: list[Frame]) -> str | None:
     """The model string from the `0x02` frames: the first carries data[0] == 0, a second one
     (data[0] != 0) may continue it. None if no `0x02` frame came."""
     parts = [
@@ -137,14 +136,14 @@ def model_from_frames(frames: List[Frame]) -> Optional[str]:
     return model or None
 
 
-def is_refused_model(model: Optional[str]) -> bool:
+def is_refused_model(model: str | None) -> bool:
     """True for a protocol-B device fiedle400 does not support: anything naming itself CMS50*
     (CMS50F v3.7, CMS50I, CMS50H). Any other answer, or none, is taken as a PO-250 (psytrap,
     2026-11-04): the PO-250's own `A8` string is still unknown (kaivol/pulox never asks)."""
-    return bool(model) and model.strip().upper().startswith("CMS50")
+    return model is not None and model.strip().upper().startswith("CMS50")
 
 
-def session_count(frames: List[Frame]) -> Optional[Tuple[int, int]]:
+def session_count(frames: list[Frame]) -> tuple[int, int] | None:
     """(user index, number of recordings) from the `0x0A` reply."""
     for frame in frames:
         if frame.code == REPLY_COUNT and len(frame.data) >= COUNT_FRAME_MIN_DATA:
@@ -152,7 +151,7 @@ def session_count(frames: List[Frame]) -> Optional[Tuple[int, int]]:
     return None
 
 
-def session_length(frames: List[Frame]) -> Optional[int]:
+def session_length(frames: list[Frame]) -> int | None:
     """The recording length in bytes from the `0x08` reply (bytes 2..5, little-endian)."""
     for frame in frames:
         data = frame.data
@@ -166,11 +165,11 @@ class SessionStart:
     year: int
     month: int
     day: int
-    hour: Optional[int] = None
-    minute: Optional[int] = None
-    second: Optional[int] = None
+    hour: int | None = None
+    minute: int | None = None
+    second: int | None = None
 
-    def as_datetime(self) -> Optional[datetime]:
+    def as_datetime(self) -> datetime | None:
         """None if the device sent no usable date or time."""
         if self.year == 0 or self.hour is None:
             return None
@@ -180,7 +179,7 @@ class SessionStart:
             return None
 
 
-def session_start(frames: List[Frame]) -> Optional[SessionStart]:
+def session_start(frames: list[Frame]) -> SessionStart | None:
     """Date (`0x07`: century and year of century, month, day) and time (`0x12`: hour, minute,
     second). The capture's `14 0E 08 03` is 2014-08-03: kaivol's 16-bit year would read 3604."""
     start = None
@@ -197,7 +196,7 @@ def session_start(frames: List[Frame]) -> Optional[SessionStart]:
     return start
 
 
-def samples(frame: Frame) -> List[Tuple[Optional[int], Optional[int]]]:
+def samples(frame: Frame) -> list[tuple[int | None, int | None]]:
     """(SpO2, pulse) pairs of one data frame; (None, None) for a sample without a reading.
 
     `0x0F` holds three samples; `0x09` holds one sample plus a perfusion index, which fiedle400
@@ -210,7 +209,7 @@ def samples(frame: Frame) -> List[Tuple[Optional[int], Optional[int]]]:
         pairs = [(data[0], data[1])]
     else:
         return []
-    out: List[Tuple[Optional[int], Optional[int]]] = []
+    out: list[tuple[int | None, int | None]] = []
     for spo2, pulse in pairs:
         if pulse == INVALID_PULSE or spo2 == 0 or spo2 > SPO2_MAX or pulse == 0:
             out.append((None, None))

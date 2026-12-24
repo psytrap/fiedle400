@@ -11,13 +11,14 @@ against a PO-250), and replayed against a real CMS50F 3.7 download by SpO2 Assis
 """
 
 import time
+from collections.abc import Callable, Collection
 from datetime import timedelta
-from typing import Any, Callable, Collection, Dict, List, Optional, Tuple, Union
+from typing import Any
 
 from ..export import format_elapsed_timestamp
 from ..protocol import DeviceInfo, Framing, SessionInfo
 from ..protocol import cms50f37 as protocol_b
-from .device import DownloadCancelledError, IDLE_READ_SLEEP
+from .device import IDLE_READ_SLEEP, DownloadCancelledError
 
 REPLY_TIMEOUT = 1.0    # OSCAR waits up to 2 s; the capture answers within about 30 ms
 REPLY_DEADLINE = 5.0   # a short reply never takes longer, even on a line that keeps sending (T-114 #4)
@@ -26,7 +27,7 @@ PROGRESS_EVERY = 3600  # samples between progress lines (one hour of recording)
 DRAIN_READS = 16       # capped like serial_port._drain(): a line that never stops sending must
                        # not hang _ask() before it even sends its request (T-114 #2 pattern)
 
-Frames = List[protocol_b.Frame]
+Frames = list[protocol_b.Frame]
 
 
 class Cms50F37Engine:
@@ -37,10 +38,10 @@ class Cms50F37Engine:
     def __init__(self, device, background_reader: bool = False):
         self.device = device
         model = getattr(device, "model_string", None)
-        self.model: Optional[str] = model if isinstance(model, str) else None
+        self.model: str | None = model if isinstance(model, str) else None
         self._model_asked = self.model is not None
         self.single_erase_unsupported = False
-        self.download_warnings: List[str] = []
+        self.download_warnings: list[str] = []
         self._rest = b""
         self._sleep = time.sleep
         self._clock = time.time
@@ -49,14 +50,14 @@ class Cms50F37Engine:
         self.device.close()
 
     # --- transport -------------------------------------------------------------------------
-    def _send(self, opcode: int, session: int = 0, user: int = 0, debug: Union[bool, int] = 0) -> None:
+    def _send(self, opcode: int, session: int = 0, user: int = 0, debug: bool | int = 0) -> None:
         command = protocol_b.build_command(opcode, session=session, user=user)
         if int(debug) >= 1:
             print(f"[DEBUG OUT] protocol B: {command.hex(' ')}")
         self.device.write_raw(command)
 
     def _read_frames(self, done: Callable[[Frames], bool], timeout: float = REPLY_TIMEOUT,
-                     debug: Union[bool, int] = 0, deadline: Optional[float] = None) -> Frames:
+                     debug: bool | int = 0, deadline: float | None = None) -> Frames:
         """Reads frames until `done(frames)`, `timeout` seconds without a new byte, or
         `deadline` seconds in all (None: no overall limit, for a download stream)."""
         frames: Frames = []
@@ -77,7 +78,7 @@ class Cms50F37Engine:
                 self._sleep(IDLE_READ_SLEEP)
         return frames
 
-    def _drop_stale_frames(self, debug: Union[bool, int] = 0) -> None:
+    def _drop_stale_frames(self, debug: bool | int = 0) -> None:
         """Drops any reply still arriving from an earlier request before the next one is sent, so
         a late frame (e.g. recording #1's `A4`) is never taken for the next request's (T-110 #4).
 
@@ -90,8 +91,8 @@ class Cms50F37Engine:
             if int(debug) >= 2:
                 print("[DEBUG IN] protocol B: dropped a stale reply")
 
-    def _ask(self, opcode: int, want: Union[int, Collection[int]], session: int = 0, user: int = 0, count: int = 1,
-             debug: Union[bool, int] = 0) -> Frames:
+    def _ask(self, opcode: int, want: int | Collection[int], session: int = 0, user: int = 0, count: int = 1,
+             debug: bool | int = 0) -> Frames:
         wanted = set(want) if isinstance(want, (set, frozenset, tuple, list)) else {want}
         self._drop_stale_frames(debug=debug)
         self._send(opcode, session=session, user=user, debug=debug)
@@ -100,7 +101,7 @@ class Cms50F37Engine:
             lambda frames: all(sum(1 for frame in frames if frame.code == code) >= count for code in wanted),
             debug=debug, deadline=REPLY_DEADLINE)
 
-    def _hello(self, debug: Union[bool, int] = 0) -> bool:
+    def _hello(self, debug: bool | int = 0) -> bool:
         """`A7` then `A2`: stops any stream, as OSCAR, kaivol and SpO2 Assistant do first.
 
         Returns whether both got a `0x0C` reply -- the one sign the device answered at all when
@@ -111,15 +112,15 @@ class Cms50F37Engine:
         return bool(first) and bool(second)
 
     # --- queries ---------------------------------------------------------------------------
-    def read_raw_report(self, timeout: float = 0.0) -> Optional[bytes]:
+    def read_raw_report(self, timeout: float = 0.0) -> bytes | None:
         return self.device.read_report(Framing.REPORT_LENGTH)
 
-    def unlock_handshake(self, debug: Union[bool, int] = 0) -> int:
+    def unlock_handshake(self, debug: bool | int = 0) -> int:
         """Protocol B's hello; returns the user number (1: the PO-250 has one user)."""
         self._hello(debug=debug)
         return 1
 
-    def read_model(self, debug: Union[bool, int] = 0) -> Optional[str]:
+    def read_model(self, debug: bool | int = 0) -> str | None:
         """Asks `A8` at most once per connection: a device that never sends a model string
         would otherwise cost the full 1 s reply timeout on every call (T-110 #7)."""
         if not self._model_asked:
@@ -128,7 +129,7 @@ class Cms50F37Engine:
             self._model_asked = True
         return self.model
 
-    def read_device_info(self, debug: Union[bool, int] = 0) -> Dict[str, Any]:
+    def read_device_info(self, debug: bool | int = 0) -> dict[str, Any]:
         handshake_ok = self._hello(debug=debug)
         info = DeviceInfo()
         info.hardware_id = self.read_model(debug=debug)
@@ -140,7 +141,7 @@ class Cms50F37Engine:
             "handshake_ok": handshake_ok,
         }
 
-    def list_sessions(self, debug: Union[bool, int] = 0, attempts: int = 2, retry_delay: float = 0.3) -> List[SessionInfo]:
+    def list_sessions(self, debug: bool | int = 0, attempts: int = 2, retry_delay: float = 0.3) -> list[SessionInfo]:
         for attempt in range(attempts):
             sessions = self._list_sessions_once(debug=debug)
             # None: no A3 reply, worth asking again; [] is a valid "no recordings" (T-114 #9).
@@ -150,7 +151,7 @@ class Cms50F37Engine:
                 self._sleep(retry_delay)
         return []
 
-    def _list_sessions_once(self, debug: Union[bool, int] = 0) -> Optional[List[SessionInfo]]:
+    def _list_sessions_once(self, debug: bool | int = 0) -> list[SessionInfo] | None:
         """`A3` (how many recordings), then `A4` (length) and `A5` (start) for each one. None
         when `A3` got no answer."""
         self._hello(debug=debug)
@@ -175,10 +176,10 @@ class Cms50F37Engine:
     def download_session(
         self,
         session_info: SessionInfo,
-        debug: Union[bool, int] = 0,
-        on_progress: Optional[Callable[[int, int], None]] = None,
-        cancel_check: Optional[Callable[[], bool]] = None,
-    ) -> List[Dict[str, Any]]:
+        debug: bool | int = 0,
+        on_progress: Callable[[int, int], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> list[dict[str, Any]]:
         """`A7`, `A2`, then `A6 [session]`; the device streams data frames and goes quiet at the end."""
         expected = session_info.record_count
         base_timestamp = session_info.timestamp
@@ -186,7 +187,7 @@ class Cms50F37Engine:
         self._send(protocol_b.SESSION_DATA, session=session_info.session_id - 1,
                    user=session_info.user_id - 1, debug=debug)
 
-        pairs: List[Tuple[Optional[int], Optional[int]]] = []
+        pairs: list[tuple[int | None, int | None]] = []
         next_note = PROGRESS_EVERY
         cancelled = False
 
@@ -243,9 +244,9 @@ class Cms50F37Engine:
         return records
 
     def download_all_sessions(self, target_session: int = 0, download_all: bool = True,
-                              timeout_override: float = 0, debug: Union[bool, int] = 0,
-                              dump_file: Optional[str] = None,
-                              records_out: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+                              timeout_override: float = 0, debug: bool | int = 0,
+                              dump_file: str | None = None,
+                              records_out: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         if dump_file:
             print("Note: --dump is not supported for the PO-250 (protocol B); use -vv to see the traffic.")
         sessions = self.list_sessions(debug=debug)
@@ -259,7 +260,7 @@ class Cms50F37Engine:
             return []
         print(f"Found {len(sessions)} session(s) to download: {[session.session_id for session in sessions]}")
         # Filled session by session, so Ctrl+C keeps the finished ones (T-111).
-        records: List[Dict[str, Any]] = records_out if records_out is not None else []
+        records: list[dict[str, Any]] = records_out if records_out is not None else []
         for session_info in sessions:
             if timeout_override > 0:
                 cap = int(timeout_override)
@@ -270,17 +271,17 @@ class Cms50F37Engine:
         return records
 
     # --- refused ---------------------------------------------------------------------------
-    def read_packets(self, base_timestamp=None, debug: Union[bool, int] = 0) -> list:
+    def read_packets(self, base_timestamp=None, debug: bool | int = 0) -> list:
         return []  # live mode is out of scope (T-061)
 
-    def read_rtc_time(self, debug: Union[bool, int] = 0) -> Optional[bytes]:
+    def read_rtc_time(self, debug: bool | int = 0) -> bytes | None:
         return None
 
-    def set_rtc_time(self, target_date_time=None, debug: Union[bool, int] = 0) -> bool:
+    def set_rtc_time(self, target_date_time=None, debug: bool | int = 0) -> bool:
         print("Setting the clock is not supported for the PO-250 (protocol B).")
         return False
 
-    def clear_memory(self, session_id: int = 0, debug: Union[bool, int] = 0) -> bool:
+    def clear_memory(self, session_id: int = 0, debug: bool | int = 0) -> bool:
         """Never erases: the PO-250 is download-only in fiedle400 (`AE` is never sent)."""
         print("Erase is not supported for the PO-250; erase recordings on the device itself.")
         return False

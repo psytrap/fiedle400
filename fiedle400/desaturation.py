@@ -123,7 +123,7 @@ def _merge_and_accept(candidates, values, drop, min_time, high):
     (allowing a small OSCILLATION rebound in between) and starts soon enough after the
     current nadir (within min_time) -- otherwise the current candidate is closed off
     and checked against `_is_accepted_event` before moving on to the next one."""
-    accepted = []
+    accepted: list[list[int]] = []
     if not candidates:
         return accepted
 
@@ -176,7 +176,7 @@ def _event_rate_stats(total_samples, valid_count, event_count):
 def summarize(spo2, events, criteria=CRITERIA):
     """Report values for a recording, named as in SpO2 Assistant's report."""
     valid = _valid_indices(spo2, SPO2_MIN_STORED, SPO2_MAX)
-    out = dict(samples=len(spo2), valid_samples=len(valid), total_event=len(events))
+    out: dict[str, int | float | None] = dict(samples=len(spo2), valid_samples=len(valid), total_event=len(events))
     if not spo2:
         return out
     out.update(_event_rate_stats(len(spo2), len(valid), len(events)))
@@ -188,7 +188,7 @@ def summarize(spo2, events, criteria=CRITERIA):
     # this report -- not a separately-filtered count (T-044).
     out["time_below_criteria_seconds"] = sum(1 for i in valid if spo2[i] < criteria)
     out["average_event_duration_seconds"] = _average_event_duration(events)
-    inside = set()
+    inside: set[int] = set()
     for event in events:
         inside.update(range(event["start"], event["nadir"] + 1))
     # SpO2.exe 0x54ced1-0x54d059: (sum of valid samples - sum over every event's
@@ -203,7 +203,7 @@ def summarize_pulse(pulse, events):
     Valid pulse is 1..250 like the rest of fiedle400, while the detector's own range is
     0..254; the program's artifact count may differ at the margins (T-035)."""
     valid_count = len(_valid_indices(pulse, HEART_RATE_MIN_STORED, HEART_RATE_MAX))
-    out = dict(samples=len(pulse), valid_samples=valid_count, total_event=len(events))
+    out: dict[str, int | float | None] = dict(samples=len(pulse), valid_samples=valid_count, total_event=len(events))
     if not pulse:
         return out
     out.update(_event_rate_stats(len(pulse), valid_count, len(events)))

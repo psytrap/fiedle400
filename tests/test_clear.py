@@ -7,12 +7,14 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from hwsim import VirtualClock, command_key  # noqa: E402
 import test_hwsim_linux as base  # noqa: E402
 import test_manual_mode as manual_base  # noqa: E402
+from hwsim import VirtualClock, command_key  # noqa: E402
 
-from fiedle400.protocol import Commands  # noqa: E402
-from fiedle400.protocol import manual  # noqa: E402
+from fiedle400.protocol import (
+    Commands,  # noqa: E402
+    manual,  # noqa: E402
+)
 
 
 class TestBytes(unittest.TestCase):

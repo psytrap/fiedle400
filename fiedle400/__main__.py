@@ -5,6 +5,7 @@ Allows running the package directly:
 """
 
 import sys
+
 from fiedle400.cli import main
 
 if __name__ == "__main__":

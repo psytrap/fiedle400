@@ -30,8 +30,15 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from hwsim import scrub_environment, FakeOximeter, Trace, VirtualClock, command_key, make_fake_hid_module  # noqa: E402
 import test_hwsim_realtrace as rt  # noqa: E402  (module import only: its test classes are not collected here)
+from hwsim import (  # noqa: E402
+    FakeOximeter,
+    Trace,
+    VirtualClock,
+    command_key,
+    make_fake_hid_module,
+    scrub_environment,
+)
 
 from fiedle400 import cli  # noqa: E402
 from fiedle400.engine import SerialDeviceEngine  # noqa: E402

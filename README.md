@@ -89,7 +89,8 @@ For scripting or headless use, run `fiedle400 --help` (and `fiedle400 <command> 
 
 ```bash
 python3 -m unittest discover -s tests -t .                         # stdlib-only mock & simulator suite
-.venv/bin/python -m pyflakes fiedle400 tests scripts               # static check (zero warnings)
+.venv/bin/python -m ruff check fiedle400 tests scripts             # lint check (zero warnings)
+.venv/bin/python -m mypy fiedle400                                 # type check (zero errors)
 FIEDLE400_LIVE=1 .venv/bin/python -m unittest tests.test_device_live -v  # opt-in live PO-400 tests
 ```
 

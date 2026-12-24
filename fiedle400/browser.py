@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Optional
+from typing import Any
 
 _LINUX_DESKTOP_DIRECTORIES = (
     os.path.expanduser("~/.local/share/applications"),
@@ -75,9 +75,10 @@ def _resolve_windows_browser_argv(path: str):
     even though a default web browser is registered (T-064).
     """
     try:
-        import winreg
+        import winreg as _winreg
     except ImportError:
         return None
+    winreg: Any = _winreg
     try:
         with winreg.OpenKey(
             winreg.HKEY_CURRENT_USER,
@@ -161,7 +162,7 @@ def viewer_temporary_directory(saved_path: str) -> str:
     return directory or os.getcwd()
 
 
-def open_spo2_viewer(records: list, saved_path: str, username: Optional[str] = None) -> None:
+def open_spo2_viewer(records: list, saved_path: str, username: str | None = None) -> None:
     """Build a temporary HTML viewer page for `records`, open it, and delete it afterward."""
     from fiedle400 import spo2_viewer
     html = spo2_viewer.build_viewer_html(records, username=username)

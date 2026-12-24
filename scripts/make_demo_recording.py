@@ -81,7 +81,7 @@ def main(argv):
     outdir = argv[1] if len(argv) > 1 else os.path.join(ROOT, "packaging", "windows")
     spo2, hr = build()
     assert len(spo2) == len(hr)
-    recs = [dict(spo2=s, heart_rate=h) for s, h in zip(spo2, hr)]
+    recs = [dict(spo2=s, heart_rate=h) for s, h in zip(spo2, hr, strict=True)]
     path = os.path.join(outdir, "demo.SpO2")
     with open(path, "wb") as f:
         f.write(build_spo2_binary(recs, START))

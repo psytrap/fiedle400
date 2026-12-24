@@ -85,13 +85,13 @@ fi
         return sorted(os.listdir(self.rules_directory))
 
     def _read_rule(self, filename: str) -> str:
-        with open(os.path.join(self.rules_directory, filename), "r", encoding="utf-8") as handle:
+        with open(os.path.join(self.rules_directory, filename), encoding="utf-8") as handle:
             return handle.read().strip()
 
     def _usermod_calls(self):
         if not os.path.exists(self.usermod_log):
             return []
-        with open(self.usermod_log, "r", encoding="utf-8") as handle:
+        with open(self.usermod_log, encoding="utf-8") as handle:
             return [line.strip() for line in handle if line.strip()]
 
     def test_refuses_non_root(self):

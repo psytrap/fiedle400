@@ -147,12 +147,12 @@ def main(argv):
     outdir = argv[1] if len(argv) > 1 else "."
     spo2, pulse, cases = build_series()
     summary = predict(spo2, pulse, cases)
-    recs = [dict(spo2=s, heart_rate=p) for s, p in zip(spo2, pulse)]
+    recs = [dict(spo2=s, heart_rate=p) for s, p in zip(spo2, pulse, strict=True)]
     with open(os.path.join(outdir, "probe-pulse-basal.SpO2"), "wb") as f:
         f.write(build_spo2_binary(recs, START))
     with open(os.path.join(outdir, "probe-pulse-basal.csv"), "w") as f:
         f.write("second,spo2,pulse\n")
-        for i, (s, p) in enumerate(zip(spo2, pulse)):
+        for i, (s, p) in enumerate(zip(spo2, pulse, strict=True)):
             f.write(f"{i},{'' if s is None else s},{'' if p is None else p}\n")
     with open(os.path.join(outdir, "expected.json"), "w") as f:
         json.dump(dict(start=START.isoformat(), summary=summary, cases=cases), f, indent=1)

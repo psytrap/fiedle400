@@ -29,7 +29,7 @@ Pre-flight mandates a clean, committed working tree (`git status --porcelain` em
 python3 scripts/bump_version.py patch                                                              # Phase 1
 git diff --stat && git diff                                                                        # diff audit
 python3 -m unittest discover -s tests -t . -v                                                      # G1 / G2 / G3
-.venv/bin/python -m pyflakes fiedle400 tests scripts                                               # static check
+.venv/bin/python -m ruff check fiedle400 tests scripts && .venv/bin/python -m mypy fiedle400        # static check
 DISPLAY=:0 python3 -m unittest tests.test_wizard tests.test_wizard_gui tests.test_wizard_gui_mockup -v  # local GUI
 python3 -m fiedle400 --version && python3 -m fiedle400 --help                                      # G4 smoke
 FIEDLE400_PREFLIGHT=1 python3 -m unittest tests.test_preflight_long_t117 -v                        # G12 (a2)
@@ -51,7 +51,7 @@ git push                                                                        
 | **G6 Live hardware (local)** | `FIEDLE400_LIVE=1 .venv/bin/python -m unittest tests.test_device_live -v` passes with a real PO-400 attached (Linux: `hidraw` and `hid`; Windows: `hid`; serialized via lock file). | Blocking for tags |
 | **G7 Visual & data check (local)** | Download all sessions (no `-s` filter) from a real finger-on-probe recording to `.html` (default) plus `.spo2`/`.csv`/`.json`, inspect via `fiedle400 view`, and confirm physiologically plausible SpO2/HR values per [implausible_data_warning.md](../.agents/rules/implausible_data_warning.md). | Blocking for tags |
 | **G8 Output location** | Default exports write to cwd or configured `--workdir`, never a hard-coded `output/`; help text matches. | Blocking |
-| **G10 GitHub CI** | Working tree must be clean and committed (`git status --porcelain` empty) so local gates, CI, and tags verify the exact same commit. [tests.yml](../.github/workflows/tests.yml) (`ubuntu-latest` with `xvfb-run` + `pyflakes`, `windows-latest`, `macos-latest`, Python `3.11`) checked on the exact commit being tagged. | Required for pre-flight; non-blocking if external runner flake is verified |
+| **G10 GitHub CI** | Working tree must be clean and committed (`git status --porcelain` empty) so local gates, CI, and tags verify the exact same commit. [tests.yml](../.github/workflows/tests.yml) (`ubuntu-latest` with `xvfb-run` + `ruff` + `mypy`, `windows-latest`, `macos-latest`, Python `3.11`) checked on the exact commit being tagged. | Required for pre-flight; non-blocking if external runner flake is verified |
 | **G11 README freshness** | Re-read [README.md](../README.md) end to end against current GUI/CLI behavior, device support matrix, and install/uninstall instructions before tagging. | Blocking |
 | **G12 Long recordings** | Three levels: `(a)` mock long Auto/Manual tests (`tests/test_engine_review_t112.py`); `(a2)` `FIEDLE400_PREFLIGHT=1` rough-framing + PO-250 serial suite (`tests/test_preflight_long_t117.py`); `(b)` Arduino Uno long emulator (`hardware/serial-emulator/`); `(c)` real PO-400 recording `> 16,383 s` (`4h 33m`) verified complete with no wrap-around (passed in `P118`, 2026-12-24: `20,175` samples / `5h 36m 15s`, `sub_top` confirmed). | `(a)`/`(a2)` blocking; re-run `(b)`/`(c)` only when storage framing or engine download logic changes |
 | **G13 Supernature check** | Prompt the user whether to run a `/supernature` audit against [supernature.md](../.agents/supernature.md) before tagging. | Prompt required; execution optional |
@@ -99,7 +99,7 @@ git push                                                                        
 
 - [ ] Phase 1: `python3 scripts/bump_version.py patch`
 - [ ] Diff audit: `git diff --stat && git diff` (zero debris)
-- [ ] `G1`–`G4`, `pyflakes`, and GUI tests green locally
+- [ ] `G1`–`G4`, `ruff` + `mypy`, and GUI tests green locally
 - [ ] `G11`: [README.md](../README.md) reviewed against current behavior
 - [ ] `G13`: User prompted on `/supernature` check
 - [ ] `G12`: `(a)`/`(a2)` green (plus `(b)`/`(c)` if storage/engine changed)

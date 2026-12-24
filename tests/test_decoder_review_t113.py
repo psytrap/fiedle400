@@ -167,6 +167,7 @@ class Finding13OneDeltaDecoder(DetectorTest):
 
     def test_detector_uses_the_shared_decoder(self):
         import inspect
+
         from fiedle400.engine import detector
         self.assertIn("decode_ed_subframes", inspect.getsource(detector))
         self.assertNotIn("high_nibble", inspect.getsource(detector))

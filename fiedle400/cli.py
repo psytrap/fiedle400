@@ -18,9 +18,17 @@ import os
 import platform
 import sys
 from datetime import datetime
-from typing import List, Optional
+from typing import Any
 
-from fiedle400 import __version__, browser, config, device_helpers, export, protocol, serial_engine
+from fiedle400 import (
+    __version__,
+    browser,
+    config,
+    device_helpers,
+    export,
+    protocol,
+    serial_engine,
+)
 from fiedle400.hid_driver import PulsoxHidDevice
 
 PROJECT_URL = device_helpers.PROJECT_URL
@@ -104,7 +112,7 @@ def _report_erase(ok, what: str = "the recordings") -> None:
         print(f"⚠️ {what[:1].upper() + what[1:]} still listed on the device after the erase.")
 
 
-def _resolve_recording_file(filepath: Optional[str]) -> Optional[str]:
+def _resolve_recording_file(filepath: str | None) -> str | None:
     """Return `filepath` or the latest recording in cwd, then configured workdir."""
     from fiedle400 import recording
     if filepath:
@@ -221,7 +229,7 @@ def command_download(args) -> int:
         return 1
 
     engine = serial_engine.make_engine(device, background_reader=True)
-    total_records = []
+    total_records: list[dict[str, Any]] = []
     try:
         returned = engine.download_all_sessions(
             target_session=args.session,
@@ -375,7 +383,7 @@ def command_set_time(args) -> int:
     return 0
 
 
-def _run_backend_checks(backend: str, device_path_arg: Optional[str], verbose: int = 0) -> list:
+def _run_backend_checks(backend: str, device_path_arg: str | None, verbose: int = 0) -> list:
     """Run read-only selftest checks against one backend. Returns (label, ok, detail) tuples."""
     checks = []
 
@@ -568,7 +576,7 @@ def run_default_ui(args) -> int:
         return 1
 
 
-def main(argv: Optional[List[str]] = None):
+def main(argv: list[str] | None = None):
     _configure_output_encoding()
     parser = argparse.ArgumentParser(
         prog="fiedle400",

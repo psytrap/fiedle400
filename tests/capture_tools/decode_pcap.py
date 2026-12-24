@@ -21,16 +21,16 @@ import os
 import struct
 import sys
 from datetime import datetime, timedelta
-from typing import List, Dict, Any, Tuple
+from typing import Any
 
 # Ensure the fiedle400 package (repository root, two levels up) can be imported
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
+from fiedle400.engine import SerialByteStreamBuffer, SerialPacketDetector
 from fiedle400.protocol import Parsers
-from fiedle400.engine import SerialPacketDetector, SerialByteStreamBuffer
 
 
-def parse_pcap_file(filepath: str) -> List[Tuple[int, bytes]]:
+def parse_pcap_file(filepath: str) -> list[tuple[int, bytes]]:
     """Parses a .pcap or .pcapng file and returns raw (endpoint_id, payload_bytes) tuples."""
     with open(filepath, "rb") as file:
         data = file.read()
@@ -90,7 +90,7 @@ def parse_pcap_file(filepath: str) -> List[Tuple[int, bytes]]:
     return reports
 
 
-def decode_pcap_reports(reports: List[Tuple[int, bytes]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+def decode_pcap_reports(reports: list[tuple[int, bytes]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Decodes USB IN reports into structured session metadata and downloaded oximetry records using 30-byte stream units."""
     sessions_meta = []
     samples = []
@@ -98,7 +98,7 @@ def decode_pcap_reports(reports: List[Tuple[int, bytes]]) -> Tuple[List[Dict[str
     sample_index = 0
 
     # 1. Extract 0xEC session metadata index reports
-    for endpoint, report in reports:
+    for _, report in reports:
         if report[0] == 0xEC and len(report) >= 16:
             try:
                 session_list = Parsers.parse_session_index(report)
@@ -174,7 +174,7 @@ def decode_pcap_reports(reports: List[Tuple[int, bytes]]) -> Tuple[List[Dict[str
     return sessions_meta, samples
 
 
-def print_summary(filepath: str, reports_count: int, sessions: List[Dict[str, Any]], samples: List[Dict[str, Any]]):
+def print_summary(filepath: str, reports_count: int, sessions: list[dict[str, Any]], samples: list[dict[str, Any]]):
     valid = [sample for sample in samples if sample["status"] == "ok"]
     invalid = len(samples) - len(valid)
     spo2_values = [sample["spo2"] for sample in valid]
@@ -196,7 +196,7 @@ def print_summary(filepath: str, reports_count: int, sessions: List[Dict[str, An
     print(f"{'='*58}\n")
 
 
-def write_csv(samples: List[Dict[str, Any]], output_path: str):
+def write_csv(samples: list[dict[str, Any]], output_path: str):
     with open(output_path, "w", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(
             file, fieldnames=["index", "block_id", "sequence", "timestamp", "spo2", "heart_rate", "ppg_wave", "status_flags", "status"]
@@ -206,7 +206,7 @@ def write_csv(samples: List[Dict[str, Any]], output_path: str):
     print(f"✅ CSV saved to: {os.path.abspath(output_path)}")
 
 
-def write_json(sessions: List[Dict[str, Any]], samples: List[Dict[str, Any]], output_path: str):
+def write_json(sessions: list[dict[str, Any]], samples: list[dict[str, Any]], output_path: str):
     output = {
         "sessions": sessions,
         "sample_count": len(samples),
