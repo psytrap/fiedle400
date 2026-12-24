@@ -23,7 +23,7 @@
 
 ## 2. ✅ Pre-Flight Quality Gates
 
-Pre-flight is complete only after the commit is pushed and `G10` ([tests.yml](../.github/workflows/tests.yml)) has reported back on that exact commit.
+Pre-flight mandates a clean, committed working tree (`git status --porcelain` empty) before running `G5`/`G6`/`G10` or tagging, and is complete only after that exact commit is pushed and `G10` ([tests.yml](../.github/workflows/tests.yml)) has reported back.
 
 ```bash
 python3 scripts/bump_version.py patch                                                              # Phase 1
@@ -33,6 +33,7 @@ python3 -m unittest discover -s tests -t . -v                                   
 DISPLAY=:0 python3 -m unittest tests.test_wizard tests.test_wizard_gui tests.test_wizard_gui_mockup -v  # local GUI
 python3 -m fiedle400 --version && python3 -m fiedle400 --help                                      # G4 smoke
 FIEDLE400_PREFLIGHT=1 python3 -m unittest tests.test_preflight_long_t117 -v                        # G12 (a2)
+git commit -m "chore(release): vX.Y.Z" && git status --porcelain                                   # clean committed tree required before G5/G6/G10
 .venv/bin/python -m PyInstaller --clean -y fiedle400.spec && ./dist/fiedle400 --version && ./dist/fiedle400 info && ./dist/fiedle400 sessions  # G5
 FIEDLE400_LIVE=1 .venv/bin/python -m unittest tests.test_device_live -v                            # G6
 fiedle400 selftest                                                                                 # read-only quick check
@@ -50,7 +51,7 @@ git push                                                                        
 | **G6 Live hardware (local)** | `FIEDLE400_LIVE=1 .venv/bin/python -m unittest tests.test_device_live -v` passes with a real PO-400 attached (Linux: `hidraw` and `hid`; Windows: `hid`; serialized via lock file). | Blocking for tags |
 | **G7 Visual & data check (local)** | Download all sessions (no `-s` filter) from a real finger-on-probe recording to `.html` (default) plus `.spo2`/`.csv`/`.json`, inspect via `fiedle400 view`, and confirm physiologically plausible SpO2/HR values per [implausible_data_warning.md](../.agents/rules/implausible_data_warning.md). | Blocking for tags |
 | **G8 Output location** | Default exports write to cwd or configured `--workdir`, never a hard-coded `output/`; help text matches. | Blocking |
-| **G10 GitHub CI** | [tests.yml](../.github/workflows/tests.yml) (`ubuntu-latest` with `xvfb-run` + `pyflakes`, `windows-latest`, `macos-latest`, Python `3.11`) checked on the exact commit being tagged. | Required for pre-flight; non-blocking if external runner flake is verified |
+| **G10 GitHub CI** | Working tree must be clean and committed (`git status --porcelain` empty) so local gates, CI, and tags verify the exact same commit. [tests.yml](../.github/workflows/tests.yml) (`ubuntu-latest` with `xvfb-run` + `pyflakes`, `windows-latest`, `macos-latest`, Python `3.11`) checked on the exact commit being tagged. | Required for pre-flight; non-blocking if external runner flake is verified |
 | **G11 README freshness** | Re-read [README.md](../README.md) end to end against current GUI/CLI behavior, device support matrix, and install/uninstall instructions before tagging. | Blocking |
 | **G12 Long recordings** | Three levels: `(a)` mock long Auto/Manual tests (`tests/test_engine_review_t112.py`); `(a2)` `FIEDLE400_PREFLIGHT=1` rough-framing + PO-250 serial suite (`tests/test_preflight_long_t117.py`); `(b)` Arduino Uno long emulator (`hardware/serial-emulator/`); `(c)` real PO-400 recording `> 16,383 s` (`4h 33m`) verified complete with no wrap-around (passed in `P118`, 2026-12-24: `20,175` samples / `5h 36m 15s`, `sub_top` confirmed). | `(a)`/`(a2)` blocking; re-run `(b)`/`(c)` only when storage framing or engine download logic changes |
 | **G13 Supernature check** | Prompt the user whether to run a `/supernature` audit against [supernature.md](../.agents/supernature.md) before tagging. | Prompt required; execution optional |
@@ -102,6 +103,7 @@ git push                                                                        
 - [ ] `G11`: [README.md](../README.md) reviewed against current behavior
 - [ ] `G13`: User prompted on `/supernature` check
 - [ ] `G12`: `(a)`/`(a2)` green (plus `(b)`/`(c)` if storage/engine changed)
+- [ ] All changes committed & working tree clean (`git status --porcelain` empty) before `G5`/`G6`/`G10`
 - [ ] Commit pushed & `G10` verified green across Linux, Windows, and macOS
 - [ ] `G5`: Built binary runs `info`/`sessions` against real stored data (Linux & Windows)
 - [ ] `G6`: `FIEDLE400_LIVE=1` suite passes (Linux `hidraw` + `hid`, Windows `hid`)
