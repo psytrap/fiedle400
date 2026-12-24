@@ -14,7 +14,7 @@ Real, already-verified wire data chained start-to-finish (invents nothing; sourc
    Decoded: flags `0x40` (data ready), date `1A 09 06` = 2026-09-06, time `0A 00 2E` = 10:00:46, sample count `73 01 00 00` (28-bit LE) = 243 samples, one per second: 243 one-second records, 4m 03s (§1.4, T-075; earlier code read it as 2 Hz).
 3. **Read the SpO2 series.** Request `9D 04 01 01 01 [offset] 00 [chk]` — mode "read block", type `0x01` (SpO2), offset starting at 0. The device replies with 30-byte `0xED` subframes until stored data runs out. A real boundary probe (`tests/fixtures/probe.trace.json`, 214 raw samples) showed the offset is a **sliding window into the whole series, not a page number**: requesting offset `k` returns `window(0)[k:]`. Because each record is one stored sample (T-075), `SerialDeviceEngine` advances with `offset = records_so_far` (pre-T-075 code averaged pairs as 2 Hz and stepped by `2 * records_so_far`, treating 214 samples as 107 two-sample records). At `offset == stored_samples` the device sends one filler frame decoding to the `0xFF 0xFF` terminator; past that, nothing.
 4. **Read the pulse series.** Same shape, type `0x02`.
-5. **Decode each `0xED` frame.** Reassemble the 21 compressed data bytes (`0x08..0x1C`, each masked to 7 bits) with their separated MSBs (`0x05..0x07`, 7 bits each): `byte[i] = (msb_i << 7) | payload[i]` (§3.5). Each reassembled byte holds two delta nibbles. A decoded value outside 1..100 (SpO2) or 1..254 (pulse) marks a finger-out second — a path never yet seen on real hardware (T1; `cli._probe_out_alert` warns loudly if it fires).
+5. **Decode each `0xED` frame.** Reassemble the 21 compressed data bytes (`0x08..0x1C`, each masked to 7 bits) with their separated MSBs (`0x05..0x07`, 7 bits each): `byte[i] = (msb_i << 7) | payload[i]` (§3.5). Each reassembled byte holds two delta nibbles. A decoded value outside 1..100 (SpO2) or 1..254 (pulse) marks a finger-out second — confirmed in Manual mode (v0.4.41), still unrecorded in Auto-mode storage (T1; `device_helpers.probe_out_alert` warns loudly if it fires).
 6. **Merge and export.** SpO2 and pulse records pair up by sequence index into `{timestamp, spo2, heart_rate, flags}` dicts and go to `export.export_records` as `.html`/`.spo2`/`.csv`/`.json`.
 
 Manual-mode recordings use separate commands (`0xA0`/`0xA3`/`0xA2`/`0xA7`, §3.14): `list_sessions` queries the Manual header only when the Auto list is empty, and `download_session` dispatches to `download_manual` (`fiedle400/protocol/manual.py`).
@@ -146,7 +146,7 @@ The Manual-mode commands (`0xA0`, `0xA3`, standalone `0xA2`, `0xA7 00/01`) are d
 Confirmed by the vendor capture (`analysis/bum400_20260906_100516.pcap`): the device answers the
 combined write with `F0 70`, as above. `fiedle400`'s own recordings of the identical write carry no
 reply (the next command works either way); on the Linux `hid` backend the missing reply is part of
-finding T8 (RELEASE_PLAN.md §3d).
+finding T8 (RELEASE_PLAN.md §3b).
 
 ---
 
@@ -297,9 +297,9 @@ used the doc's names until T-039.
 > after a `SET_RTC` that the device acknowledged with `F3 00 73`) and both CLI recordings
 > (2026-10-15). With the field map above that would be year 0, month 0, which is no date at all.
 > Up to 0.3.6, `fiedle400`'s parser read it from byte 3 instead, which turned the same bytes into
-> 2002-07-01 12:07 (the minutes came from the checksum byte); `read-time` and `info` showed that
-> date. Since 0.3.7 the reply is not decoded: `read-time` prints it raw and `info` says the clock
-> is not reported. The stored session
+> 2002-07-01 12:07 (the minutes came from the checksum byte); `info` (and the retired `read-time`
+> command) showed that date. Since 0.3.7 the reply is not decoded: `info` says the clock is not
+> reported (`read-time` was removed in 0.6.1). The stored session
 > headers carry correct start times, so the device keeps time internally; it just does not report
 > it here. The field map above is from the disassembly and unconfirmed.
 >
@@ -313,7 +313,7 @@ used the doc's names until T-039.
 > The vendor's `SET_RTC` matches the table exactly (`83 1A 09 06 0A 05 18 33 06 0C`, checksum
 > verified). `fiedle400 set-time` sends a different layout (`83 YY MM DD HH MI SS [chk] 01 34`,
 > checksum `0x133 - sum`, `commands.build_set_time_command`) that is not in any recording, and
-> `read-time` sends `82 02 00 00 00 00 00 84` where the vendor sends `82 02`. Since T-111
+> the retired `read-time` command sent `82 02 00 00 00 00 00 84` where the vendor sends `82 02`. Since T-111
 > `set-time` reports success only when an `F3` reply arrives within 0.5 s; whether the device
 > sends one for fiedle400's layout has not been checked on hardware.
 
@@ -433,7 +433,7 @@ download works after both, so the difference has no visible effect so far.
 > (`analysis/bum400_20260906_100516.md` §A.5) maps a *decoded* SpO2 outside 1..100 to `0x7F` (127) and a
 > pulse outside 1..254 to `0xFF` (255) in its own records; those are the host's sentinels (they are also
 > the `.SpO2` file's, §4), not proven wire values. `fiedle400` applies the same range check to the decoded
-> values. What the device actually stores for a finger-out second is open (confirmed in Manual mode in v0.4.41, still unrecorded in Auto mode; see RELEASE_PLAN.md §3d).
+> values. What the device actually stores for a finger-out second is open (confirmed in Manual mode in v0.4.41, still unrecorded in Auto mode; see RELEASE_PLAN.md §3b).
 
 #### Device Response: Stored Data Sub-Frame (`0xED`, 30 Bytes each)
 
@@ -741,7 +741,7 @@ Notes on the other candidates:
 > protocol from the `0x9C`/`0x9D` flash-index commands used everywhere else
 > in this document, which only ever read **Auto-mode** sessions -- that is
 > the root cause of the Manual-mode session visibility question in
-> `RELEASE_PLAN.md` §3d: Manual-mode data was never reachable via `0x9C`/
+> `RELEASE_PLAN.md` §3b: Manual-mode data was never reachable via `0x9C`/
 > `0x9D` at all, by design, not by a bug or a missing argument.
 >
 > **Opcode `0xA2` is reused.** §3.1's `UNLOCK_HANDSHAKE` already sends `0xA2`
@@ -962,9 +962,8 @@ SpO2.exe's own Delete exists -- T-073).
   first, exactly as it does for the Auto-mode `9D 7F` path (§3.13); it never sends step 3 (`A1
   04`), since Manual mode has no known way to tell whether the third-series flag applies. Like
   the Auto-mode path, it verifies by re-listing afterwards rather than trusting the `D1` reply
-  alone, and reports failure (exit 1) if the recording is still listed -- this has not yet been
-  tried against a real device with an actual Manual-mode recording (`engine/device.py`
-  `_clear_manual`, T-072).
+  alone, and reports failure (exit 1) if the recording is still listed (confirmed on real
+  hardware in T-073; `engine/device.py` `_clear_manual`).
 
 ### 3.15 Reverse-engineering `SpO2.exe` -- what works, what does not
 
@@ -1101,7 +1100,8 @@ starts at offset 0 as it does on HID. Before a serial candidate (or the generic 
 `0483:5751`) is used it is probed: unlock `7D 81 A7 80×6 7D 81 A2`, then `7D 81 81 01`; it counts
 as an oximeter only if a valid `0xF1` model frame (§3, eight ASCII bytes, checksum = sum of the
 first nine bytes mod 128) arrives within 0.3 s. Byte format beyond the baud rate and DTR/RTS handling are
-assumptions, not traced in `SpO2.exe`; untested on a real serial device (T-102).
+assumptions, not traced in `SpO2.exe`; `SerialBackend` is verified on a real PO-250 in Protocol B
+(`P130`), while Protocol A over serial (PO-300) remains untested (`P102`).
 
 **Optional wrapper.** `0x57f0c8` appends a 16-bit check value and pads the frame to a multiple
 of 8 bytes. It runs only when the setting `CustomProtocolInfo` (section `YHJ`) is on
@@ -1115,6 +1115,7 @@ format beyond the baud rate.
 
 ## 6. Other Contec protocols
 
-The CMS50 family (CMS50D+, CMS50E, CMS50F, CMS50I, CMS50H) speaks two other protocols, which
-fiedle400 does not support. They are documented in [`CMS50_COMPATIBILITY.md`](CMS50_COMPATIBILITY.md)
-(T-103).
+The CMS50 family (CMS50D+, CMS50E, CMS50F, CMS50I, CMS50H) speaks two other protocols; `fiedle400`
+implements Protocol B (read-only) for the Pulox PO-250 ([`PROTOCOL_B.md`](PROTOCOL_B.md)) while
+refusing `CMS50*` models by model name. Both are documented in
+[`CMS50_COMPATIBILITY.md`](CMS50_COMPATIBILITY.md) (T-103).

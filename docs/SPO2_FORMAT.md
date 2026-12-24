@@ -63,7 +63,7 @@ Each record represents 1 second of continuous measurement. Each record is exactl
 
 ### Several sessions in one file
 The format has one start time and one sample per second; it cannot describe several
-recordings. `fiedle400`'s multi-session export (`download --all`) therefore writes the pause
+recordings. `fiedle400`'s multi-session export (`download`, which defaults to all sessions) therefore writes the pause
 between two stored sessions as probe-out samples (`[0x7F, 0xFF]`), so each record sits at its
 real time and OSCAR's alignment with CPAP data stays correct (T-020). A pause longer than
 12 hours (`MAX_GAP_FILL_S`) looks like a wrong device clock: it is not padded (that could be a
@@ -157,11 +157,14 @@ from typing import List, Optional, Tuple
 
 HEADER_SIZE = 1084
 
-def build_spo2_file(start_date_time: datetime, samples: List[Tuple[Optional[int], Optional[int]]]) -> bytes:
+def build_spo2_file(
+    start_date_time: Optional[datetime],
+    samples: List[Tuple[Optional[int], Optional[int]]],
+) -> bytes:
     """Build a complete binary .SpO2 file.
     
     Args:
-        start_date_time: Recording start timestamp.
+        start_date_time: Recording start timestamp, or None for clockless devices (e.g. PO-250).
         samples: List of (spo2, heart_rate) tuples, 1 per second.
                  None indicates invalid / probe-out.
     Returns:
@@ -174,26 +177,29 @@ def build_spo2_file(start_date_time: datetime, samples: List[Tuple[Optional[int]
     struct.pack_into("<I", hdr, 0x0358, 0x0001)
     # 0x0360: "BLE" UTF-16LE tag
     hdr[0x0360:0x0366] = b"B\x00L\x00E\x00"
-    # 0x0420: Datetime block and sample count
-    struct.pack_into(
-        "<7I",
-        hdr,
-        0x0420,
-        start_date_time.year,
-        start_date_time.month,
-        start_date_time.day,
-        start_date_time.hour,
-        start_date_time.minute,
-        start_date_time.second,
-        len(samples),
-    )
+    # 0x0420: Datetime block (all zeros for clockless recordings) and sample count
+    if start_date_time is not None:
+        date_fields = (
+            start_date_time.year,
+            start_date_time.month,
+            start_date_time.day,
+            start_date_time.hour,
+            start_date_time.minute,
+            start_date_time.second,
+        )
+    else:
+        date_fields = (0, 0, 0, 0, 0, 0)
+    struct.pack_into("<7I", hdr, 0x0420, *date_fields, len(samples))
     payload = bytearray(len(samples) * 2)
     for i, (spo2, hr) in enumerate(samples):
-        # 127 (0x7F) and 255 (0xFF) are native sentinel values
-        s_byte = spo2 if (spo2 is not None and 1 <= spo2 <= 100) else 127
-        h_byte = hr if (hr is not None and 1 <= hr <= 250) else 255
-        payload[i * 2] = s_byte
-        payload[i * 2 + 1] = h_byte
+        # Write (0x7F, 0xFF) for both bytes whenever either channel is invalid
+        # so OSCAR's AND-check (§5.2) always treats the sample as probe-out.
+        is_valid = (
+            spo2 is not None and 1 <= spo2 <= 100
+            and hr is not None and 1 <= hr <= 250
+        )
+        payload[i * 2] = spo2 if is_valid else 127
+        payload[i * 2 + 1] = hr if is_valid else 255
 
     return bytes(hdr + payload)
 ```
@@ -201,7 +207,7 @@ def build_spo2_file(start_date_time: datetime, samples: List[Tuple[Optional[int]
 ### 6.2 Reader / Decoder
 
 ```python
-def read_spo2_file(data: bytes) -> Tuple[datetime, List[dict]]:
+def read_spo2_file(data: bytes) -> Tuple[Optional[datetime], List[dict]]:
     """Parse a .SpO2 binary file."""
     if len(data) < HEADER_SIZE:
         raise ValueError("Data smaller than header size (1084 bytes)")
@@ -210,7 +216,7 @@ def read_spo2_file(data: bytes) -> Tuple[datetime, List[dict]]:
         raise ValueError(f"Invalid magic: 0x{magic:08x} (expected 0x00000358)")
     
     y, m, d, H, M, S, count = struct.unpack_from("<7I", data, 0x0420)
-    start_date_time = datetime(y, m, d, H, M, S)
+    start_date_time = None if (y, m, d) == (0, 0, 0) else datetime(y, m, d, H, M, S)
     payload = data[HEADER_SIZE:]
     
     records = []

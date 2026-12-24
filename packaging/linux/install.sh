@@ -56,13 +56,20 @@ if [ "${1:-}" = "--uninstall" ]; then
     exit 0
 fi
 
-SRC="$HERE/fiedle400"
-if [ ! -f "$SRC" ]; then
-    echo "Cannot find a 'fiedle400' binary next to this script ($HERE)." >&2
-    echo "Download it alongside install.sh from the GitHub Release, or pass" >&2
-    echo "its path: FIEDLE400_BIN=/path/to/fiedle400 $0" >&2
-    SRC="${FIEDLE400_BIN:-}"
-    [ -f "$SRC" ] || exit 1
+if [ -n "${FIEDLE400_BIN:-}" ]; then
+    SRC="$FIEDLE400_BIN"
+    if [ ! -f "$SRC" ]; then
+        echo "FIEDLE400_BIN does not point to a file: $SRC" >&2
+        exit 1
+    fi
+else
+    SRC="$HERE/fiedle400"
+    if [ ! -f "$SRC" ]; then
+        echo "Cannot find a 'fiedle400' binary next to this script ($HERE)." >&2
+        echo "Download it alongside install.sh from the GitHub Release, or pass" >&2
+        echo "its path: FIEDLE400_BIN=/path/to/fiedle400 $0" >&2
+        exit 1
+    fi
 fi
 
 mkdir -p "$BIN_DIR"
@@ -87,7 +94,7 @@ Version=1.0
 Type=Application
 Name=fiedle400
 Comment=Pulsox PO-400 pulse oximeter: download and view recordings
-Exec=$BIN_DIR/fiedle400
+Exec="$BIN_DIR/fiedle400"
 Path=$WORK_DIR
 Icon=utilities-system-monitor
 Terminal=false

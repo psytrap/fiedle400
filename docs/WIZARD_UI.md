@@ -16,7 +16,7 @@ UI specification for the tkinter wizard (`P127`; feeds `scripts/wizard_gui_mocku
 | **Open HTML in browser** | Optional checkbox on `Download completed` (when saved as `.html`) and `Conversion completed` dialogs, unchecked by default |
 | **Convert SpO2 file to HTML** | Pick an existing `.spo2` recording on disk, choose destination via Save As dialog, and write a standalone `.html` viewer page |
 | **Erase device memory** | Delete all recordings on `PO-400` (disabled on `PO-250`/`PO-300`) via simple `Yes`/`No` confirmation noting that only all recordings can be deleted at once, plus post-delete verification re-check |
-| **CLI-only diagnostics** | Hardware backend checks (`selftest`), raw live HID packet stream (`detect`), and unverified RTC read (`read-time`) — excluded from GUI |
+| **CLI-only diagnostics** | Hardware backend checks (`selftest`) — excluded from GUI |
 
 ## 2. Screens
 
@@ -103,7 +103,7 @@ Uses the native/Tk `Save As` dialog (`tkinter.filedialog.asksaveasfilename`), op
 
 ![Download failed (tkinter.messagebox)](images/wizard-screen-download-failed.png)
 
-- **Download completed:** modal `tk.Toplevel` dialog (`::tk::icons::information`, or `::tk::icons::warning` with warning lines appended if `download_warnings` or `_probe_out_alert` occurred) showing `Download completed`, the saved filename, and an `Open HTML in browser` checkbox (**unchecked by default**, shown when the saved file is `.html`; if checked on `OK`, opens the saved `.html` in the default browser); clicking `OK` returns to `2.1`.
+- **Download completed:** modal `tk.Toplevel` dialog (`::tk::icons::information`, or `::tk::icons::warning` with warning lines appended if `download_warnings` or `device_helpers.probe_out_alert` occurred) showing `Download completed`, the saved filename, and an `Open HTML in browser` checkbox (**unchecked by default**, shown when the saved file is `.html`; if checked on `OK`, opens the saved `.html` in the default browser); clicking `OK` returns to `2.1`.
 - **Download failed:** `messagebox.showerror` showing the error reason (plus any partially saved path if earlier recordings were already written); clicking `OK` returns to `2.1`.
 
 ### 2.5 Delete Recordings
@@ -123,7 +123,7 @@ Uses the native/Tk `Save As` dialog (`tkinter.filedialog.asksaveasfilename`), op
 
 - Uses `messagebox.askyesno` (`icon="warning"`, `default="no"`).
 - States that the device cannot delete individual recordings and all stored recordings will be permanently removed.
-- On `Yes`, erase the device and re-list sessions (`_report_erase`), reporting honestly if any recording remains; on `No`, return to `2.1`.
+- On `Yes`, erase the device and re-list sessions (`WizardController.delete_all_recordings`), reporting honestly if any recording remains; on `No`, return to `2.1`.
 
 ### 2.6 Set Device Time
 
@@ -184,4 +184,4 @@ Uses the native/Tk `Save As` dialog (`tkinter.filedialog.asksaveasfilename`), op
 
 - Opens `tkinter.filedialog.askopenfilename` (`filetypes=[("SpO2 file", "*.spo2 *.SpO2")]`, `initialdir` from `FIEDLE400_WORKDIR` > saved setting > `.`; `Cancel` returns to `2.1`).
 - Loads input via `recording.load_session_file`, then opens `tkinter.filedialog.asksaveasfilename` (`filetypes=[("HTML report", "*.html")]`, `defaultextension=".html"`, `initialdir` = input file's folder, `initialfile` = `<stem>.html` pre-postfixed with `_1`/`_2` via `get_next_available_filename` if `<stem>.html` exists, `confirmoverwrite=True`; `Cancel` returns to `2.1`).
-- Writes `spo2_viewer.build_viewer_html(records)` and shows a modal `tk.Toplevel` dialog (`Conversion completed`, saved filename, and `Open HTML in browser` checkbox **unchecked by default**; if checked on `OK`, opens the generated `.html` in the default browser), or `messagebox.showerror` (`Conversion failed` + error reason) on read/write error.
+- Writes `spo2_viewer.build_viewer_html(records, username=...)` and shows a modal `tk.Toplevel` dialog (`Conversion completed`, saved filename, and `Open HTML in browser` checkbox **unchecked by default**; if checked on `OK`, opens the generated `.html` in the default browser), or `messagebox.showerror` (`Conversion failed` + error reason) on read/write error.

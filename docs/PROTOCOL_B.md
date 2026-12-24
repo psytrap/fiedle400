@@ -9,8 +9,8 @@ for the PO-250 (`fiedle400/engine/cms50f37.py::Cms50F37Engine`)**; other protoco
 
 This is the wire-level sibling of `PROTOCOL.md` (which documents the PO-400's own protocol,
 called "protocol C" below for contrast). See `CMS50_COMPATIBILITY.md` for which real-world
-models (PO-250, PO-300, CMS50F/I/H, ...) speak which protocol -- that is still an open question
-for PO-250/PO-300 (findings 6-8 there).
+models (PO-250, PO-300, CMS50F/I/H, ...) speak which protocol -- confirmed as protocol B for the
+PO-250 (`P130`), and still an open question for the PO-300 (findings 6-8 there).
 
 **Evidence.** *Src* = OSCAR source (`cms50f37_loader.cpp`, gitlab.com/CrimsonNape/OSCAR-code).
 *Wire* = a 2014 third-party serial capture of a real CMS50F 3.7, decoded in
@@ -98,9 +98,9 @@ From OSCAR's length table, reproduced as `fiedle400.protocol.cms50f37.LENGTHS` (
 objects (a frozen dataclass; see the module). This is internal to protocol B -- it is *not* the
 protocol-agnostic interface between an engine and the CLI. That role belongs to
 `protocol.models.DecodedPacket`, which protocol C's `SerialPacketDetector` already produces
-directly from bytes (it has no separate raw-frame stage to name). A future `Cms50f37Engine`
-would consume `Frame` objects internally and emit `DecodedPacket` instances outward, so the CLI
-and export code need no protocol-specific branches.
+directly from bytes (it has no separate raw-frame stage to name). `Cms50F37Engine`
+(`fiedle400/engine/cms50f37.py`) consumes `Frame` objects internally and emits `DecodedPacket`
+instances outward, so the CLI and export code need no protocol-specific branches.
 
 Splitting proceeds as follows:
 
@@ -183,8 +183,8 @@ detected by "Smart Device Assistant" (which bundles this build) but not by plain
 
 ## 7. Implementation Status in `fiedle400`
 
-**The PO-250 is supported for download in this protocol (T-105, v0.5.9); untested on a real
-PO-250.** Every other protocol-B device is refused.
+**The PO-250 is supported for read-only download in this protocol (T-105, v0.5.9; verified on a
+real PO-250 in P130).** Every other protocol-B device is refused.
 
 - **Discovery** (`serial_port.py::probe_cms50f37`, `probe_any`): only after the protocol-C probe
   fails on a serial port. Sends the flush (`80`×7), hello (`A7`, `A2`), user count (`AD`) and
@@ -194,15 +194,15 @@ PO-250.** Every other protocol-B device is refused.
 - **Model gate** (`protocol/cms50f37.py::is_refused_model`, psytrap 2026-11-04): a device whose
   `A8` reply starts with `CMS50` (CMS50F v3.7, CMS50I, CMS50H) is refused
   (`SerialBackend._refuse_cms50f37`). Any other answer, or none, is taken as a PO-250 and shown as
-  "Pulox PO-250 (protocol B, …)" with its raw string. The PO-250's own string is unknown:
-  kaivol/pulox never sends `A8`, and the 2014 capture is a CMS50F.
+  "Pulox PO-250 (protocol B, …)" with its raw string. A real Pulox PO-250 (`10C4:EA60`) returns
+  `"50D(A)+"` (confirmed in P130).
 - **Engine** (`engine/cms50f37.py::Cms50F37Engine`, picked by `serial_engine.make_engine`):
   `info` (`A8`, `A3`), `sessions` (`A3`, then `A4` and `A5` per recording) and `download` (`A6`
   until the announced number of samples or 2 s of silence; a warning if fewer came, then `A7`).
   `A4` is a length in bytes, 2 per 1 Hz sample (41,808 → 20,904 samples, 5 h 48 m 24 s in the
   capture; kaivol reads `length / 6` frames of 3 samples).
-- **Refused, never sent:** erase (`AE`), `AA`, clock (`read-time`, `set-time`, `B1`/`B2`), live
-  mode (`detect`). `clear` is refused on every serial port anyway (T-104).
+- **Refused, never sent:** erase (`AE`), `AA`, clock (`set-time`, `B1`/`B2`), live
+  mode. `clear` is refused on every serial port anyway (T-104).
 - **Clockless PO-250 hardware note:** A real Pulox PO-250 (`10C4:EA60`, `A8` model `"50D(A)+"`)
   has no hardware RTC or on-device `Clock` menu (confirmed in the official Pulox PO-250 manual,
   where `Settings` contains only `Alarm`, `Record`, and `Exit`, and batteries are removed when

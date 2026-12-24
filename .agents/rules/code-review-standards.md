@@ -48,5 +48,5 @@ one-off `RELEASE_PLAN.md` TODO) into a standing rubric, so the next pass
 doesn't reinvent the criteria. Adapted from evaluating
 `github.com/psytrap/refdiff`'s `REVIEW_GUIDE.md` §2.5-2.6 -- the
 severity-tiered findings register and diff-audit checklist there already
-have po400 equivalents (T1-T8, `RELEASE_PLAN.md` §1) and aren't
+have `fiedle400` equivalents (T1–T8, `docs/RELEASE_PLAN.md` §3b) and aren't
 duplicated here.

@@ -71,7 +71,7 @@ git push                                                                        
 | **D3 Python & OS floors** | Python `3.11+` | Enforced via `pyproject.toml`; Linux binaries build on `ubuntu-22.04` (glibc `2.35+`). |
 | **D4 Windows floor & cadence** | Windows `8.1+` x64 | Stock HID driver (no Zadig). CI runs mock/simulator tests (`FakeHidDevice`) on every push; real-hardware `G5`/`G6` run on a physical Windows machine at release candidates only. |
 
-### 3d. Open Findings
+### 3b. Open Findings
 
 - **`T8` (open, won't-fix):** Linux `hid` (libusb) backend (`--backend hid`) intermittently receives no reply on unlock/clock against PO-400 (`hidraw` is unaffected and Windows `hid` works). `hidraw` is the supported Linux backend; not a release blocker.
 - **Resolved findings (`T1`–`T7`, `P118`):** Fixed and verified on real hardware (including `T1` probe-out decode matched against SpO2 Assistant and `P118` third `9D 04` offset byte past `16,383 s`). Historical narratives live in git history and [archive.md](../.planning/archive.md).

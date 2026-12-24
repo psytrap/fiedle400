@@ -325,6 +325,58 @@ class TestWizardController(WizardControllerTestBase):
         self.assertTrue(refreshed.connected)
         self.assertEqual(engine_holder[1].clear_calls, [0])
 
+    def test_delete_all_recordings_closes_engine_before_scan_when_erase_unsupported(self):
+        open_handles = {"count": 0}
+
+        class ExclusiveDevice(FakeDevice):
+            def connect(self):
+                if open_handles["count"] > 0:
+                    raise OSError("device already open")
+                open_handles["count"] += 1
+                return super().connect()
+
+            def close(self):
+                if self.connected:
+                    open_handles["count"] -= 1
+                super().close()
+
+        controller = wizard.WizardController(
+            device_factory=lambda **_kwargs: ExclusiveDevice(
+                backend_name="serial",
+                descriptor={"vid_hex": "10C4", "pid_hex": "EA60"},
+                protocol_name="cms50f37",
+            ),
+            engine_factory=lambda device, background_reader=True: FakeEngine(
+                device, protocol_name="cms50f37", model="50D(A)+"
+            ),
+            snapshot_function=lambda _backend: (),
+        )
+        erase_ok, refreshed = controller.delete_all_recordings()
+        self.assertFalse(erase_ok)
+        self.assertTrue(refreshed.connected)
+        self.assertEqual(open_handles["count"], 0)
+
+    def test_download_sessions_cancel_partial_save_oserror_returns_outcome(self):
+        save_path = os.path.join(self.temp_dir.name, "partial.csv")
+
+        def engine_factory(device, background_reader=True):
+            engine = FakeEngine(device)
+            engine.cancel_on_session = 2
+            return engine
+
+        controller = wizard.WizardController(
+            device_factory=lambda **_kwargs: FakeDevice(),
+            engine_factory=engine_factory,
+            snapshot_function=lambda _backend: (),
+        )
+        with mock.patch.object(controller, "_save_records", side_effect=OSError("disk full")):
+            outcome = controller.download_sessions(_make_sessions(), save_path)
+        self.assertFalse(outcome.ok)
+        self.assertTrue(outcome.cancelled)
+        self.assertIsNone(outcome.saved_path)
+        self.assertEqual(outcome.finished_count, 1)
+        self.assertIn("Failed to save partial download: disk full", outcome.error_message)
+
     def test_convert_spo2_to_html(self):
         from fiedle400 import export
 

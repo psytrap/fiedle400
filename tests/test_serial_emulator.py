@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -126,7 +127,8 @@ class TestHostSim(unittest.TestCase):
         once the model string is read."""
         device, engine = self.connect("po300")
         engine._sleep = lambda seconds: None
-        self.assertTrue(self.quietly(engine.clear_memory, 0))
+        with mock.patch("fiedle400.engine.device.erase_supported", return_value=True):
+            self.assertTrue(self.quietly(engine.clear_memory, 0))
         self.assertEqual(self.quietly(engine.list_sessions), [])
         self.ask_model(device)
         self.assertEqual(len(self.quietly(engine.list_sessions)), 1)
@@ -135,7 +137,8 @@ class TestHostSim(unittest.TestCase):
         """T-116 / T-074: a single erase gets only `F0 70`, as on the real PO-400."""
         device, engine = self.connect("po300")
         engine._sleep = lambda seconds: None
-        self.assertFalse(self.quietly(engine.clear_memory, 1))
+        with mock.patch("fiedle400.engine.device.erase_supported", return_value=True):
+            self.assertFalse(self.quietly(engine.clear_memory, 1))
         self.assertTrue(engine.single_erase_unsupported)
         self.assertEqual(len(self.quietly(engine.list_sessions)), 1)
 
@@ -143,7 +146,8 @@ class TestHostSim(unittest.TestCase):
         """T-116: `A1` (Manual erase) hides the Manual recording; the model string brings it back."""
         device, engine = self.connect("po300longmanual")
         engine._sleep = lambda seconds: None
-        self.assertTrue(self.quietly(engine.clear_memory, 0))
+        with mock.patch("fiedle400.engine.device.erase_supported", return_value=True):
+            self.assertTrue(self.quietly(engine.clear_memory, 0))
         self.assertEqual(self.quietly(engine.list_sessions), [])
         self.ask_model(device)
         (session,) = self.quietly(engine.list_sessions)

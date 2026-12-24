@@ -34,7 +34,7 @@ that `scripts/check_spo2_assistant_report.py` reads from probe files already rec
 
 ## What this file does not cover
 - Naming *consistency* across files: `code-review-standards.md` ("Clean code").
-- Tests, pyflakes, the definition of done, delivery and versions: `AGENTS.md`.
+- Tests, pyflakes, the definition of done, delivery and versions: `.agents/supernature.md`.
 - Line length, type hints, docstring shape, comment policy: not decided. Match the
   surrounding code until a rule is written here.
 - `scripts/`: not renamed yet; new code there follows the rule.

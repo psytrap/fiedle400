@@ -201,9 +201,9 @@ class LinuxHidrawBackend:
     def get_descriptor_info(self) -> dict:
         """Extracts USB device descriptor and sysfs metadata on Linux."""
         sysfs_manufacturer, sysfs_prod, sysfs_bus = None, None, None
-        hid_id = f"0003:{VENDOR_ID_HEX}:{PRODUCT_ID_HEX}"
-        hid_name = "Pulse Oximeter"
-        vid_hex, pid_hex = VENDOR_ID_HEX, PRODUCT_ID_HEX
+        hid_id = None
+        hid_name = None
+        vid_hex, pid_hex = None, None
 
         if self.device_path and os.path.exists(self.device_path):
             sysfs_manufacturer, sysfs_prod, sysfs_bus = get_usb_sysfs_info(self.device_path)
@@ -220,7 +220,7 @@ class LinuxHidrawBackend:
                 except Exception:
                     pass
 
-        if ":" in hid_id:
+        if hid_id and ":" in hid_id:
             parts = hid_id.split(":")
             if len(parts) >= 3:
                 vid_hex, pid_hex = parts[1], parts[2]
@@ -236,8 +236,8 @@ class LinuxHidrawBackend:
             "bus_path": sysfs_bus,
             "hid_id": hid_id,
             "hid_name": hid_name,
-            "vid_hex": vid_hex.upper()[-4:],
-            "pid_hex": pid_hex.upper()[-4:],
+            "vid_hex": vid_hex.upper()[-4:] if vid_hex else None,
+            "pid_hex": pid_hex.upper()[-4:] if pid_hex else None,
             "metadata_source": "Linux sysfs (/sys/class/hidraw)",
         }
 
@@ -313,11 +313,21 @@ class HidBackend:
             connected_path = self.device_path
             matched_list = []
             enumerate_error = None
+            self._enum_info = {}
             try:
                 for vid, pid in HID_USB_IDS:
-                    matched_list = hid.enumerate(vid, pid)
-                    if matched_list:
-                        self._enum_info = self._entry_for_path(matched_list)
+                    entries = hid.enumerate(vid, pid)
+                    if not entries:
+                        continue
+                    if self.device_path:
+                        entry = self._entry_for_path(entries)
+                        if entry:
+                            matched_list = entries
+                            self._enum_info = entry
+                            break
+                    else:
+                        matched_list = entries
+                        self._enum_info = self._entry_for_path(entries)
                         break
             except Exception as e:
                 # A hidapi that cannot load its native library fails here. Keep
@@ -403,8 +413,8 @@ class HidBackend:
         serial = None
         release = None
         bus_path = None
-        vid_hex = VENDOR_ID_HEX
-        pid_hex = PRODUCT_ID_HEX
+        vid_hex = None
+        pid_hex = None
 
         # Check cached enumeration metadata if available
         if hasattr(self, "_enum_info") and self._enum_info:
@@ -454,7 +464,7 @@ class HidBackend:
             "serial_number": clean_serial,
             "release_number": release_text,
             "bus_path": bus_path,
-            "hid_id": f"0003:{vid_hex}:{pid_hex}",
+            "hid_id": f"0003:{vid_hex}:{pid_hex}" if (vid_hex and pid_hex) else None,
             "hid_name": clean_prod,
             "vid_hex": vid_hex,
             "pid_hex": pid_hex,
@@ -601,10 +611,10 @@ class PulsoxHidDevice:
             "serial_number": None,
             "release_number": None,
             "bus_path": None,
-            "hid_id": f"0003:{VENDOR_ID_HEX}:{PRODUCT_ID_HEX}",
+            "hid_id": None,
             "hid_name": None,
-            "vid_hex": VENDOR_ID_HEX,
-            "pid_hex": PRODUCT_ID_HEX,
+            "vid_hex": None,
+            "pid_hex": None,
             "metadata_source": "Default fallback",
         }
 

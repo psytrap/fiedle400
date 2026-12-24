@@ -411,17 +411,22 @@ class WizardController:
         except DownloadCancelledError:
             warnings = list(getattr(engine, "download_warnings", []) or [])
             if completed_records:
-                saved_path = self._save_records(completed_records, target_path)
+                saved_path = None
+                try:
+                    saved_path = self._save_records(completed_records, target_path)
+                    error_message = (
+                        f"Download cancelled. Saved {finished_count} completed "
+                        f"recording(s) to {os.path.basename(saved_path)}."
+                    )
+                except OSError as save_error:
+                    error_message = f"Download cancelled.\n\nFailed to save partial download: {save_error}"
                 return DownloadOutcome(
                     ok=False,
                     cancelled=True,
                     saved_path=saved_path,
                     finished_count=finished_count,
                     warnings=warnings,
-                    error_message=(
-                        f"Download cancelled. Saved {finished_count} completed "
-                        f"recording(s) to {os.path.basename(saved_path)}."
-                    ),
+                    error_message=error_message,
                 )
             return DownloadOutcome(
                 ok=False,
@@ -490,8 +495,9 @@ class WizardController:
 
         try:
             if not device_helpers.erase_supported(device):
-                return False, self.scan()
-            erase_ok = bool(engine.clear_memory(0, debug=self.verbose))
+                erase_ok = False
+            else:
+                erase_ok = bool(engine.clear_memory(0, debug=self.verbose))
         except Exception:
             erase_ok = False
         finally:

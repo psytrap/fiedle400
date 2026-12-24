@@ -1,13 +1,97 @@
-"""packaging/linux/install.sh --uninstall removes the install, asks before removing settings."""
+"""packaging/linux/install.sh install and --uninstall behavior."""
 
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 
 SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "packaging", "linux", "install.sh")
+
+
+@unittest.skipUnless(shutil.which("sh") and sys.platform != "win32", "needs a POSIX sh")
+class TestInstall(unittest.TestCase):
+    def setUp(self):
+        self.temp_directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.temp_directory, True)
+        self.home = os.path.join(self.temp_directory, "home")
+        os.makedirs(self.home)
+
+    def _write_file(self, path: str, content: str) -> str:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        return path
+
+    def _run_install(self, script_path: str = SCRIPT, home: str = None, extra_env: dict = None):
+        environment = {
+            "HOME": home or self.home,
+            "PATH": os.environ.get("PATH", ""),
+        }
+        if extra_env:
+            environment.update(extra_env)
+        return subprocess.run(
+            ["sh", script_path],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    def test_fiedle400_bin_installs_cleanly_without_sibling_binary(self):
+        override_binary = self._write_file(os.path.join(self.temp_directory, "custom-fiedle400"), "override-binary")
+        result = self._run_install(extra_env={"FIEDLE400_BIN": override_binary})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+
+        installed_binary = os.path.join(self.home, ".local", "bin", "fiedle400")
+        with open(installed_binary, "r", encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "override-binary")
+        self.assertTrue(os.stat(installed_binary).st_mode & stat.S_IXUSR)
+
+        desktop_file = os.path.join(self.home, ".local", "share", "applications", "fiedle400.desktop")
+        with open(desktop_file, "r", encoding="utf-8") as handle:
+            desktop_content = handle.read()
+        self.assertIn(f'Exec="{installed_binary}"', desktop_content)
+        self.assertIn("Terminal=false", desktop_content)
+        self.assertTrue(os.path.isdir(os.path.join(self.home, "Documents", "fiedle400")))
+
+    def test_fiedle400_bin_overrides_sibling_binary(self):
+        bundle_directory = os.path.join(self.temp_directory, "bundle")
+        os.makedirs(bundle_directory)
+        copied_script = os.path.join(bundle_directory, "install.sh")
+        shutil.copy2(SCRIPT, copied_script)
+        self._write_file(os.path.join(bundle_directory, "fiedle400"), "sibling-binary")
+        override_binary = self._write_file(os.path.join(self.temp_directory, "override-fiedle400"), "override-binary")
+
+        result = self._run_install(script_path=copied_script, extra_env={"FIEDLE400_BIN": override_binary})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+
+        installed_binary = os.path.join(self.home, ".local", "bin", "fiedle400")
+        with open(installed_binary, "r", encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "override-binary")
+
+    def test_desktop_exec_quoted_when_home_contains_spaces(self):
+        spaced_home = os.path.join(self.temp_directory, "user home")
+        os.makedirs(spaced_home)
+        override_binary = self._write_file(os.path.join(self.temp_directory, "fiedle400-bin"), "binary")
+
+        result = self._run_install(home=spaced_home, extra_env={"FIEDLE400_BIN": override_binary})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        desktop_file = os.path.join(spaced_home, ".local", "share", "applications", "fiedle400.desktop")
+        with open(desktop_file, "r", encoding="utf-8") as handle:
+            desktop_content = handle.read()
+        expected_binary = os.path.join(spaced_home, ".local", "bin", "fiedle400")
+        self.assertIn(f'Exec="{expected_binary}"', desktop_content)
+
+    def test_missing_fiedle400_bin_fails_with_error(self):
+        missing_binary = os.path.join(self.temp_directory, "does-not-exist")
+        result = self._run_install(extra_env={"FIEDLE400_BIN": missing_binary})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("FIEDLE400_BIN", result.stderr)
 
 
 @unittest.skipUnless(shutil.which("sh") and sys.platform != "win32", "needs a POSIX sh")

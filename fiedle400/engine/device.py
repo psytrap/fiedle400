@@ -6,6 +6,7 @@ import time
 from datetime import datetime, timedelta
 from typing import List, Optional, Dict, Any, Union, Callable
 
+from ..device_helpers import ERASE_REFUSED, erase_supported
 from ..protocol import (
     SessionInfo,
     DeviceInfo,
@@ -77,7 +78,7 @@ class SerialDeviceEngine:
         # decoupled from whatever this engine's caller is doing at the time -- removing read-loop
         # pacing entirely as a possible cause of report loss (see T-084). Off by default and
         # forced off for test doubles (`_is_mock`); real CLI command handlers pass
-        # `background_reader=True` explicitly. Nothing else may call `self.dev.read_report()`
+        # `background_reader=True` explicitly. Nothing else may call `self.device.read_report()`
         # directly once this is on -- everything goes through `_dequeue_report()` instead, so
         # the fd only ever has one reader.
         self._report_queue: "queue.Queue[bytes]" = queue.Queue()
@@ -607,9 +608,11 @@ class SerialDeviceEngine:
             print(f"WARNING: {warning}")
             self.download_warnings.append(warning)
         if corrupt_frames:
-            print(f"WARNING: {corrupt_frames} stored frame(s) failed their checksum and were dropped; "
-                  f"Session #{session_id} is missing those samples and its SpO2 and pulse values may be misaligned "
-                  f"from that point on. Download it again.")
+            warning = (f"{corrupt_frames} stored frame(s) failed their checksum and were dropped; "
+                       f"Session #{session_id} is missing those samples and its SpO2 and pulse values may be misaligned "
+                       f"from that point on. Download it again.")
+            print(f"WARNING: {warning}")
+            self.download_warnings.append(warning)
         return session_records
 
     def read_device_info(self, debug: Union[bool, int] = 0) -> Dict[str, Any]:
@@ -661,9 +664,9 @@ class SerialDeviceEngine:
 
         # Step 5: Query 0x8E (Serial Number / User Profile Query)
         # T-089: NOT migrated to wait_for_packet(). The detector's SERIAL_PROFILE branch only
-        # fires on buf[0] == 0x8E (detector.py ~line 291), but the real reply's first byte is
-        # 0xF1 or 0xFE -- which the DEVICE_INFO branch above it (buf[0] in [0x81, 0xFE, 0xF1,
-        # 0xF0], ~line 276) catches first and parses with parse_device_info(), which never
+        # fires on `header == 0x8E` (detector.py:detect_and_decode_stream), but the real reply's
+        # first byte is 0xF1 or 0xFE -- which the DEVICE_INFO branch above it (`header in (0x81,
+        # 0xFE, 0xF1, 0xF0)`) catches first and parses with parse_device_info(), which never
         # extracts user_profile. So the 16-byte detector path cannot reach parse_serial() for
         # this reply at all; the two paths are not equivalent. Confirmed by a real test
         # regression (lost User Profile String) when this was tried. Stays a direct read.
@@ -1078,9 +1081,15 @@ class SerialDeviceEngine:
         actually refers to on the device right now.
 
         A Manual-mode recording (there is at most one, T-042) is erased separately, with the
-        unconfirmed `A1`/`D1` sequence from PROTOCOL.md 3.14 G (T-072); everything else goes
+        `A1`/`D1` sequence from PROTOCOL.md 3.14 G (T-072/T-073); everything else goes
         through the Auto-mode `9D` sequence (PROTOCOL.md 3.13).
+
+        Defense-in-depth safety guard: refuses to erase any device that exposes descriptor
+        metadata and is not a PO-400 USB HID device (28E9:028A).
         """
+        if hasattr(self.device, "get_descriptor_info") and not erase_supported(self.device):
+            print(ERASE_REFUSED)
+            return False
         before = self.list_sessions(debug=debug)
         manual_target = next((session for session in before if session.manual and (session_id <= 0 or session.session_id == session_id)), None)
         if manual_target is not None:
@@ -1180,10 +1189,11 @@ class SerialDeviceEngine:
                 break
 
     def _clear_manual(self, debug: Union[bool, int] = 0) -> bool:
-        """Erases the Manual-mode recording with SpO2.exe's own, unconfirmed `A1`/`D1` sequence
-        (PROTOCOL.md 3.14 G, T-072): `A1 00`, then `A1 01` once the device confirms the first.
-        `A1 04` (third series) is not sent -- Manual mode has no known way to tell whether it
-        applies. Verified the same way as the Auto-mode path: by listing again afterwards.
+        """Erases the Manual-mode recording with SpO2.exe's `A1`/`D1` sequence (PROTOCOL.md
+        3.14 G, T-072/T-073): `A1 00`, then `A1 01` unless the first step returned a non-zero
+        error status (continuing on status 0 or no reply). `A1 04` (third series) is not sent --
+        Manual mode has no known way to tell whether it applies. Verified the same way as the
+        Auto-mode path: by listing again afterwards.
         """
         for step in (0, 1):
             description = f"Manual delete step 0x{step:02X} (0xA1)"

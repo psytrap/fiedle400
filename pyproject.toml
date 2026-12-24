@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "fiedle400"
 version = "0.6.1"
-description = "CLI tool to read live data and extract recordings from Pulsox PO-400 USB HID pulse oximeter"
+description = "GUI and CLI tool to download and view stored recordings from Pulox PO-400, PO-250, and PO-300 pulse oximeters"
 readme = "README.md"
 authors = [
     { name = "Developer" }

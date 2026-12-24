@@ -13,7 +13,7 @@ from ..protocol import (
 )
 from .buffer import SerialByteStreamBuffer
 
-_SINGLE_BYTE_SYNC_HEADERS = (0xF2, 0xEC, 0x81, 0xFE, 0xF1, 0x8E, 0x9E)
+_SINGLE_BYTE_SYNC_HEADERS = (0xF2, 0xEC, 0x81, 0xFE, 0xF1, 0xF0, 0x8E, 0x9E)
 
 
 class SerialPacketDetector:
@@ -259,7 +259,7 @@ class SerialPacketDetector:
                 sequence=sequence,
             )]
 
-        # Sequence gap validation
+        # Sequence gap validation (read-only until checksum passes)
         sequence_gap = False
         expected_sequence = None
         if cls.last_block_id == block_id and cls.last_sequence is not None:
@@ -268,25 +268,18 @@ class SerialPacketDetector:
                 sequence_gap = True
                 expected_sequence = expected_next_sequence
 
-        cls.last_block_id = block_id
-        cls.last_sequence = sequence
-
         # 7-bit MSB unmasking of bytes 8..28 using mask bytes 5..7
         unmasked = unmask_subframe_msb(chunk)
 
-        is_spo2_block = block_id in (1, 3, 5, 7) or block_id % 2 == 1
-        if cls.last_block_type != is_spo2_block:
-            cls.base_value = None
-            cls.pending_split = None
-            cls.last_block_type = is_spo2_block
-            cls.sample_index = 0
-
+        is_spo2_block = block_id % 2 == 1
+        same_block_type = cls.last_block_type == is_spo2_block
         has_active_series = cls.base_value is not None or cls.pending_split is not None
         has_series_payload = cls._is_series_payload(unmasked, has_active_series)
 
         if has_series_payload and (sum(chunk[:29]) & 0x7F) != chunk[29]:
             # Every real stored frame ends with the 7-bit sum of its first 29 bytes
-            # (PROTOCOL.md 3.5): a mismatch means bytes were corrupted, so none are trusted.
+            # (PROTOCOL.md 3.5): a mismatch means bytes were corrupted, so none are trusted
+            # and carried decoder state is left untouched.
             return [DecodedPacket(
                 packet_type="CORRUPT_FRAME",
                 timestamp=base_timestamp,
@@ -297,6 +290,14 @@ class SerialPacketDetector:
                 sequence_gap=sequence_gap,
                 expected_sequence=expected_sequence,
             )]
+
+        cls.last_block_id = block_id
+        cls.last_sequence = sequence
+        if not same_block_type:
+            cls.base_value = None
+            cls.pending_split = None
+            cls.last_block_type = is_spo2_block
+            cls.sample_index = 0
 
         if has_series_payload:
             return cls._decode_series_subframe(
@@ -320,9 +321,6 @@ class SerialPacketDetector:
                 next_sync_index = index
                 break
             if byte == 0xEB:
-                next_sync_index = index
-                break
-            if byte == 0xF0 and (index + 1 >= len(buffer) or buffer[index + 1] == 0x70):
                 next_sync_index = index
                 break
             if byte in _SINGLE_BYTE_SYNC_HEADERS:

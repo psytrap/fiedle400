@@ -105,14 +105,70 @@ class TestHidDriverBackends(unittest.TestCase):
             backend.close()
             mock_device_instance.close.assert_called_once()
 
-    def test_linux_hidraw_backend_descriptor_info(self):
+    def test_linux_hidraw_backend_descriptor_info_fails_closed_when_missing(self):
+        from fiedle400.device_helpers import erase_supported
+
         backend = LinuxHidrawBackend(device_path="/dev/hidraw_dummy")
         meta = backend.get_descriptor_info()
         self.assertIn("manufacturer", meta)
         self.assertIn("product", meta)
-        self.assertEqual(meta["vid_hex"], "28E9")
-        self.assertEqual(meta["pid_hex"], "028A")
+        self.assertIsNone(meta["vid_hex"])
+        self.assertIsNone(meta["pid_hex"])
+        self.assertIsNone(meta["hid_id"])
         self.assertIn("Linux sysfs", meta["metadata_source"])
+        self.assertFalse(erase_supported(backend))
+
+    def test_hid_backend_descriptor_info_fails_closed_when_unenumerated(self):
+        from fiedle400.device_helpers import erase_supported
+
+        mock_hid = MagicMock(spec=["Device", "enumerate"])
+        mock_hid.Device.return_value = MagicMock()
+        mock_hid.enumerate.return_value = []
+
+        with patch.dict(sys.modules, {"hid": mock_hid}):
+            backend = HidBackend(device_path="/dev/hidraw_foreign")
+            backend.connect()
+            meta = backend.get_descriptor_info()
+            self.assertIsNone(meta["vid_hex"])
+            self.assertIsNone(meta["pid_hex"])
+            self.assertIsNone(meta["hid_id"])
+            self.assertFalse(erase_supported(backend))
+
+    def test_pulsox_hid_device_descriptor_fallback_fails_closed(self):
+        from fiedle400.device_helpers import erase_supported
+
+        device = PulsoxHidDevice(backend="hid")
+        device._backend = object()  # no get_descriptor_info()
+        meta = device.get_descriptor_info()
+        self.assertIsNone(meta["vid_hex"])
+        self.assertIsNone(meta["pid_hex"])
+        self.assertIsNone(meta["hid_id"])
+        self.assertFalse(erase_supported(device))
+
+    def test_hid_backend_connect_finds_explicit_device_on_second_usb_id(self):
+        """P132 Bug #1: --device pointing at 0483:5751 must not stop at a 28E9:028A hit."""
+        from fiedle400.device_helpers import erase_supported
+
+        mock_hid = MagicMock(spec=["device", "enumerate"])
+        mock_hid.device.return_value = MagicMock()
+
+        def fake_enumerate(vid, pid):
+            if (vid, pid) == (0x28E9, 0x028A):
+                return [{"path": b"/dev/hidraw0", "vendor_id": 0x28E9, "product_id": 0x028A}]
+            if (vid, pid) == (0x0483, 0x5751):
+                return [{"path": b"/dev/hidraw5", "vendor_id": 0x0483, "product_id": 0x5751,
+                         "product_string": "STM32 HID"}]
+            return []
+
+        mock_hid.enumerate.side_effect = fake_enumerate
+        with patch.dict(sys.modules, {"hid": mock_hid}):
+            backend = HidBackend(device_path="/dev/hidraw5")
+            backend.connect()
+            meta = backend.get_descriptor_info()
+            self.assertEqual(meta["vid_hex"], "0483")
+            self.assertEqual(meta["pid_hex"], "5751")
+            self.assertEqual(meta["product"], "STM32 HID")
+            self.assertFalse(erase_supported(backend))
 
     def test_hid_backend_descriptor_info(self):
         mock_hid = MagicMock(spec=["Device", "enumerate"])

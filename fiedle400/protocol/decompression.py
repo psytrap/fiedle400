@@ -84,6 +84,12 @@ def decode_ed_subframes(
             byte = unmasked[position]
 
             if pending_split is not None:
+                if pending_split == 0xF0 and byte == 0xFF:
+                    pending_split = None
+                    if state is not None:
+                        state["base_value"] = base_value
+                        state["pending_split"] = pending_split
+                    return samples
                 base_value = pending_split | (byte & 0x0F)
                 pending_split = None
                 position += 1

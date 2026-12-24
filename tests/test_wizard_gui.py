@@ -219,6 +219,71 @@ class TestWizardGui(unittest.TestCase):
         self.assertFalse(app.open_browser_var.get())
         _button(app.completed_dialog, "OK").invoke()
 
+    def test_set_time_refreshes_displayed_clock(self):
+        clock_state = {"text": "not reported by the device"}
+
+        class ClockEngine(FakeEngine):
+            def read_device_info(self, debug=0):
+                result = super().read_device_info(debug=debug)
+                result["rtc_time_text"] = clock_state["text"]
+                return result
+
+            def set_rtc_time(self, target_date_time, debug=0):
+                clock_state["text"] = "2026-12-24 14:30:00"
+                return super().set_rtc_time(target_date_time, debug=debug)
+
+        controller = wizard.WizardController(
+            device_factory=lambda **_kwargs: FakeDevice(),
+            engine_factory=lambda device, background_reader=True: ClockEngine(device),
+            snapshot_function=lambda _backend: (),
+        )
+        app = wizard_gui.WizardApp(
+            self.root,
+            controller,
+            enable_polling=False,
+            ask_ok_cancel=lambda *_args, **_kwargs: True,
+        )
+        self._app = app
+        app.toggle_session(2)
+        app.set_time_button.invoke()
+        self.assertEqual(app.state.clock_text, "2026-12-24 14:30:00")
+        self.assertEqual(app.checked_sessions, {1})
+        label_texts = [label.cget("text") for label in _widgets(app.body, ttk.Label)]
+        self.assertIn("2026-12-24 14:30:00", label_texts)
+
+    def test_async_scan_result_arriving_during_modal_applies_on_close(self):
+        attempts = {"count": 0}
+
+        def device_factory(**_kwargs):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                return FakeDevice(connect_error=RuntimeError("offline"))
+            return FakeDevice()
+
+        controller = wizard.WizardController(
+            device_factory=device_factory,
+            engine_factory=lambda device, background_reader=True: FakeEngine(device),
+            snapshot_function=lambda _backend: (),
+        )
+        state_during_modal = {}
+
+        def fake_show_info(*_args, **_kwargs):
+            app.refresh_device(blocking=False)
+            self.assertTrue(self._wait_until(lambda: not app._scanning))
+            state_during_modal["connected"] = app.state.connected
+
+        app = wizard_gui.WizardApp(
+            self.root,
+            controller,
+            enable_polling=False,
+            show_info=fake_show_info,
+        )
+        self._app = app
+        self.assertFalse(app.state.connected)
+        app.open_about_dialog()
+        self.assertFalse(state_during_modal["connected"])
+        self.assertTrue(app.state.connected)
+
 
 if __name__ == "__main__":
     unittest.main()

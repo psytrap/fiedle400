@@ -105,7 +105,7 @@ class DeviceInfo:
 @dataclass
 class DecodedPacket:
     """Represents a single parsed packet event detected from the byte stream."""
-    packet_type: str  # "SESSION_INDEX", "STORED_BLOCK", "LIVE_STREAM", "COMMAND_ACK", "RTC_RESPONSE", "DEVICE_INFO", "FLASH_SENTINEL"
+    packet_type: str  # "SESSION_INDEX", "STORED_BLOCK", "LIVE_STREAM", "COMMAND_ACK", "RTC_RESPONSE", "DEVICE_INFO", "SERIAL_PROFILE", "GEOMETRY_INFO", "FLASH_SENTINEL", "CORRUPT_FRAME"
     timestamp: datetime
     spo2: Optional[int] = None
     heart_rate: Optional[int] = None

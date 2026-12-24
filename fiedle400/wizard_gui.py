@@ -150,6 +150,7 @@ class WizardApp:
         self._modal_open = False
         self._scanning = False
         self._destroyed = False
+        self._pending_scan_state: Optional[DeviceState] = None
         self._cancel_event: Optional[threading.Event] = None
         self._download_queue: Optional[queue.Queue] = None
         self._scan_queue: Optional[queue.Queue] = None
@@ -215,6 +216,17 @@ class WizardApp:
             return dialog_function(*args, **kwargs)
         finally:
             self._modal_open = previous_modal
+            if not self._modal_open:
+                self._apply_pending_scan_state()
+
+    def _apply_pending_scan_state(self) -> None:
+        if self._destroyed or self.downloading or self._modal_open:
+            return
+        if self._pending_scan_state is None:
+            return
+        pending_state = self._pending_scan_state
+        self._pending_scan_state = None
+        self.apply_device_state(pending_state)
 
     def _reset_page(self, min_width: int = 680):
         if self.body is not None:
@@ -267,8 +279,13 @@ class WizardApp:
             return
         self._scanning = False
         self._scan_queue = None
-        if not self.downloading and not self._modal_open:
-            self.apply_device_state(result)
+        if self.downloading:
+            return
+        if self._modal_open:
+            self._pending_scan_state = result
+            return
+        self._pending_scan_state = None
+        self.apply_device_state(result)
 
     def _update_download_button(self) -> None:
         if self.download_button is None:
@@ -322,6 +339,7 @@ class WizardApp:
     def apply_device_state(self, state: DeviceState, preserve_selection: bool = False) -> None:
         """Render the main window (2.1) for the supplied DeviceState."""
         ttk = self._ttk
+        self._pending_scan_state = None
         self.state = state
         available_ids = {session.session_id for session in state.sessions}
         if preserve_selection:
@@ -672,7 +690,7 @@ class WizardApp:
         self.downloading = False
         self._cancel_event = None
 
-        if outcome.cancelled and outcome.saved_path is None:
+        if outcome.cancelled and outcome.saved_path is None and not outcome.error_message:
             self.apply_device_state(self.state)
             return
 
@@ -759,6 +777,10 @@ class WizardApp:
                 error_message or "Failed to set device time.",
                 parent=self.root,
             )
+            return
+
+        refreshed = self.controller.scan()
+        self.apply_device_state(refreshed, preserve_selection=True)
 
     # --- screen 2.7: set username --------------------------------------------------
     def open_set_username_dialog(self) -> None:
@@ -921,7 +943,9 @@ class WizardApp:
             self._modal_open = False
             if should_open and saved_path:
                 self.controller.open_in_browser(saved_path)
-            if on_close is not None:
+            if self._pending_scan_state is not None:
+                self._apply_pending_scan_state()
+            elif on_close is not None:
                 on_close()
 
         ok_button = ttk.Button(frame, text="OK", width=10, command=lambda: close_dialog(allow_open=True))
