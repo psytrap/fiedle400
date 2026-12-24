@@ -1330,9 +1330,12 @@ class SerialDeviceEngine:
         the transfer is still opened, the delete step is just skipped.
 
         Afterwards it lists the recordings again: returns True only if what should be gone is
-        gone, regardless of what the erase reply status bytes claimed. For a no-match single
-        `session_id`, "gone" can't be judged by timestamp (nothing was ever targeted), so it
-        falls back to the original check: no Auto-mode session with that id exists afterward.
+        gone. For erase-all (`session_id <= 0`), a non-zero `ED 7F` status fails immediately,
+        and an empty re-list without an explicit `ED 7F` status `0` ACK requires a read-only
+        liveness probe (`_device_is_responsive()`) so a silent or powered-off device cannot
+        produce a false-positive success (P147). For a no-match single `session_id`, "gone"
+        can't be judged by timestamp (nothing was ever targeted), so it falls back to the
+        original check: no Auto-mode session with that id exists afterward.
         """
         targets = [session for session in before if not session.manual and (session_id <= 0 or session.session_id == session_id)]
         if int(debug) >= 1 and not targets:
@@ -1341,20 +1344,27 @@ class SerialDeviceEngine:
         self._write_report(Commands.storage_init(), "Storage Init (0x9D 0x02)")
         self._sleep(COMMAND_PACE_SECONDS)
         self._flush_before_command(debug=debug)
+        erase_status: int | None = None
         if session_id > 0:
             if targets:
                 self._clear_auto_entry(targets[0], debug=debug)
             elif int(debug) >= 1:
                 print(f"[DEBUG] No entry for session {session_id} to delete -- skipping the delete step.")
         else:
-            self._clear_auto_all(debug=debug)
+            erase_status = self._clear_auto_all(debug=debug)
+            if erase_status is not None and erase_status != 0:
+                return False
 
         self._sleep(ERASE_SETTLE_SECONDS)
         after = [session for session in self.list_sessions(debug=debug) if not session.manual]
         if session_id > 0 and not targets:
             return not any(session.session_id == session_id for session in after)
         if session_id <= 0:
-            return not after  # erase-all: no Auto-mode recording may be left
+            if after:
+                return False
+            if erase_status == 0:
+                return True
+            return self._device_is_responsive(debug=debug)
         # T-112: entries are renumbered after a delete, and a start time may be missing or
         # shared by two recordings, so count matching recordings instead of looking one up:
         # the erase worked when one fewer recording looks like the target than before.
@@ -1368,9 +1378,22 @@ class SerialDeviceEngine:
         matching_after = sum(1 for session in after if looks_like_target(session))
         return matching_after < matching_before
 
-    def _clear_auto_all(self, debug: bool | int = 0) -> None:
-        """Sends the "erase all" step (`9D 7F`) and waits for its erase-reply status. Just the
-        one step -- verification (did it actually disappear) happens back in `_clear_auto()`."""
+    def _device_is_responsive(self, debug: bool | int = 0) -> bool:
+        """Read-only liveness probe confirming the device is still awake and answering.
+
+        Used when an erase command got no explicit status ACK (`ED 7F` / `D1`) and the
+        post-erase session listing came back empty -- distinguishes a real empty flash
+        from a silent, powered-off, or wedged device (P147).
+        """
+        self._flush_before_command(debug=debug)
+        if self.read_rtc_time(debug=debug) is not None:
+            return True
+        return self.read_device_id(debug=debug) is not None
+
+    def _clear_auto_all(self, debug: bool | int = 0) -> int | None:
+        """Sends the "erase all" step (`9D 7F`) and returns its erase-reply status byte
+        (0 = done), or None if no `ED 7F` reply came. Verification (did it actually disappear)
+        happens back in `_clear_auto()`."""
         command, description = Commands.delete_all(), "Delete All (0x9D 0x7F)"
         if int(debug) >= 1:
             print(f"[DEBUG OUT] {description}: {command[:16].hex()}")
@@ -1379,6 +1402,7 @@ class SerialDeviceEngine:
         status = self._erase_status()
         if int(debug) >= 1:
             print(f"[DEBUG] Erase reply status: {'none' if status is None else status}")
+        return status
 
     def _clear_auto_entry(self, target: SessionInfo, debug: bool | int = 0) -> None:
         """Sends the two-step single-entry delete for `target` -- pulse series (`9D 7F 02 [user]
@@ -1409,9 +1433,11 @@ class SerialDeviceEngine:
         """Erases the Manual-mode recording with SpO2.exe's `A1`/`D1` sequence (PROTOCOL.md
         3.14 G, T-072/T-073): `A1 00`, then `A1 01` unless the first step returned a non-zero
         error status (continuing on status 0 or no reply). `A1 04` (third series) is not sent --
-        Manual mode has no known way to tell whether it applies. Verified the same way as the
-        Auto-mode path: by listing again afterwards.
+        Manual mode has no known way to tell whether it applies. Verified by listing again
+        afterwards, requiring a live-device check when no explicit `D1` status `0` confirmed
+        both steps (P147).
         """
+        statuses: list[int | None] = []
         for step in (0, 1):
             description = f"Manual delete step 0x{step:02X} (0xA1)"
             if int(debug) >= 1:
@@ -1419,11 +1445,16 @@ class SerialDeviceEngine:
             status = self._manual_delete_step(step, debug=debug)
             if int(debug) >= 1:
                 print(f"[DEBUG] Erase reply status: {'none' if status is None else status}")
+            statuses.append(status)
             if status not in (None, 0):
-                break
+                return False
 
         after = self.list_sessions(debug=debug)
-        return not any(session.manual for session in after)
+        if any(session.manual for session in after):
+            return False
+        if all(status == 0 for status in statuses):
+            return True
+        return self._device_is_responsive(debug=debug)
 
     def _manual_delete_step(self, step: int, debug: bool | int = 0) -> int | None:
         """Sends one Manual-mode erase step (`A1`) and returns its `D1` reply's status byte

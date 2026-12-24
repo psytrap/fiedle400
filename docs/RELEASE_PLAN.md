@@ -75,7 +75,7 @@ git push                                                                        
 ### 3b. Open Findings
 
 - **`T8` (won't-fix):** Linux `hid` (libusb) backend intermittently drops unlock/clock replies (`hidraw` is supported on Linux; not a release blocker).
-- **Open hardware follow-ups:** See [.planning/README.md](../.planning/README.md) (`P071`–`P074`, `P078`, `P082`, `P085`, `P102`, `P108`, `P119`).
+- **Open hardware follow-ups:** See [.planning/README.md](../.planning/README.md) (`P072`–`P074`, `P078`, `P085`, `P102`, `P108`, `P119`).
 
 ---
 

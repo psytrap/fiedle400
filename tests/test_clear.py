@@ -11,11 +11,22 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_hwsim_linux as base  # noqa: E402
 import test_manual_mode as manual_base  # noqa: E402
-from hwsim import VirtualClock, command_key  # noqa: E402
+from hwsim import (  # noqa: E402
+    VirtualClock,
+    command_key,
+    manual_header_frame,
+    session_header,
+    to_reports,
+)
 
 from fiedle400.engine.device import SerialDeviceEngine  # noqa: E402
 from fiedle400.protocol import (  # noqa: E402
+    SEVEN_BIT_MASK,
     Commands,
+    Framing,
+    Opcode,
+    ResponseHeader,
+    calculate_checksum_7bit,
     manual,
 )
 
@@ -165,6 +176,230 @@ class TestClearMemoryEngineGuard(unittest.TestCase):
             result = engine.clear_memory(0)
         self.assertFalse(result)
         self.assertEqual(device.written, [])
+
+
+class _CommandResponderDevice:
+    """Minimal PO-400 HID device double that maps outbound command keys to scripted replies."""
+
+    def __init__(self, handler):
+        self.backend_name = "hidraw"
+        self._handler = handler
+        self._inbox = []
+        self.written = []
+        self.keys = []
+
+    def get_descriptor_info(self):
+        return {"vid_hex": "28E9", "pid_hex": "028A"}
+
+    def write_report(self, data):
+        raw = bytes(data)
+        self.written.append(raw)
+        key = command_key(raw)
+        self.keys.append(key)
+        reply = self._handler(key, raw)
+        if reply:
+            self._inbox.extend(reply)
+        return len(raw)
+
+    def read_report(self, size=Framing.REPORT_LENGTH):
+        return self._inbox.pop(0) if self._inbox else None
+
+    def close(self):
+        pass
+
+
+def _pad_report(frame: bytes) -> bytes:
+    return to_reports(frame)[0]
+
+
+def _erase_all_reply(status: int) -> bytes:
+    body = bytes([
+        ResponseHeader.STORED_DATA,
+        SEVEN_BIT_MASK,
+        SEVEN_BIT_MASK,
+        SEVEN_BIT_MASK,
+        SEVEN_BIT_MASK,
+        status,
+    ])
+    return _pad_report(body + bytes([calculate_checksum_7bit(body)]))
+
+
+def _manual_delete_reply(step: int, status: int) -> bytes:
+    body = bytes([manual.DELETE_REPLY, step, status])
+    return _pad_report(body + bytes([calculate_checksum_7bit(body)]))
+
+
+def _auto_session_report() -> bytes:
+    return _pad_report(session_header(user=1, entry=1, start=(26, 9, 5, 14, 0, 0), samples=10, last=True))
+
+
+def _manual_header_report() -> bytes:
+    return _pad_report(manual_header_frame(start=(26, 10, 15, 19, 34, 16), samples=59))
+
+
+def _rtc_reply_report() -> bytes:
+    # Minimal valid 8-byte 0xF2 RTC response (PROTOCOL.md §3.3): 2026-09-05 12:00:07
+    body = bytes([ResponseHeader.RTC_RESPONSE, 0, 0, 2, 7, 0, 12])
+    return _pad_report(body + bytes([calculate_checksum_7bit(body)]))
+
+
+class TestClearLivenessGuard(unittest.TestCase):
+    """P147: clear_memory() must not treat a silent/powered-off device as erased."""
+
+    def test_auto_silent_device_returns_false(self):
+        erased_attempted = False
+
+        def handle(key, raw):
+            nonlocal erased_attempted
+            if key == ("destructive", Opcode.STORAGE_READ):
+                erased_attempted = True
+                return []  # No ED 7F ACK (device went silent / powered off)
+            if not erased_attempted and key == (Opcode.SESSION_INDEX_QUERY, 0x01):
+                return [_auto_session_report()]
+            return []  # Post-erase list_sessions and liveness probes all silent
+
+        device = _CommandResponderDevice(handle)
+        engine = SerialDeviceEngine(device)
+        with VirtualClock().patch():
+            self.assertFalse(engine.clear_memory(0))
+        self.assertIn((Opcode.READ_RTC,), device.keys)
+        self.assertIn((Opcode.DEVICE_INFO, 0x03), device.keys)
+
+    def test_auto_nonzero_erase_status_returns_false(self):
+        erased_attempted = False
+
+        def handle(key, raw):
+            nonlocal erased_attempted
+            if key == ("destructive", Opcode.STORAGE_READ):
+                erased_attempted = True
+                return [_erase_all_reply(0x05)]
+            if not erased_attempted and key == (Opcode.SESSION_INDEX_QUERY, 0x01):
+                return [_auto_session_report()]
+            if key == (Opcode.READ_RTC,):
+                return [_rtc_reply_report()]
+            return []
+
+        device = _CommandResponderDevice(handle)
+        engine = SerialDeviceEngine(device)
+        with VirtualClock().patch():
+            self.assertFalse(engine.clear_memory(0))
+        self.assertNotIn((Opcode.READ_RTC,), device.keys)
+
+    def test_auto_explicit_zero_ack_succeeds_without_liveness_probe(self):
+        erased = False
+
+        def handle(key, raw):
+            nonlocal erased
+            if key == ("destructive", Opcode.STORAGE_READ):
+                erased = True
+                return [_erase_all_reply(0x00)]
+            if not erased and key == (Opcode.SESSION_INDEX_QUERY, 0x01):
+                return [_auto_session_report()]
+            return []
+
+        device = _CommandResponderDevice(handle)
+        engine = SerialDeviceEngine(device)
+        with VirtualClock().patch():
+            self.assertTrue(engine.clear_memory(0))
+        self.assertNotIn((Opcode.READ_RTC,), device.keys)
+        self.assertNotIn((Opcode.DEVICE_INFO, 0x03), device.keys)
+
+    def test_auto_missing_ack_with_live_device_returns_true(self):
+        erased = False
+
+        def handle(key, raw):
+            nonlocal erased
+            if key == ("destructive", Opcode.STORAGE_READ):
+                erased = True
+                return []  # Firmware/emulator omitted ED 7F
+            if not erased and key == (Opcode.SESSION_INDEX_QUERY, 0x01):
+                return [_auto_session_report()]
+            if key == (Opcode.READ_RTC,):
+                return [_rtc_reply_report()]
+            return []
+
+        device = _CommandResponderDevice(handle)
+        engine = SerialDeviceEngine(device)
+        with VirtualClock().patch():
+            self.assertTrue(engine.clear_memory(0))
+        self.assertIn((Opcode.READ_RTC,), device.keys)
+
+    def test_manual_silent_device_returns_false(self):
+        erased_attempted = False
+
+        def handle(key, raw):
+            nonlocal erased_attempted
+            if key == ("destructive", manual.DELETE_REQUEST):
+                erased_attempted = True
+                return []  # No D1 reply
+            if not erased_attempted and key == (manual.HEADER_QUERY, 0x00):
+                return [_manual_header_report()]
+            return []  # Post-erase header and liveness probes all silent
+
+        device = _CommandResponderDevice(handle)
+        engine = SerialDeviceEngine(device)
+        with VirtualClock().patch():
+            self.assertFalse(engine.clear_memory(0))
+        self.assertIn((Opcode.READ_RTC,), device.keys)
+        self.assertIn((Opcode.DEVICE_INFO, 0x03), device.keys)
+
+    def test_manual_explicit_zero_ack_succeeds_without_liveness_probe(self):
+        erased = False
+
+        def handle(key, raw):
+            nonlocal erased
+            if key == ("destructive", manual.DELETE_REQUEST):
+                erased = True
+                return [_manual_delete_reply(raw[1], 0x00)]
+            if not erased and key == (manual.HEADER_QUERY, 0x00):
+                return [_manual_header_report()]
+            return []
+
+        device = _CommandResponderDevice(handle)
+        engine = SerialDeviceEngine(device)
+        with VirtualClock().patch():
+            self.assertTrue(engine.clear_memory(0))
+        self.assertNotIn((Opcode.READ_RTC,), device.keys)
+        self.assertNotIn((Opcode.DEVICE_INFO, 0x03), device.keys)
+
+    def test_manual_nonzero_d1_status_returns_false(self):
+        def handle(key, raw):
+            if key == ("destructive", manual.DELETE_REQUEST):
+                return [_manual_delete_reply(raw[1], 0x01)]
+            if key == (manual.HEADER_QUERY, 0x00):
+                return [_manual_header_report()]
+            if key == (Opcode.READ_RTC,):
+                return [_rtc_reply_report()]
+            return []
+
+        device = _CommandResponderDevice(handle)
+        engine = SerialDeviceEngine(device)
+        with VirtualClock().patch():
+            self.assertFalse(engine.clear_memory(0))
+        self.assertEqual(
+            [key for key in device.keys if key == ("destructive", manual.DELETE_REQUEST)],
+            [("destructive", manual.DELETE_REQUEST)],
+        )
+
+    def test_manual_missing_d1_with_live_device_returns_true(self):
+        erased = False
+
+        def handle(key, raw):
+            nonlocal erased
+            if key == ("destructive", manual.DELETE_REQUEST):
+                erased = True
+                return []  # Emulator omitted D1
+            if not erased and key == (manual.HEADER_QUERY, 0x00):
+                return [_manual_header_report()]
+            if key == (Opcode.READ_RTC,):
+                return [_rtc_reply_report()]
+            return []
+
+        device = _CommandResponderDevice(handle)
+        engine = SerialDeviceEngine(device)
+        with VirtualClock().patch():
+            self.assertTrue(engine.clear_memory(0))
+        self.assertIn((Opcode.READ_RTC,), device.keys)
 
 
 if __name__ == "__main__":

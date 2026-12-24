@@ -938,7 +938,8 @@ class Finding08SingleEraseVerification(unittest.TestCase):
     def _clear(self, before, after, session_id=1):
         engine = SerialDeviceEngine(ScriptedDevice([]))
         with patch.object(engine, "list_sessions", return_value=after), \
-                patch.object(engine, "_clear_auto_entry"), quiet():
+                patch.object(engine, "_clear_auto_entry"), \
+                patch.object(engine, "_clear_auto_all", return_value=0), quiet():
             return engine._clear_auto(session_id, before)
 
     def test_missing_start_times(self):
