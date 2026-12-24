@@ -260,8 +260,8 @@ class TestViewerEventBandLegendMarkup(unittest.TestCase):
         self.assertIn("<h1>fiedle400 recording</h1>", self.html)
 
         named_html = spo2_viewer.build_viewer_html([], username=" Alice <1> & Co ")
-        self.assertIn("<title>Alice &lt;1&gt; &amp; Co</title>", named_html)
-        self.assertIn("<h1>Alice &lt;1&gt; &amp; Co</h1>", named_html)
+        self.assertIn("<title>Recording - Alice &lt;1&gt; &amp; Co</title>", named_html)
+        self.assertIn("<h1>User: Alice &lt;1&gt; &amp; Co</h1>", named_html)
         self.assertNotIn("<h1>fiedle400 recording</h1>", named_html)
 
 
