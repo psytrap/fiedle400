@@ -8,6 +8,7 @@ Minimal archive of completed plans (and historical `T-NNN` tickets migrated from
 
 | Plan | Summary |
 | :---: | :--- |
+| `P140` | Fixed `has_active_series` block-switch state-ordering regression in `SerialPacketDetector._decode_stored_subframe` (`fiedle400/engine/detector.py`) by gating carried series state and resets on `same_block = cls.last_block_id == block_id and cls.last_block_type == is_spo2_block` (covering both cross-channel `1 -> 2` and same-parity `1 -> 3` block switches while preserving checksum-before-mutation on corrupt frames), and added regression tests in `tests/test_p132_fixes.py` |
 | `P107` | Cleaned and reorganized `archive/` (346 MB → 254 MB under `archive/captures/{po400,po300,cms50f37-2014}` + `archive/vendor/`, `bum400_download.pcapng` compressed in `captures/po400/raw/`); decision recorded to keep `archive/` as-is |
 | `P059` | Added `LICENSE` (THE BEER-WARE LICENSE, Revision 42), wired `license = { file = "LICENSE" }` in `pyproject.toml`, and added `## License & Support` to `README.md` explaining hardware testing contributions |
 | `P053` | Configured `Host fiedle400-win` SSH alias in `~/.ssh/config` and updated `~/.ssh/fiedle400_win_ed25519.pub` comment; verified live SSH access to Windows 8.1 x64 (`py -3.11` 3.11.9, `%USERPROFILE%\fiedle400-repo` git clone, `.venv` with `hid` + `PyInstaller`); documented repeatable SSH/cmd/TLS1.2/`G5`/`G6` procedure in `docs/WINDOWS_TESTING.md` and linked from `docs/RELEASE_PLAN.md` and `docs/ARCHITECTURE.md` |

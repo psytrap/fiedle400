@@ -345,8 +345,8 @@ class SerialPacketDetector:
         unmasked = unmask_subframe_msb(chunk)
 
         is_spo2_block = block_id % 2 == 1
-        same_block_type = cls.last_block_type == is_spo2_block
-        has_active_series = cls.base_value is not None or cls.pending_split is not None
+        same_block = cls.last_block_id == block_id and cls.last_block_type == is_spo2_block
+        has_active_series = same_block and (cls.base_value is not None or cls.pending_split is not None)
         has_series_payload = cls._is_series_payload(unmasked, has_active_series)
 
         if has_series_payload and calculate_checksum_7bit(chunk[:ED_SUBFRAME_PAYLOAD_END]) != chunk[ED_SUBFRAME_PAYLOAD_END]:
@@ -366,7 +366,7 @@ class SerialPacketDetector:
 
         cls.last_block_id = block_id
         cls.last_sequence = sequence
-        if not same_block_type:
+        if not same_block:
             cls.base_value = None
             cls.pending_split = None
             cls.last_block_type = is_spo2_block

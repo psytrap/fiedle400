@@ -8,7 +8,6 @@
 - **HTML viewer features & architecture:** `P023`, `P024`, `P045`, `P056`, `P058`, `P060`, `P067`, `P069`, `P076`
 - **Manual-mode & erase protocol:** `P072`, `P073`, `P074`, `P082`, `P085`
 - **SpO2 Assistant validation & decode coverage:** `P021`, `P035`, `P070`
-- **Codebase cleanup:** `P140`
 - **Other PO-x00 models:** `P102`
 - **Long end:** `P071`, `P078`, `P080`, `P091`, `P108`, `P119`
 
@@ -40,7 +39,6 @@
 | [P102](P102-po300-owner-test-run.md) | The PO-300 owner (psytrap) runs fiedle400 on their device |
 | [P108](P108-po300-bluetooth-support.md) | PO-300 Bluetooth support |
 | [P119](P119-hardware-emulator-bluetooth-hid.md) | Hardware emulator over Bluetooth and over USB HID |
-| [P140](P140-detector-block-switch-state-bug.md) | Analyze and fix `has_active_series` block-type switch regression in `detector.py` |
 | `P144` | *(next ID)* |
 
 ## Plan Template

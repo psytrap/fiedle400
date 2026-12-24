@@ -91,13 +91,16 @@ class TestCorruptFrameLeavesDetectorStateUntouched(unittest.TestCase):
         self.addCleanup(SerialPacketDetector.reset_decoder_state)
 
     def test_corrupt_frame_with_flipped_block_id_and_sequence_preserves_state(self):
-        frames = hwsim.ed_frames(1, hwsim.encode_series([96] * 100))
+        # Non-constant readings so frame 1 is self-evidently a series payload even if block_id parity flips
+        values = [96 + (index % 3) for index in range(100)]
+        frames = hwsim.ed_frames(1, hwsim.encode_series(values))
         buffer = SerialByteStreamBuffer()
 
-        # Frame 0 (valid) establishes block_id=1, sequence=0, base_value=96, sample_index=38
+        # Frame 0 (valid) establishes block_id=1, sequence=0, base_value, sample_index
         buffer.write(frames[0])
         first_events = SerialPacketDetector.detect_and_decode_stream(buffer, START)
-        self.assertEqual(len(first_events), 38)
+        self.assertGreater(len(first_events), 0)
+        self.assertEqual([event.spo2 for event in first_events], values[:len(first_events)])
         saved_state = (
             SerialPacketDetector.last_block_id,
             SerialPacketDetector.last_sequence,
@@ -129,9 +132,111 @@ class TestCorruptFrameLeavesDetectorStateUntouched(unittest.TestCase):
         # Valid frame 1 arrives next: no false sequence gap and carried base_value still applies
         buffer.write(frames[1])
         next_events = SerialPacketDetector.detect_and_decode_stream(buffer, START)
-        self.assertEqual(len(next_events), 42)
+        self.assertGreater(len(next_events), 0)
         self.assertFalse(any(event.sequence_gap for event in next_events))
-        self.assertEqual({event.spo2 for event in next_events}, {96})
+        self.assertEqual(
+            [event.spo2 for event in next_events],
+            values[len(first_events):len(first_events) + len(next_events)],
+        )
+
+
+class TestBlockSwitchStateOrdering(unittest.TestCase):
+    """P140: switching block_id/type without reset must not leak carried series state."""
+
+    def setUp(self):
+        SerialPacketDetector.reset_decoder_state()
+        self.addCleanup(SerialPacketDetector.reset_decoder_state)
+
+    def _seed_spo2_series_with_pending_split(self, buffer: SerialByteStreamBuffer) -> tuple:
+        """Feeds one SpO2 series subframe (block_id=1, seq=0) leaving base_value and pending_split set."""
+        payload = bytes([0xF6, 0xF0]) + bytes([0x00] * 18) + bytes([0xF5])
+        buffer.write(_pack_ed_subframe(1, 0, payload))
+        events = SerialPacketDetector.detect_and_decode_stream(buffer, START)
+        self.assertEqual(len(events), 36)
+        self.assertEqual(SerialPacketDetector.base_value, 96)
+        self.assertEqual(SerialPacketDetector.pending_split, 0x50)
+        self.assertTrue(SerialPacketDetector.last_block_type)
+        return (
+            SerialPacketDetector.last_block_id,
+            SerialPacketDetector.last_sequence,
+            SerialPacketDetector.base_value,
+            SerialPacketDetector.pending_split,
+            SerialPacketDetector.last_block_type,
+            SerialPacketDetector.sample_index,
+        )
+
+    def test_spo2_series_then_valid_pulse_legacy_frame_decodes_as_legacy(self):
+        buffer = SerialByteStreamBuffer()
+        self._seed_spo2_series_with_pending_split(buffer)
+
+        # Valid legacy single-sample header on Pulse block (block_id=2, seq=0):
+        # byte[5]=0x73 -> SpO2=97, byte[9]=0x79 -> HR=65, byte[29]=0x00 (not a 7-bit series checksum)
+        legacy_pulse_frame = bytes([0xED, 0x04, 0x02, 0x00, 0x00, 0x73, 0x00, 0x00, 0x00, 0x79] + [0] * 20)
+        buffer.write(legacy_pulse_frame)
+        events = SerialPacketDetector.detect_and_decode_stream(buffer, START)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].packet_type, "STORED_BLOCK")
+        self.assertEqual(events[0].block_id, 2)
+        self.assertEqual(events[0].spo2, 97)
+        self.assertEqual(events[0].heart_rate, 65)
+        self.assertEqual(events[0].timestamp, START)
+        self.assertFalse(SerialPacketDetector.last_block_type)
+        self.assertIsNone(SerialPacketDetector.base_value)
+        self.assertIsNone(SerialPacketDetector.pending_split)
+
+    def test_spo2_series_then_corrupt_pulse_series_preserves_spo2_state(self):
+        buffer = SerialByteStreamBuffer()
+        saved_state = self._seed_spo2_series_with_pending_split(buffer)
+
+        corrupt_pulse = bytearray(hwsim.ed_frames(2, hwsim.encode_series([72] * 42))[0])
+        corrupt_pulse[-1] ^= 0x01
+        buffer.write(bytes(corrupt_pulse))
+        events = SerialPacketDetector.detect_and_decode_stream(buffer, START)
+        self.assertEqual([event.packet_type for event in events], ["CORRUPT_FRAME"])
+        self.assertEqual(
+            (
+                SerialPacketDetector.last_block_id,
+                SerialPacketDetector.last_sequence,
+                SerialPacketDetector.base_value,
+                SerialPacketDetector.pending_split,
+                SerialPacketDetector.last_block_type,
+                SerialPacketDetector.sample_index,
+            ),
+            saved_state,
+        )
+
+    def test_spo2_series_then_valid_pulse_series_resets_carried_state(self):
+        buffer = SerialByteStreamBuffer()
+        self._seed_spo2_series_with_pending_split(buffer)
+
+        valid_pulse = hwsim.ed_frames(2, hwsim.encode_series([72] * 42))[0]
+        buffer.write(valid_pulse)
+        events = SerialPacketDetector.detect_and_decode_stream(buffer, START)
+        self.assertEqual(len(events), 38)
+        self.assertEqual({event.packet_type for event in events}, {"STORED_BLOCK"})
+        self.assertEqual({event.block_id for event in events}, {2})
+        self.assertEqual({event.heart_rate for event in events}, {72})
+        self.assertEqual({event.spo2 for event in events}, {None})
+        self.assertEqual(events[0].timestamp, START)
+        self.assertFalse(SerialPacketDetector.last_block_type)
+        self.assertEqual(SerialPacketDetector.base_value, 72)
+        self.assertIsNone(SerialPacketDetector.pending_split)
+
+    def test_same_parity_block_id_switch_resets_carried_state(self):
+        buffer = SerialByteStreamBuffer()
+        self._seed_spo2_series_with_pending_split(buffer)
+
+        # Next session's SpO2 block (block_id=3, seq=0): same parity, different block_id
+        next_session_spo2 = hwsim.ed_frames(3, hwsim.encode_series([92] * 42))[0]
+        buffer.write(next_session_spo2)
+        events = SerialPacketDetector.detect_and_decode_stream(buffer, START)
+        self.assertEqual(len(events), 38)
+        self.assertFalse(any(event.sequence_gap for event in events))
+        self.assertEqual({event.block_id for event in events}, {3})
+        self.assertEqual({event.spo2 for event in events}, {92})
+        self.assertEqual(events[0].timestamp, START)
+        self.assertEqual(SerialPacketDetector.base_value, 92)
+        self.assertIsNone(SerialPacketDetector.pending_split)
 
 
 class TestResyncStopsOnNonAckF0(unittest.TestCase):
