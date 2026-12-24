@@ -74,9 +74,8 @@ git push                                                                        
 
 ### 3b. Open Findings
 
-- **`T8` (open, won't-fix):** Linux `hid` (libusb) backend (`--backend hid`) intermittently receives no reply on unlock/clock against PO-400 (`hidraw` is unaffected and Windows `hid` works). `hidraw` is the supported Linux backend; not a release blocker.
-- **Resolved findings (`T1`–`T7`, `P118`):** Fixed and verified on real hardware (including `T1` probe-out decode matched against SpO2 Assistant and `P118` third `9D 04` offset byte past `16,383 s`). Historical narratives live in git history and [archive.md](../.planning/archive.md).
-- **Remaining hardware follow-ups:** Tracked as open plans in [.planning/README.md](../.planning/README.md) (e.g., PO-300 owner run `P102`, Manual-mode erase/byte questions `P071`–`P074`).
+- **`T8` (won't-fix):** Linux `hid` (libusb) backend intermittently drops unlock/clock replies (`hidraw` is supported on Linux; not a release blocker).
+- **Open hardware follow-ups:** See [.planning/README.md](../.planning/README.md) (`P071`–`P074`, `P078`, `P082`, `P085`, `P091`, `P102`, `P108`, `P119`).
 
 ---
 

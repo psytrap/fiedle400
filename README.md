@@ -109,3 +109,11 @@ For dev `.venv` setup, pre-flight long-recording simulation, wire capture (`test
 - [docs/PACKAGING.md](docs/PACKAGING.md) — Building binaries, Windows installer, and Linux tarball
 - [docs/RELEASE_PLAN.md](docs/RELEASE_PLAN.md) — Release gates, versioning, and open findings
 - [AGENTS.md](AGENTS.md) — Contributor guardrails and repository conventions
+
+---
+
+## License & Support
+
+Licensed under [THE BEER-WARE LICENSE (Revision 42)](LICENSE): retain the notice, do what you want with the code, and if it is useful to you, buy the author a beer or coffee.
+
+Device support is limited by the physical oximeters available for testing (currently PO-400 and PO-250). Contributions toward additional Pulox / Contec hardware — or sharing real USB captures and test runs for untested models like the PO-300 — directly expand verified device coverage.

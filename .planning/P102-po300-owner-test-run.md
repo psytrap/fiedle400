@@ -2,7 +2,7 @@
 
 - **Parent:** `P061` (archived)
 - **Related:** `T-095` (finding
-  users), [P059](P059-funding-license-for-additional-devices.md) (funding devices),
+  users), `P059` (funding devices),
   [P108](P108-po300-bluetooth-support.md) (depends on this confirming the PO-300's protocol),
   `P109` (archived; the equivalent ticket for the PO-250, completed via `P130`/`P133`)
 
