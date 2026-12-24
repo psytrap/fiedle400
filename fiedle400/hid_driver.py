@@ -202,27 +202,34 @@ class LinuxHidrawBackend:
 
     read_report_blocking = serial_port.read_report_blocking
 
+    @staticmethod
+    def _parse_hidraw_uevent(uevent_file: str) -> Tuple[Optional[str], Optional[str]]:
+        """Reads `HID_ID` and `HID_NAME` from a Linux hidraw sysfs uevent file."""
+        hid_id, hid_name = None, None
+        if not os.path.exists(uevent_file):
+            return hid_id, hid_name
+        try:
+            with open(uevent_file, "r", encoding="utf-8", errors="ignore") as uevent:
+                for line in uevent:
+                    if line.startswith("HID_ID="):
+                        hid_id = line.strip().split("=", 1)[1]
+                    elif line.startswith("HID_NAME="):
+                        hid_name = line.strip().split("=", 1)[1]
+        except Exception:
+            pass
+        return hid_id, hid_name
+
     def get_descriptor_info(self) -> dict:
         """Extracts USB device descriptor and sysfs metadata on Linux."""
         sysfs_manufacturer, sysfs_product, sysfs_bus = None, None, None
-        hid_id = None
-        hid_name = None
+        hid_id, hid_name = None, None
         vid_hex, pid_hex = None, None
 
         if self.device_path and os.path.exists(self.device_path):
             sysfs_manufacturer, sysfs_product, sysfs_bus = get_usb_sysfs_info(self.device_path)
             node_name = os.path.basename(self.device_path)
             uevent_file = os.path.join(SYSFS_HIDRAW_ROOT, node_name, "device", "uevent")
-            if os.path.exists(uevent_file):
-                try:
-                    with open(uevent_file, "r", encoding="utf-8", errors="ignore") as uevent:
-                        for line in uevent:
-                            if line.startswith("HID_ID="):
-                                hid_id = line.strip().split("=", 1)[1]
-                            elif line.startswith("HID_NAME="):
-                                hid_name = line.strip().split("=", 1)[1]
-                except Exception:
-                    pass
+            hid_id, hid_name = self._parse_hidraw_uevent(uevent_file)
 
         if hid_id and ":" in hid_id:
             parts = hid_id.split(":")
@@ -309,72 +316,85 @@ class HidBackend:
         info = self._enum_info or {}
         return info.get("vendor_id", VENDOR_ID_INT), info.get("product_id", PRODUCT_ID_INT)
 
+    def _enumerate_matching_entries(self, hid) -> Tuple[list, Optional[BaseException]]:
+        """Scans `HID_USB_IDS` and populates `self._enum_info` for the chosen or first matching entry."""
+        matched_list = []
+        enumerate_error: Optional[BaseException] = None
+        self._enum_info = {}
+        try:
+            for vid, pid in HID_USB_IDS:
+                entries = hid.enumerate(vid, pid)
+                if not entries:
+                    continue
+                if self.device_path:
+                    entry = self._entry_for_path(entries)
+                    if entry:
+                        matched_list = entries
+                        self._enum_info = entry
+                        break
+                else:
+                    matched_list = entries
+                    self._enum_info = self._entry_for_path(entries)
+                    break
+        except Exception as error:
+            # A hidapi that cannot load its native library fails here. Keep
+            # going (the explicit-path case below may still work) but hold
+            # the error: reporting it as "no device found" sends people
+            # hunting for a cable when the real fault is the install.
+            enumerate_error = error
+        return matched_list, enumerate_error
+
+    def _open_ctypes_device(self, hid, matched_list: list, enumerate_error: Optional[BaseException]) -> Tuple[object, Optional[str]]:
+        """Opens a device via the ctypes `hid.Device` layout (apmorton/pyhidapi)."""
+        connected_path = self.device_path
+        if self.device_path:
+            path_bytes = self.device_path.encode("utf-8") if isinstance(self.device_path, str) else self.device_path
+            device = hid.Device(path=path_bytes)
+        else:
+            if not matched_list:
+                raise RuntimeError(_no_device_message(enumerate_error))
+            raw_path = matched_list[0].get("path")
+            if raw_path:
+                device = hid.Device(path=raw_path)
+                connected_path = raw_path.decode("utf-8", errors="ignore") if isinstance(raw_path, bytes) else str(raw_path)
+            else:
+                vid, pid = self._matched_ids()
+                device = hid.Device(vid, pid)
+                connected_path = f"hid:{vid:04X}:{pid:04X}"
+        device.nonblocking = True
+        return device, connected_path
+
+    def _open_cython_device(self, hid, matched_list: list, enumerate_error: Optional[BaseException]) -> Tuple[object, Optional[str]]:
+        """Opens a device via the cython `hid.device` layout (trezor/cython-hidapi)."""
+        connected_path = self.device_path
+        device = hid.device()
+        if self.device_path:
+            path_bytes = self.device_path.encode("utf-8") if isinstance(self.device_path, str) else self.device_path
+            device.open_path(path_bytes)
+        else:
+            if not matched_list:
+                raise RuntimeError(_no_device_message(enumerate_error))
+            raw_path = matched_list[0].get("path")
+            if raw_path:
+                device.open_path(raw_path)
+                connected_path = raw_path.decode("utf-8", errors="ignore") if isinstance(raw_path, bytes) else str(raw_path)
+            else:
+                vid, pid = self._matched_ids()
+                device.open(vid, pid)
+                connected_path = f"hid:{vid:04X}:{pid:04X}"
+        device.set_nonblocking(1)
+        return device, connected_path
+
     def connect(self) -> str:
         """Locates and opens the device via import hid."""
         hid = self._get_hid_module()
 
         try:
-            connected_path = self.device_path
-            matched_list = []
-            enumerate_error = None
-            self._enum_info = {}
-            try:
-                for vid, pid in HID_USB_IDS:
-                    entries = hid.enumerate(vid, pid)
-                    if not entries:
-                        continue
-                    if self.device_path:
-                        entry = self._entry_for_path(entries)
-                        if entry:
-                            matched_list = entries
-                            self._enum_info = entry
-                            break
-                    else:
-                        matched_list = entries
-                        self._enum_info = self._entry_for_path(entries)
-                        break
-            except Exception as error:
-                # A hidapi that cannot load its native library fails here. Keep
-                # going (the explicit-path case below may still work) but hold
-                # the error: reporting it as "no device found" sends people
-                # hunting for a cable when the real fault is the install.
-                enumerate_error = error
-
+            matched_list, enumerate_error = self._enumerate_matching_entries(hid)
             if hasattr(hid, "Device"):
-                # ctypes hid package (apmorton/pyhidapi)
-                if self.device_path:
-                    path_bytes = self.device_path.encode("utf-8") if isinstance(self.device_path, str) else self.device_path
-                    device = hid.Device(path=path_bytes)
-                else:
-                    if not matched_list:
-                        raise RuntimeError(_no_device_message(enumerate_error))
-                    raw_path = matched_list[0].get("path")
-                    if raw_path:
-                        device = hid.Device(path=raw_path)
-                        connected_path = raw_path.decode("utf-8", errors="ignore") if isinstance(raw_path, bytes) else str(raw_path)
-                    else:
-                        vid, pid = self._matched_ids()
-                        device = hid.Device(vid, pid)
-                        connected_path = f"hid:{vid:04X}:{pid:04X}"
-                device.nonblocking = True
+                device, connected_path = self._open_ctypes_device(hid, matched_list, enumerate_error)
             elif hasattr(hid, "device"):
-                # cython-hidapi package (trezor/cython-hidapi)
-                device = hid.device()
-                if self.device_path:
-                    path_bytes = self.device_path.encode("utf-8") if isinstance(self.device_path, str) else self.device_path
-                    device.open_path(path_bytes)
-                else:
-                    if not matched_list:
-                        raise RuntimeError(_no_device_message(enumerate_error))
-                    raw_path = matched_list[0].get("path")
-                    if raw_path:
-                        device.open_path(raw_path)
-                        connected_path = raw_path.decode("utf-8", errors="ignore") if isinstance(raw_path, bytes) else str(raw_path)
-                    else:
-                        vid, pid = self._matched_ids()
-                        device.open(vid, pid)
-                        connected_path = f"hid:{vid:04X}:{pid:04X}"
-                device.set_nonblocking(1)
+                device, connected_path = self._open_cython_device(hid, matched_list, enumerate_error)
             else:
                 raise RuntimeError("Unsupported 'hid' module layout.")
 
@@ -410,53 +430,46 @@ class HidBackend:
 
     read_report_blocking = serial_port.read_report_blocking
 
+    def _read_live_descriptor_string(self, getter_name: str, property_name: str) -> Optional[str]:
+        """Reads one live USB string descriptor from either cython or ctypes hid handle."""
+        if self._device is None:
+            return None
+        try:
+            if hasattr(self._device, getter_name):
+                return getattr(self._device, getter_name)()
+            if hasattr(self._device, property_name):
+                return getattr(self._device, property_name)
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _clean_descriptor_string(value) -> Optional[str]:
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return None
+
     def get_descriptor_info(self) -> dict:
         """Extracts USB device descriptor metadata via import hid."""
-        manufacturer = None
-        product = None
-        serial = None
-        release = None
-        bus_path = None
-        vid_hex = None
-        pid_hex = None
+        info = getattr(self, "_enum_info", None) or {}
+        manufacturer = info.get("manufacturer_string")
+        product = info.get("product_string")
+        serial = info.get("serial_number")
+        release = info.get("release_number")
+        bus_path = f"HID Interface #{info['interface_number']}" if "interface_number" in info else None
+        vid_hex = f"{info['vendor_id']:04X}" if ("vendor_id" in info and "product_id" in info) else None
+        pid_hex = f"{info['product_id']:04X}" if ("vendor_id" in info and "product_id" in info) else None
 
-        # Check cached enumeration metadata if available
-        if hasattr(self, "_enum_info") and self._enum_info:
-            info = self._enum_info
-            manufacturer = info.get("manufacturer_string")
-            product = info.get("product_string")
-            serial = info.get("serial_number")
-            release = info.get("release_number")
-            if "interface_number" in info:
-                bus_path = f"HID Interface #{info['interface_number']}"
-            if "vendor_id" in info and "product_id" in info:
-                vid_hex = f"{info['vendor_id']:04X}"
-                pid_hex = f"{info['product_id']:04X}"
+        if not manufacturer:
+            manufacturer = self._read_live_descriptor_string("get_manufacturer_string", "manufacturer")
+        if not product:
+            product = self._read_live_descriptor_string("get_product_string", "product")
+        if not serial:
+            serial = self._read_live_descriptor_string("get_serial_number_string", "serial")
 
-        # If device handle is open, query live strings if not already found
-        if self._device is not None:
-            try:
-                if not manufacturer:
-                    if hasattr(self._device, "get_manufacturer_string"):
-                        manufacturer = self._device.get_manufacturer_string()
-                    elif hasattr(self._device, "manufacturer"):
-                        manufacturer = self._device.manufacturer
-                if not product:
-                    if hasattr(self._device, "get_product_string"):
-                        product = self._device.get_product_string()
-                    elif hasattr(self._device, "product"):
-                        product = self._device.product
-                if not serial:
-                    if hasattr(self._device, "get_serial_number_string"):
-                        serial = self._device.get_serial_number_string()
-                    elif hasattr(self._device, "serial"):
-                        serial = self._device.serial
-            except Exception:
-                pass
-
-        clean_manufacturer = manufacturer.strip() if (manufacturer and isinstance(manufacturer, str) and manufacturer.strip()) else None
-        clean_product = product.strip() if (product and isinstance(product, str) and product.strip()) else None
-        clean_serial = serial.strip() if (serial and isinstance(serial, str) and serial.strip()) else None
+        clean_manufacturer = self._clean_descriptor_string(manufacturer)
+        clean_product = self._clean_descriptor_string(product)
+        clean_serial = self._clean_descriptor_string(serial)
 
         release_text = None
         if release is not None and isinstance(release, int):

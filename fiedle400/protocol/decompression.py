@@ -1,6 +1,6 @@
 """Subframe bitmask unmasking, delta-nibble decompression, and status flag decoding."""
 
-from typing import List, Optional, Union, Dict, Any
+from typing import List, Optional, Tuple, Union, Dict, Any
 
 from .checksums import MSB_BIT
 from .models import HEART_RATE_MAX_STORED, ResponseHeader, SPO2_MAX
@@ -74,6 +74,55 @@ def decode_status_flags(flags: int) -> str:
     return ",".join(parts) if parts else f"0x{flags:02x}"
 
 
+def _consume_escape_byte(
+    unmasked: bytearray,
+    position: int,
+    base_value: Optional[int],
+    pending_split: Optional[int],
+) -> Tuple[Optional[int], Optional[int], int, bool]:
+    """Resolves split-base continuations and `0xF_` dynamic base / `0xFF 0xFF` terminator escapes.
+
+    Returns `(base_value, pending_split, advance, terminated)`. `advance == 0` means the byte
+    at `position` is normal delta-nibble data rather than an escape sequence.
+    """
+    byte = unmasked[position]
+
+    if pending_split is not None:
+        if pending_split == DYNAMIC_BASE_ESCAPE and byte == EOF_TERMINATOR_BYTE:
+            return base_value, None, 1, True
+        return pending_split | (byte & NIBBLE_MASK), None, 1, False
+
+    if (byte & DYNAMIC_BASE_ESCAPE) != DYNAMIC_BASE_ESCAPE:
+        return base_value, None, 0, False
+
+    if position == len(unmasked) - 1:
+        return base_value, (byte & NIBBLE_MASK) << NIBBLE_SHIFT, 1, False
+
+    next_byte = unmasked[position + 1]
+    if byte == EOF_TERMINATOR_BYTE and next_byte == EOF_TERMINATOR_BYTE:
+        return base_value, None, 2, True
+    if (next_byte & DYNAMIC_BASE_ESCAPE) == DYNAMIC_BASE_ESCAPE:
+        new_base = ((byte & NIBBLE_MASK) << NIBBLE_SHIFT) | (next_byte & NIBBLE_MASK)
+        return new_base, None, 2, False
+
+    return base_value, None, 0, False
+
+
+def _decode_nibble_pair(byte: int, base_value: int, max_value: int) -> List[Optional[int]]:
+    """Decompresses one delta-nibble byte into 1 or 2 range-validated samples."""
+    high_nibble = (byte >> NIBBLE_SHIFT) & NIBBLE_MASK
+    low_nibble = byte & NIBBLE_MASK
+
+    high_sample = base_value - high_nibble
+    high_value = high_sample if (0 < high_sample <= max_value) else None
+    if low_nibble == NIBBLE_MASK:
+        return [high_value]
+
+    low_sample = base_value - low_nibble
+    low_value = low_sample if (0 < low_sample <= max_value) else None
+    return [high_value, low_value]
+
+
 def decode_ed_subframes(
     subframes: List[bytes],
     is_spo2: bool = True,
@@ -96,6 +145,8 @@ def decode_ed_subframes(
     samples: List[Optional[int]] = []
     base_value: Optional[int] = state.get("base_value") if state else None
     pending_split: Optional[int] = state.get("pending_split") if state else None
+    max_value = SPO2_MAX if is_spo2 else HEART_RATE_MAX_STORED
+    fallback_base = FALLBACK_SPO2_BASE if is_spo2 else FALLBACK_HEART_RATE_BASE
 
     for subframe in subframes:
         if (
@@ -108,55 +159,22 @@ def decode_ed_subframes(
         unmasked = unmask_subframe_msb(subframe)
         position = 0
         while position < len(unmasked):
-            byte = unmasked[position]
-
-            if pending_split is not None:
-                if pending_split == DYNAMIC_BASE_ESCAPE and byte == EOF_TERMINATOR_BYTE:
-                    pending_split = None
-                    if state is not None:
-                        state["base_value"] = base_value
-                        state["pending_split"] = pending_split
-                    return samples
-                base_value = pending_split | (byte & NIBBLE_MASK)
-                pending_split = None
-                position += 1
+            base_value, pending_split, advance, terminated = _consume_escape_byte(
+                unmasked, position, base_value, pending_split
+            )
+            if terminated:
+                if state is not None:
+                    state["base_value"] = base_value
+                    state["pending_split"] = pending_split
+                return samples
+            if advance:
+                position += advance
                 continue
 
-            if (byte & DYNAMIC_BASE_ESCAPE) == DYNAMIC_BASE_ESCAPE:
-                if position == len(unmasked) - 1:
-                    pending_split = (byte & NIBBLE_MASK) << NIBBLE_SHIFT
-                    position += 1
-                    continue
-                next_byte = unmasked[position + 1]
-                if byte == EOF_TERMINATOR_BYTE and next_byte == EOF_TERMINATOR_BYTE:
-                    if state is not None:
-                        state["base_value"] = base_value
-                        state["pending_split"] = pending_split
-                    return samples
-                if (next_byte & DYNAMIC_BASE_ESCAPE) == DYNAMIC_BASE_ESCAPE:
-                    base_value = ((byte & NIBBLE_MASK) << NIBBLE_SHIFT) | (next_byte & NIBBLE_MASK)
-                    position += 2
-                    continue
-
             if base_value is None:
-                base_value = FALLBACK_SPO2_BASE if is_spo2 else FALLBACK_HEART_RATE_BASE
+                base_value = fallback_base
 
-            high_nibble = (byte >> NIBBLE_SHIFT) & NIBBLE_MASK
-            low_nibble = byte & NIBBLE_MASK
-
-            high_sample = base_value - high_nibble
-            low_sample = (base_value - low_nibble) if (low_nibble != NIBBLE_MASK) else None
-
-            if is_spo2:
-                high_value = high_sample if (0 < high_sample <= SPO2_MAX) else None
-                low_value = low_sample if (low_sample is not None and 0 < low_sample <= SPO2_MAX) else None
-            else:
-                high_value = high_sample if (0 < high_sample <= HEART_RATE_MAX_STORED) else None
-                low_value = low_sample if (low_sample is not None and 0 < low_sample <= HEART_RATE_MAX_STORED) else None
-
-            samples.append(high_value)
-            if low_sample is not None:
-                samples.append(low_value)
+            samples.extend(_decode_nibble_pair(unmasked[position], base_value, max_value))
             position += 1
 
     if state is not None:

@@ -308,6 +308,86 @@ class WizardController:
             username=self.get_username(),
         )
 
+    @staticmethod
+    def _make_progress_reporter(
+        on_progress: Optional[Callable[[DownloadProgress], None]],
+        session_index: int,
+        total_sessions: int,
+        session_start_text: str,
+        session_duration_text: str,
+        base_completed: int,
+        session_target: int,
+        overall_target: int,
+    ) -> Callable[[int, int], None]:
+        """Adapt engine (current_records, current_target) callbacks to DownloadProgress."""
+        def report_progress(current_records: int, current_target: int) -> None:
+            if on_progress is None:
+                return
+            effective_target = current_target if (current_target and current_target > 0) else session_target
+            overall_records = base_completed + current_records
+            if overall_target > 0:
+                percent = min(100, max(0, int(round((overall_records * 100) / overall_target))))
+            elif effective_target > 0:
+                percent = min(100, max(0, int(round((current_records * 100) / effective_target))))
+            else:
+                percent = 0
+            on_progress(
+                DownloadProgress(
+                    session_index=session_index,
+                    session_total=total_sessions,
+                    session_start_text=session_start_text,
+                    session_duration_text=session_duration_text,
+                    current_records=current_records,
+                    current_target=effective_target,
+                    overall_records=overall_records,
+                    overall_target=overall_target,
+                    percent=percent,
+                )
+            )
+
+        return report_progress
+
+    def _finalize_partial_save(
+        self,
+        completed_records: List[dict],
+        target_path: str,
+        finished_count: int,
+        warnings: List[str],
+        cancelled: bool,
+        base_error: Optional[str] = None,
+    ) -> DownloadOutcome:
+        """Save completed sessions after cancellation or mid-download error."""
+        if not completed_records:
+            return DownloadOutcome(
+                ok=False,
+                cancelled=cancelled,
+                saved_path=None,
+                finished_count=0 if cancelled else finished_count,
+                warnings=warnings,
+                error_message=None if cancelled else base_error,
+            )
+        saved_path = None
+        catch_types = OSError if cancelled else Exception
+        try:
+            saved_path = self._save_records(completed_records, target_path)
+            saved_note = f"Saved {finished_count} completed recording(s) to {os.path.basename(saved_path)}."
+            error_message = (
+                f"Download cancelled. {saved_note}"
+                if cancelled
+                else f"{base_error}\n\n{saved_note}"
+            )
+        except catch_types as save_error:
+            prefix = "Download cancelled." if cancelled else (base_error or "")
+            error_message = f"{prefix}\n\nFailed to save partial download: {save_error}"
+        return DownloadOutcome(
+            ok=False,
+            cancelled=cancelled,
+            saved_path=saved_path,
+            finished_count=finished_count,
+            warnings=warnings,
+            error_message=error_message,
+        )
+
     def download_sessions(
         self,
         selected_sessions: List[protocol.SessionInfo],
@@ -347,42 +427,17 @@ class WizardController:
                 if cancel_check is not None and cancel_check():
                     raise DownloadCancelledError("Download cancelled by user.")
 
-                session_start_text = format_session_start(session)
-                session_duration_text = format_duration_clock(session.duration_seconds)
                 session_target = max(session.record_count, 0)
-
-                def report_progress(
-                    current_records: int,
-                    current_target: int,
-                    active_index: int = session_index,
-                    active_start: str = session_start_text,
-                    active_duration: str = session_duration_text,
-                    base_completed: int = completed_count,
-                    default_target: int = session_target,
-                ) -> None:
-                    if on_progress is None:
-                        return
-                    effective_target = current_target if (current_target and current_target > 0) else default_target
-                    overall_records = base_completed + current_records
-                    if overall_target > 0:
-                        percent = min(100, max(0, int(round((overall_records * 100) / overall_target))))
-                    elif effective_target > 0:
-                        percent = min(100, max(0, int(round((current_records * 100) / effective_target))))
-                    else:
-                        percent = 0
-                    on_progress(
-                        DownloadProgress(
-                            session_index=active_index,
-                            session_total=total_sessions,
-                            session_start_text=active_start,
-                            session_duration_text=active_duration,
-                            current_records=current_records,
-                            current_target=effective_target,
-                            overall_records=overall_records,
-                            overall_target=overall_target,
-                            percent=percent,
-                        )
-                    )
+                report_progress = self._make_progress_reporter(
+                    on_progress=on_progress,
+                    session_index=session_index,
+                    total_sessions=total_sessions,
+                    session_start_text=format_session_start(session),
+                    session_duration_text=format_duration_clock(session.duration_seconds),
+                    base_completed=completed_count,
+                    session_target=session_target,
+                    overall_target=overall_target,
+                )
 
                 session_records = engine.download_session(
                     session,
@@ -399,52 +454,18 @@ class WizardController:
             protocol_name = getattr(engine, "protocol", "po400")
         except DownloadCancelledError:
             warnings = list(getattr(engine, "download_warnings", []) or [])
-            if completed_records:
-                saved_path = None
-                try:
-                    saved_path = self._save_records(completed_records, target_path)
-                    error_message = (
-                        f"Download cancelled. Saved {finished_count} completed "
-                        f"recording(s) to {os.path.basename(saved_path)}."
-                    )
-                except OSError as save_error:
-                    error_message = f"Download cancelled.\n\nFailed to save partial download: {save_error}"
-                return DownloadOutcome(
-                    ok=False,
-                    cancelled=True,
-                    saved_path=saved_path,
-                    finished_count=finished_count,
-                    warnings=warnings,
-                    error_message=error_message,
-                )
-            return DownloadOutcome(
-                ok=False,
-                cancelled=True,
-                saved_path=None,
-                finished_count=0,
-                warnings=warnings,
-                error_message=None,
+            return self._finalize_partial_save(
+                completed_records, target_path, finished_count, warnings, cancelled=True
             )
         except Exception as error:
             warnings = list(getattr(engine, "download_warnings", []) or [])
-            saved_path = None
-            error_message = str(error)
-            if completed_records:
-                try:
-                    saved_path = self._save_records(completed_records, target_path)
-                    error_message = (
-                        f"{error_message}\n\nSaved {finished_count} completed "
-                        f"recording(s) to {os.path.basename(saved_path)}."
-                    )
-                except Exception as save_error:
-                    error_message = f"{error_message}\n\nFailed to save partial download: {save_error}"
-            return DownloadOutcome(
-                ok=False,
+            return self._finalize_partial_save(
+                completed_records,
+                target_path,
+                finished_count,
+                warnings,
                 cancelled=False,
-                saved_path=saved_path,
-                finished_count=finished_count,
-                warnings=warnings,
-                error_message=error_message,
+                base_error=str(error),
             )
         finally:
             engine.close()

@@ -11,7 +11,7 @@
 - **SpO2 Assistant validation & decode coverage:** `P021`, `P035`, `P070`
 - **Release / CI infra debt:** `P053`
 - **Process & docs:** `P059`, `P107`
-- **Codebase cleanup:** `P139`, `P140`
+- **Codebase cleanup:** `P140`
 - **Long end:** `P071`, `P078`, `P080`, `P091`, `P119`
 
 ## Open Plans
@@ -47,7 +47,6 @@
 | [P108](P108-po300-bluetooth-support.md) | PO-300 Bluetooth support |
 | [P109](P109-po250-owner-confirmation.md) | An owner of a real PO-250 confirms a download |
 | [P119](P119-hardware-emulator-bluetooth-hid.md) | Hardware emulator over Bluetooth and over USB HID |
-| [P139](P139-refactor-complex-functions.md) | Refactor lengthy and high-complexity functions |
 | [P140](P140-detector-block-switch-state-bug.md) | Analyze and fix `has_active_series` block-type switch regression in `detector.py` |
 | `P141` | *(next ID)* |
 

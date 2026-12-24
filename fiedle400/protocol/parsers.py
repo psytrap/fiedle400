@@ -108,93 +108,110 @@ def parse_device_info(report_bytes: bytes) -> DeviceInfo:
     return info
 
 
-def parse_session_index_table(report_bytes: bytes) -> List[SessionInfo]:
-    """Parses a 0x9C / 0xA5 storage index report or 0xEC segment metadata report into SessionInfo objects."""
-    sessions = []
-    if len(report_bytes) < SESSION_INDEX_MIN_LENGTH:
+def _safe_session_datetime(
+    year_offset: int,
+    month_byte: int,
+    day_byte: int,
+    hour_byte: int,
+    minute_byte: int = 0,
+    second_byte: int = 0,
+) -> Optional[datetime]:
+    """Clamps raw protocol date/time bytes into a valid datetime, or None on invalid calendar date."""
+    year = YEAR_BASE + year_offset if year_offset < 100 else FALLBACK_YEAR
+    month = max(1, min(12, month_byte))
+    day = max(1, min(31, day_byte))
+    hour = min(23, hour_byte)
+    minute = min(59, minute_byte)
+    second = min(59, second_byte)
+    try:
+        return datetime(year, month, day, hour, minute, second)
+    except Exception:
+        return None
+
+
+def _parse_ec_session_report(report_bytes: bytes) -> List[SessionInfo]:
+    """Parses one 0xEC segment metadata report into a single-item SessionInfo list (or empty)."""
+    user_id = report_bytes[2] if len(report_bytes) > 2 else 1
+    session_id = report_bytes[3] if len(report_bytes) > 3 else 1
+
+    # Bytes 10..13: 28-Bit Packed Little-Endian Integer (7-Bit Chunks): the number of stored
+    # samples, one per second (PROTOCOL.md 3.2, T-075).
+    b0 = report_bytes[10] if len(report_bytes) > 10 else 0
+    b1 = report_bytes[11] if len(report_bytes) > 11 else 0
+    b2 = report_bytes[12] if len(report_bytes) > 12 else 0
+    b3 = report_bytes[13] if len(report_bytes) > 13 else 0
+    raw_samples = unpack_7bit_le_28bit(b0, b1, b2, b3)
+
+    if session_id == 0 and raw_samples == 0:
+        return []
+
+    date_time = None
+    if len(report_bytes) >= EC_TIMESTAMP_MIN_LENGTH and report_bytes[4] > 0:
+        date_time = _safe_session_datetime(
+            report_bytes[4], report_bytes[5], report_bytes[6],
+            report_bytes[7], report_bytes[8], report_bytes[9],
+        )
+
+    return [SessionInfo(
+        session_id=session_id if session_id > 0 else 1,
+        user_id=user_id if user_id > 0 else 1,
+        record_count=raw_samples,
+        stored_duration_seconds=raw_samples,
+        timestamp=date_time,
+        raw_samples=raw_samples,
+    )]
+
+
+def _parse_multi_session_table(report_bytes: bytes) -> List[SessionInfo]:
+    """Parses a 0xF0 / 0x7D multi-session index table report."""
+    sessions: List[SessionInfo] = []
+    total_sessions = report_bytes[2]
+    if total_sessions == 0:
         return sessions
 
-    # Case 1: 0xEC Segment Metadata Report
-    if report_bytes[0] == ResponseHeader.SESSION_INDEX:
-        user_id = report_bytes[2] if len(report_bytes) > 2 else 1
-        session_id = report_bytes[3] if len(report_bytes) > 3 else 1
-        
-        # Bytes 10..13: 28-Bit Packed Little-Endian Integer (7-Bit Chunks): the number of stored
-        # samples, one per second (PROTOCOL.md 3.2, T-075).
-        b0 = report_bytes[10] if len(report_bytes) > 10 else 0
-        b1 = report_bytes[11] if len(report_bytes) > 11 else 0
-        b2 = report_bytes[12] if len(report_bytes) > 12 else 0
-        b3 = report_bytes[13] if len(report_bytes) > 13 else 0
-        raw_samples = unpack_7bit_le_28bit(b0, b1, b2, b3)
-        duration_seconds = raw_samples
-        record_count = duration_seconds
-
-        if session_id == 0 and raw_samples == 0:
-            return sessions
+    offset = 3
+    session_index = 1
+    stride = (
+        MULTI_SESSION_LONG_STRIDE
+        if (len(report_bytes) - 3) >= (total_sessions * MULTI_SESSION_LONG_STRIDE)
+        else MULTI_SESSION_SHORT_STRIDE
+    )
+    while offset + 4 <= len(report_bytes) and session_index <= max(1, total_sessions):
+        user_id = report_bytes[offset]
+        session_id = report_bytes[offset + 1] if report_bytes[offset + 1] > 0 else session_index
+        record_count = (report_bytes[offset + 2] << 8) | report_bytes[offset + 3]
 
         date_time = None
-        if len(report_bytes) >= EC_TIMESTAMP_MIN_LENGTH and report_bytes[4] > 0:
-            year = YEAR_BASE + report_bytes[4] if report_bytes[4] < 100 else FALLBACK_YEAR
-            month = max(1, min(12, report_bytes[5]))
-            day = max(1, min(31, report_bytes[6]))
-            hour = min(23, report_bytes[7])
-            minute = min(59, report_bytes[8])
-            second = min(59, report_bytes[9])
-            try:
-                date_time = datetime(year, month, day, hour, minute, second)
-            except Exception:
-                date_time = None
+        if offset + MULTI_SESSION_LONG_STRIDE <= len(report_bytes) and stride >= MULTI_SESSION_LONG_STRIDE:
+            date_time = _safe_session_datetime(
+                report_bytes[offset + 4],
+                report_bytes[offset + 5],
+                report_bytes[offset + 6],
+                report_bytes[offset + 7],
+            )
 
-        sessions.append(SessionInfo(
-            session_id=session_id if session_id > 0 else 1,
-            user_id=user_id if user_id > 0 else 1,
-            record_count=record_count,
-            stored_duration_seconds=duration_seconds,
-            timestamp=date_time,
-            raw_samples=raw_samples,
-        ))
-        return sessions
-
-    # Case 2: 0xF0 / 0x7D Multi-Session Index Table
-    if report_bytes[0] in _INDEX_TABLE_HEADERS:
-        total_sessions = report_bytes[2]
-        if total_sessions == 0:
-            return sessions
-
-        offset = 3
-        session_index = 1
-        stride = (
-            MULTI_SESSION_LONG_STRIDE
-            if (len(report_bytes) - 3) >= (total_sessions * MULTI_SESSION_LONG_STRIDE)
-            else MULTI_SESSION_SHORT_STRIDE
-        )
-        while offset + 4 <= len(report_bytes) and session_index <= max(1, total_sessions):
-            user_id = report_bytes[offset]
-            session_id = report_bytes[offset + 1] if report_bytes[offset + 1] > 0 else session_index
-            record_count = (report_bytes[offset + 2] << 8) | report_bytes[offset + 3]
-
-            date_time = None
-            if offset + MULTI_SESSION_LONG_STRIDE <= len(report_bytes) and stride >= MULTI_SESSION_LONG_STRIDE:
-                year = YEAR_BASE + report_bytes[offset + 4] if report_bytes[offset + 4] < 100 else FALLBACK_YEAR
-                month = max(1, min(12, report_bytes[offset + 5]))
-                day = max(1, min(31, report_bytes[offset + 6]))
-                hour = min(23, report_bytes[offset + 7])
-                try:
-                    date_time = datetime(year, month, day, hour, 0, 0)
-                except Exception:
-                    date_time = None
-
-            if (user_id != 0 or session_id != 0 or record_count != 0) and record_count > 0:
-                sessions.append(SessionInfo(
-                    session_id=session_id,
-                    user_id=user_id if user_id > 0 else 1,
-                    record_count=record_count,
-                    timestamp=date_time
-                ))
-            offset += stride
-            session_index += 1
+        if (user_id != 0 or session_id != 0 or record_count != 0) and record_count > 0:
+            sessions.append(SessionInfo(
+                session_id=session_id,
+                user_id=user_id if user_id > 0 else 1,
+                record_count=record_count,
+                timestamp=date_time,
+            ))
+        offset += stride
+        session_index += 1
 
     return sessions
+
+
+def parse_session_index_table(report_bytes: bytes) -> List[SessionInfo]:
+    """Parses a 0x9C / 0xA5 storage index report or 0xEC segment metadata report into SessionInfo objects."""
+    if len(report_bytes) < SESSION_INDEX_MIN_LENGTH:
+        return []
+    if report_bytes[0] == ResponseHeader.SESSION_INDEX:
+        return _parse_ec_session_report(report_bytes)
+    if report_bytes[0] in _INDEX_TABLE_HEADERS:
+        return _parse_multi_session_table(report_bytes)
+    return []
 
 
 def parse_user_id_descriptor(report_bytes: bytes) -> int:

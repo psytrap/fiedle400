@@ -3,6 +3,7 @@
 import queue
 import threading
 import time
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import List, Optional, Dict, Any, Union, Callable
 
@@ -102,6 +103,23 @@ class DeviceDisconnectedError(ConnectionError):
 
 class DownloadCancelledError(Exception):
     """The caller cancelled an active session download."""
+
+
+@dataclass
+class _SessionTransferState:
+    """Mutable per-session state carried across Auto-mode page windows."""
+    session_info: SessionInfo
+    base_timestamp: datetime
+    target_records: int
+    records: List[Dict[str, Any]] = field(default_factory=list)
+    block_spo2_packets: List[DecodedPacket] = field(default_factory=list)
+    block_heart_rate_packets: List[DecodedPacket] = field(default_factory=list)
+    last_block_spo2: Optional[int] = None
+    last_block_heart_rate: Optional[int] = None
+    total_packets: int = 0
+    total_sequence_gaps: int = 0
+    corrupt_frames: int = 0
+    flash_sentinel_hit: bool = False
 
 
 class SerialDeviceEngine:
@@ -281,16 +299,8 @@ class SerialDeviceEngine:
                 self._sleep(IDLE_READ_SLEEP)
         return None
 
-    def wait_for_eb_stream(self, target_count: int = 10, max_timeout: float = 10.0, debug: Union[bool, int] = 0) -> int:
-        """Enables periodic streaming (0x9B) and listens until target_count (default 10) 0xEB messages have been reported before starting other communication."""
-        stream_command = Commands.query_data_stream()
-        if int(debug) >= 1:
-            print(f"[DEBUG OUT] Serial Engine Enable Periodic Telemetry (0x9B): {stream_command[:16].hex()}")
-            print(f"[DEBUG OUT] Waiting for {target_count} 0xEB live stream messages before starting communication...")
-
-        self._write_report(stream_command, "Enable Telemetry (0x9B)")
-        self._sleep(COMMAND_PACE_SECONDS)
-
+    def _await_eb_count(self, target_count: int, max_timeout: float, debug: Union[bool, int] = 0) -> int:
+        """Reads live stream packets until `target_count` 0xEB events arrive, timeout expires, or stream is empty."""
         eb_count = 0
         start_time = time.time()
         empty_count = 0
@@ -301,30 +311,27 @@ class SerialDeviceEngine:
                 empty_count += 1
                 if empty_count > EB_STREAM_EMPTY_LIMIT:  # Exit early if device/mock returns no packets
                     break
-            else:
-                empty_count = 0
-                for event in events:
-                    if event.packet_type == "LIVE_STREAM" or (
-                        event.raw_payload and event.raw_payload[0] == ResponseHeader.LIVE_STREAM
-                    ):
-                        eb_count += 1
-                        if eb_count >= target_count:
-                            break
-            if not events:
                 # T-084: only back off when there was nothing to read -- sleeping unconditionally
                 # here throttles draining below the device's burst rate and risks overflowing the
                 # kernel's inbound HID report queue (silent report loss) on a busy stream.
                 self._sleep(IDLE_READ_SLEEP)
+                continue
+
+            empty_count = 0
+            for event in events:
+                if event.packet_type == "LIVE_STREAM" or (
+                    event.raw_payload and event.raw_payload[0] == ResponseHeader.LIVE_STREAM
+                ):
+                    eb_count += 1
+                    if eb_count >= target_count:
+                        break
 
         if int(debug) >= 1:
             print(f"[DEBUG IN] Received {eb_count}/{target_count} 0xEB stream messages (elapsed: {time.time() - start_time:.2f}s).")
+        return eb_count
 
-        # Turn off periodic messages after target_count 0xEB messages arrived
-        stop_command = Commands.stop_data_stream()
-        if int(debug) >= 1:
-            print(f"[DEBUG OUT] Serial Engine Disable Periodic Telemetry (0x9B Stop): {stop_command[:16].hex()}")
-        self._write_report(stop_command, "Disable Telemetry (0x9B Stop)")
-
+    def _drain_residual_eb_reports(self, debug: Union[bool, int] = 0) -> int:
+        """Drains residual 0xEB reports until quiet; keeps any first non-stream report in `self.buffer`."""
         # Drain residual stream reports until none came for 200 ms (T-112: it used to stop after
         # two empty polls, about 5 ms). A non-stream report ends the drain and is kept in the
         # buffer for the next read (T-112: it used to be cleared right after).
@@ -336,22 +343,197 @@ class SerialDeviceEngine:
             time.time() - drain_start < EB_DRAIN_MAX_SECONDS
         ):
             report = self._dequeue_report()
-            if report:
-                if report[0] == ResponseHeader.LIVE_STREAM or (
-                    len(report) >= 3 and report[2] == ResponseHeader.LIVE_STREAM
-                ):
-                    drained_reports += 1
-                    last_message_time = time.time()
-                else:
-                    self.buffer.write(report)
-                    break
-            else:
+            if not report:
                 self._sleep(IDLE_READ_SLEEP)
+                continue
+            if report[0] == ResponseHeader.LIVE_STREAM or (
+                len(report) >= 3 and report[2] == ResponseHeader.LIVE_STREAM
+            ):
+                drained_reports += 1
+                last_message_time = time.time()
+            else:
+                self.buffer.write(report)
+                break
 
         if int(debug) >= 1:
             print(f"[DEBUG IN] Drained {drained_reports} residual HID reports.")
+        return drained_reports
 
+    def wait_for_eb_stream(self, target_count: int = 10, max_timeout: float = 10.0, debug: Union[bool, int] = 0) -> int:
+        """Enables periodic streaming (0x9B) and listens until target_count (default 10) 0xEB messages have been reported before starting other communication."""
+        stream_command = Commands.query_data_stream()
+        if int(debug) >= 1:
+            print(f"[DEBUG OUT] Serial Engine Enable Periodic Telemetry (0x9B): {stream_command[:16].hex()}")
+            print(f"[DEBUG OUT] Waiting for {target_count} 0xEB live stream messages before starting communication...")
+
+        self._write_report(stream_command, "Enable Telemetry (0x9B)")
+        self._sleep(COMMAND_PACE_SECONDS)
+
+        eb_count = self._await_eb_count(target_count, max_timeout, debug=debug)
+
+        # Turn off periodic messages after target_count 0xEB messages arrived
+        stop_command = Commands.stop_data_stream()
+        if int(debug) >= 1:
+            print(f"[DEBUG OUT] Serial Engine Disable Periodic Telemetry (0x9B Stop): {stop_command[:16].hex()}")
+        self._write_report(stop_command, "Disable Telemetry (0x9B Stop)")
+
+        self._drain_residual_eb_reports(debug=debug)
         return eb_count
+
+    def _send_segment_ack(self, debug: Union[bool, int] = 0) -> None:
+        ack_command = Commands.segment_ack()
+        if int(debug) >= 1:
+            print(f"[DEBUG OUT] Serial Engine Non-Destructive Segment Ack (0x9D 0x02): {ack_command[:16].hex()}")
+        self._write_report(ack_command, "Segment Ack (0x9D 0x02)")
+        self._sleep(COMMAND_PACE_SECONDS)
+
+    @staticmethod
+    def _flush_block_buffers(transfer: _SessionTransferState) -> None:
+        if not transfer.block_spo2_packets and not transfer.block_heart_rate_packets:
+            return
+
+        pair_count = max(len(transfer.block_spo2_packets), len(transfer.block_heart_rate_packets))
+        for i in range(pair_count):
+            spo2_event = transfer.block_spo2_packets[i] if i < len(transfer.block_spo2_packets) else None
+            heart_rate_event = transfer.block_heart_rate_packets[i] if i < len(transfer.block_heart_rate_packets) else None
+
+            flags = spo2_event.status_text if spo2_event else (heart_rate_event.status_text if heart_rate_event else "ok")
+            is_probe_out = "probe-out" in flags or "searching" in flags
+
+            if is_probe_out:
+                spo2_value = None
+                heart_rate_value = None
+            else:
+                spo2_value = spo2_event.spo2 if (spo2_event and spo2_event.spo2 is not None) else transfer.last_block_spo2
+                heart_rate_value = (
+                    heart_rate_event.heart_rate
+                    if (heart_rate_event and heart_rate_event.heart_rate is not None)
+                    else transfer.last_block_heart_rate
+                )
+                if spo2_value is not None:
+                    transfer.last_block_spo2 = spo2_value
+                if heart_rate_value is not None:
+                    transfer.last_block_heart_rate = heart_rate_value
+
+            block_id = spo2_event.block_id if spo2_event else (heart_rate_event.block_id if heart_rate_event else 1)
+            sequence = spo2_event.sequence if spo2_event else (heart_rate_event.sequence if heart_rate_event else 0)
+
+            transfer.records.append({
+                "session_id": transfer.session_info.session_id,
+                "user_id": transfer.session_info.user_id,
+                "block_id": block_id,
+                "sequence": sequence,
+                "timestamp": (transfer.base_timestamp + timedelta(seconds=len(transfer.records))).isoformat(),
+                "spo2": spo2_value,
+                "heart_rate": heart_rate_value,
+                "flags": flags,
+            })
+            if len(transfer.records) >= transfer.target_records:
+                break
+        transfer.block_spo2_packets.clear()
+        transfer.block_heart_rate_packets.clear()
+
+    def _dispatch_page_event(self, transfer: _SessionTransferState, event: DecodedPacket) -> bool:
+        """Applies one decoded packet during a stored-page read; returns True if page data arrived."""
+        if event.sequence_gap:
+            transfer.total_sequence_gaps += 1
+        if event.packet_type == "FLASH_SENTINEL":
+            transfer.flash_sentinel_hit = True
+            return False
+        if event.packet_type == "CORRUPT_FRAME":
+            transfer.corrupt_frames += 1
+            return True
+        if event.packet_type != "STORED_BLOCK":
+            return False
+
+        transfer.total_packets += 1
+        if event.spo2 is not None and event.heart_rate is not None:
+            self._flush_block_buffers(transfer)
+            is_probe_out = "probe-out" in event.status_text or "searching" in event.status_text
+            transfer.records.append({
+                "session_id": transfer.session_info.session_id,
+                "user_id": transfer.session_info.user_id,
+                "block_id": event.block_id,
+                "sequence": event.sequence,
+                "timestamp": (transfer.base_timestamp + timedelta(seconds=len(transfer.records))).isoformat(),
+                "spo2": None if is_probe_out else event.spo2,
+                "heart_rate": None if is_probe_out else event.heart_rate,
+                "flags": event.status_text,
+            })
+        elif event.spo2 is not None:
+            transfer.block_spo2_packets.append(event)
+        elif event.heart_rate is not None:
+            transfer.block_heart_rate_packets.append(event)
+        elif event.invalid_sample:
+            target_list = (
+                transfer.block_spo2_packets
+                if event.block_id % 2 == 1
+                else transfer.block_heart_rate_packets
+            )
+            target_list.append(event)
+        return True
+
+    def _read_series_page(
+        self,
+        transfer: _SessionTransferState,
+        page_index: int,
+        data_type: int,
+        label: str,
+        target_buffer: List[DecodedPacket],
+        debug: Union[bool, int] = 0,
+    ) -> bool:
+        """Requests one SpO2 or Pulse page window and drains frames until quiet, complete, or timed out."""
+        command = Commands.session_page(
+            data_type,
+            transfer.session_info.session_id,
+            page_index,
+            transfer.session_info.user_id,
+        )
+        if int(debug) >= 1:
+            print(f"[DEBUG OUT] Serial Engine {label} Page #{page_index}: {command[:16].hex()}")
+        self._write_report(command, f"Request {label} Page #{page_index}")
+        self._sleep(COMMAND_PACE_SECONDS)
+
+        page_start = time.time()
+        last_packet_time = time.time()
+        series_received = False
+        retries = 0
+
+        while True:
+            now = time.time()
+            if not series_received and (now - page_start > PAGE_FIRST_REPLY_TIMEOUT):
+                if retries < PAGE_MAX_RETRIES and not self._is_mock:
+                    retries += 1
+                    page_start = now
+                    if int(debug) >= 1:
+                        print(f"[DEBUG OUT] Retrying {label} Page #{page_index} (attempt {retries + 1})")
+                    self._write_report(command, f"Retry {label} Page #{page_index}")
+                else:
+                    break
+            if series_received and (now - last_packet_time > PAGE_QUIET_END_SECONDS):
+                break
+            if len(transfer.records) >= transfer.target_records or len(target_buffer) >= transfer.target_records:
+                break
+            if now - page_start > PAGE_REPLY_MAX_SECONDS:
+                break
+
+            events = self.read_packets(transfer.base_timestamp, debug=debug)
+            if not events:
+                # T-084: only back off when nothing came back -- an unconditional sleep here
+                # caps drain rate below the device's burst rate during a long transfer, which
+                # risks the kernel's inbound HID report queue overflowing (silent report loss,
+                # seen as CORRUPT_FRAME/sequence gaps downstream).
+                self._sleep(IDLE_READ_SLEEP)
+                continue
+
+            for event in events:
+                if self._dispatch_page_event(transfer, event):
+                    series_received = True
+                    last_packet_time = time.time()
+                if transfer.flash_sentinel_hit:
+                    return series_received
+
+        return series_received
 
     def download_session(
         self,
@@ -392,146 +574,16 @@ class SerialDeviceEngine:
 
         SerialPacketDetector.reset_decoder_state()
 
-        session_records = []
-        total_packets = 0
-        total_sequence_gaps = 0
-        corrupt_frames = 0
         target_records = (
             session_info.record_count
             if session_info.record_count > 0
             else (duration_seconds if duration_seconds > 0 else DEFAULT_FALLBACK_RECORDS)
         )
-
-        last_block_spo2: Optional[int] = None
-        last_block_heart_rate:   Optional[int] = None
-
-        block_spo2_packets = []
-        block_heart_rate_packets = []
-
-        def flush_block_buffers():
-            nonlocal last_block_spo2, last_block_heart_rate
-            if not block_spo2_packets and not block_heart_rate_packets:
-                return
-
-            pair_count = max(len(block_spo2_packets), len(block_heart_rate_packets))
-            for i in range(pair_count):
-                spo2_event = block_spo2_packets[i] if i < len(block_spo2_packets) else None
-                heart_rate_event = block_heart_rate_packets[i] if i < len(block_heart_rate_packets) else None
-
-                flags = spo2_event.status_text if spo2_event else (heart_rate_event.status_text if heart_rate_event else "ok")
-                is_probe_out = "probe-out" in flags or "searching" in flags
-
-                if is_probe_out:
-                    spo2_value = None
-                    heart_rate_value = None
-                else:
-                    spo2_value = spo2_event.spo2 if (spo2_event and spo2_event.spo2 is not None) else last_block_spo2
-                    heart_rate_value = heart_rate_event.heart_rate if (heart_rate_event and heart_rate_event.heart_rate is not None) else last_block_heart_rate
-
-                    if spo2_value is not None: last_block_spo2 = spo2_value
-                    if heart_rate_value is not None: last_block_heart_rate = heart_rate_value
-
-                block_id = spo2_event.block_id if spo2_event else (heart_rate_event.block_id if heart_rate_event else 1)
-                sequence = spo2_event.sequence if spo2_event else (heart_rate_event.sequence if heart_rate_event else 0)
-
-                session_records.append({
-                    "session_id": session_id,
-                    "user_id": session_info.user_id,
-                    "block_id": block_id,
-                    "sequence": sequence,
-                    "timestamp": (base_timestamp + timedelta(seconds=len(session_records))).isoformat(),
-                    "spo2": spo2_value,
-                    "heart_rate": heart_rate_value,
-                    "flags": flags,
-                })
-                if len(session_records) >= target_records:
-                    break
-            block_spo2_packets.clear()
-            block_heart_rate_packets.clear()
-
-        def send_segment_ack():
-            ack_command = Commands.segment_ack()
-            if int(debug) >= 1:
-                print(f"[DEBUG OUT] Serial Engine Non-Destructive Segment Ack (0x9D 0x02): {ack_command[:16].hex()}")
-            self._write_report(ack_command, "Segment Ack (0x9D 0x02)")
-            self._sleep(COMMAND_PACE_SECONDS)
-
-        def read_series_page(data_type: int, label: str, target_buffer: List[DecodedPacket]) -> bool:
-            nonlocal total_packets, total_sequence_gaps, corrupt_frames, flash_sentinel_hit
-            command = Commands.session_page(data_type, session_id, page_index, session_info.user_id)
-            if int(debug) >= 1:
-                print(f"[DEBUG OUT] Serial Engine {label} Page #{page_index}: {command[:16].hex()}")
-            self._write_report(command, f"Request {label} Page #{page_index}")
-            self._sleep(COMMAND_PACE_SECONDS)
-
-            page_start = time.time()
-            last_packet_time = time.time()
-            series_received = False
-            retries = 0
-
-            while True:
-                now = time.time()
-                if not series_received and (now - page_start > PAGE_FIRST_REPLY_TIMEOUT):
-                    if retries < PAGE_MAX_RETRIES and not self._is_mock:
-                        retries += 1
-                        page_start = now
-                        if int(debug) >= 1:
-                            print(f"[DEBUG OUT] Retrying {label} Page #{page_index} (attempt {retries + 1})")
-                        self._write_report(command, f"Retry {label} Page #{page_index}")
-                    else:
-                        break
-                if series_received and (now - last_packet_time > PAGE_QUIET_END_SECONDS):
-                    break
-                if len(session_records) >= target_records or len(target_buffer) >= target_records:
-                    break
-                if now - page_start > PAGE_REPLY_MAX_SECONDS:
-                    break
-
-                events = self.read_packets(base_timestamp, debug=debug)
-                if events:
-                    for event in events:
-                        if event.sequence_gap:
-                            total_sequence_gaps += 1
-                        if event.packet_type == "FLASH_SENTINEL":
-                            flash_sentinel_hit = True
-                            break
-                        if event.packet_type == "CORRUPT_FRAME":
-                            corrupt_frames += 1
-                            series_received = True
-                            last_packet_time = time.time()
-                        if event.packet_type == "STORED_BLOCK":
-                            series_received = True
-                            last_packet_time = time.time()
-                            total_packets += 1
-                            if event.spo2 is not None and event.heart_rate is not None:
-                                flush_block_buffers()
-                                is_probe_out = "probe-out" in event.status_text or "searching" in event.status_text
-                                session_records.append({
-                                    "session_id": session_id,
-                                    "user_id": session_info.user_id,
-                                    "block_id": event.block_id,
-                                    "sequence": event.sequence,
-                                    "timestamp": (base_timestamp + timedelta(seconds=len(session_records))).isoformat(),
-                                    "spo2": None if is_probe_out else event.spo2,
-                                    "heart_rate": None if is_probe_out else event.heart_rate,
-                                    "flags": event.status_text,
-                                })
-                            elif event.spo2 is not None:
-                                block_spo2_packets.append(event)
-                            elif event.heart_rate is not None:
-                                block_heart_rate_packets.append(event)
-                            elif event.invalid_sample:
-                                (block_spo2_packets if event.block_id % 2 == 1 else block_heart_rate_packets).append(event)
-                if flash_sentinel_hit:
-                    break
-                if not events:
-                    # T-084: only back off when nothing came back -- an unconditional sleep here
-                    # caps drain rate below the device's burst rate during a long transfer, which
-                    # risks the kernel's inbound HID report queue overflowing (silent report loss,
-                    # seen as CORRUPT_FRAME/sequence gaps downstream).
-                    self._sleep(IDLE_READ_SLEEP)
-
-            return series_received
+        transfer = _SessionTransferState(
+            session_info=session_info,
+            base_timestamp=base_timestamp,
+            target_records=target_records,
+        )
 
         # The "page" argument of a 0x9D 0x04 read is the sample offset at which the reply starts
         # (RELEASE_PLAN.md T6): each request continues where the records so far end. One record
@@ -540,68 +592,122 @@ class SerialDeviceEngine:
         dropped_before = self.buffer.dropped_bytes
         last_reported_progress = -1
         for _window in range(MAX_DOWNLOAD_WINDOWS):
-            if len(session_records) >= target_records:
+            if len(transfer.records) >= transfer.target_records:
                 break
             if cancel_check is not None and cancel_check():
-                send_segment_ack()
+                self._send_segment_ack(debug=debug)
                 raise DownloadCancelledError("Download cancelled by user.")
-            page_index = len(session_records)
-            records_before = len(session_records)
+            page_index = len(transfer.records)
+            records_before = len(transfer.records)
             SerialPacketDetector.reset_decoder_state()
 
-            flash_sentinel_hit = False
-            page_received_packets = read_series_page(SERIES_SPO2, "SpO2", block_spo2_packets)
+            transfer.flash_sentinel_hit = False
+            page_received_packets = self._read_series_page(
+                transfer, page_index, SERIES_SPO2, "SpO2", transfer.block_spo2_packets, debug=debug
+            )
 
-            if flash_sentinel_hit:
-                flush_block_buffers()
+            if transfer.flash_sentinel_hit:
+                self._flush_block_buffers(transfer)
                 break
 
             # Query Pulse page (unless mock has already satisfied target or dual frame)
-            if not self._is_mock or (len(session_records) < target_records and not block_spo2_packets):
-                if read_series_page(SERIES_PULSE, "Pulse", block_heart_rate_packets):
+            if not self._is_mock or (len(transfer.records) < transfer.target_records and not transfer.block_spo2_packets):
+                if self._read_series_page(
+                    transfer, page_index, SERIES_PULSE, "Pulse", transfer.block_heart_rate_packets, debug=debug
+                ):
                     page_received_packets = True
 
-            flush_block_buffers()
+            self._flush_block_buffers(transfer)
 
-            if on_progress is not None and (page_received_packets or len(session_records) > records_before):
-                current_progress = min(len(session_records), target_records)
-                on_progress(current_progress, target_records)
+            if on_progress is not None and (page_received_packets or len(transfer.records) > records_before):
+                current_progress = min(len(transfer.records), transfer.target_records)
+                on_progress(current_progress, transfer.target_records)
                 last_reported_progress = current_progress
             if cancel_check is not None and cancel_check():
-                send_segment_ack()
+                self._send_segment_ack(debug=debug)
                 raise DownloadCancelledError("Download cancelled by user.")
 
             if not int(debug) >= 1 and page_received_packets:
-                print(f"\r[Serial Engine] Downloaded {total_packets} pkts for Session #{session_id} ({len(session_records)}/{target_records} records)...", end="", flush=True)
+                print(f"\r[Serial Engine] Downloaded {transfer.total_packets} pkts for Session #{session_id} ({len(transfer.records)}/{transfer.target_records} records)...", end="", flush=True)
 
-            if flash_sentinel_hit or not page_received_packets or len(session_records) >= target_records:
+            if transfer.flash_sentinel_hit or not page_received_packets or len(transfer.records) >= transfer.target_records:
                 break
-            if len(session_records) == records_before:
+            if len(transfer.records) == records_before:
                 break
 
-        flush_block_buffers()
+        self._flush_block_buffers(transfer)
         if on_progress is not None:
-            current_progress = min(len(session_records), target_records)
+            current_progress = min(len(transfer.records), transfer.target_records)
             if current_progress != last_reported_progress:
-                on_progress(current_progress, target_records)
+                on_progress(current_progress, transfer.target_records)
 
         # Step 3: Non-destructive segment acknowledgment (0x9D 0x02 0x7F 0x7F 0x7F 0x00 0x00 0x00 0x1C)
-        send_segment_ack()
+        self._send_segment_ack(debug=debug)
 
-        print(f"\nSession #{session_id} download complete ({len(session_records)} records, {total_packets} packets, {total_sequence_gaps} sequence gaps).")
+        print(f"\nSession #{session_id} download complete ({len(transfer.records)} records, {transfer.total_packets} packets, {transfer.total_sequence_gaps} sequence gaps).")
         dropped = self.buffer.dropped_bytes - dropped_before
         if dropped:
             warning = (f"the receive buffer overflowed during recording #{session_id} ({dropped:,} bytes dropped); "
                        f"some samples are missing. Download it again.")
             print(f"WARNING: {warning}")
             self.download_warnings.append(warning)
-        if corrupt_frames:
-            warning = (f"{corrupt_frames} stored frame(s) failed their checksum and were dropped; "
+        if transfer.corrupt_frames:
+            warning = (f"{transfer.corrupt_frames} stored frame(s) failed their checksum and were dropped; "
                        f"Session #{session_id} is missing those samples and its SpO2 and pulse values may be misaligned "
                        f"from that point on. Download it again.")
             print(f"WARNING: {warning}")
             self.download_warnings.append(warning)
-        return session_records
+        return transfer.records
+
+    def _query_model_descriptor(self, info: DeviceInfo) -> None:
+        """Queries 0x81 for firmware version (0x81 reply) or hardware model descriptor (0xF1 reply)."""
+        self._write_report(Commands.build_hid(Opcode.MODEL_QUERY, MODEL_QUERY_ARGS), "Model query (0x81)")
+        self._sleep(INFO_QUERY_PACE_SECONDS)
+        firmware_report = self._dequeue_report()
+        if not firmware_report:
+            return
+        if firmware_report[0] == ResponseHeader.FIRMWARE_VERSION:
+            firmware_info = Parsers.parse_device_info(firmware_report)
+            if firmware_info.firmware_version:
+                info.firmware_version = firmware_info.firmware_version
+        elif firmware_report[0] == ResponseHeader.MODEL_DESCRIPTOR:
+            # The real device answers 0x81 with the hardware model descriptor (e.g. "50F"), not a firmware version.
+            # 8 model bytes only (PROTOCOL.md 0xF1 reply: `F1` + 8 bytes + checksum) -- [1:10] used to
+            # include the checksum byte too, invisible with "50F" (its checksum filters out as non-alnum)
+            # but leaking an extra alnum character for other model strings (found via the serial emulator).
+            model = firmware_report[1:9].decode("ascii", errors="ignore").strip()
+            info.hardware_id = "".join(char for char in model if char.isalnum() or char in "-_ ").strip() or None
+
+    def _query_serial_and_profile(self, info: DeviceInfo, debug: Union[bool, int] = 0) -> None:
+        """Queries 0x8E and reads up to SERIAL_PROFILE_READ_ATTEMPTS direct F1/FE replies."""
+        # T-089: NOT migrated to wait_for_packet(). The detector's SERIAL_PROFILE branch only
+        # fires on `header == 0x8E` (detector.py:detect_and_decode_stream), but the real reply's
+        # first byte is 0xF1 or 0xFE -- which the DEVICE_INFO branch above it (`header in (0x81,
+        # 0xFE, 0xF1, 0xF0)`) catches first and parses with parse_device_info(), which never
+        # extracts user_profile. So the 16-byte detector path cannot reach parse_serial() for
+        # this reply at all; the two paths are not equivalent. Confirmed by a real test
+        # regression (lost User Profile String) when this was tried. Stays a direct read.
+        # T-112: late replies to the earlier steps are flushed first, and only F1/FE reports
+        # are parsed, so a late AD/81 reply cannot overwrite the serial number.
+        self._flush_before_command(debug=debug)
+        self._write_report(
+            Commands.build_hid(Opcode.DEVICE_INFO, SERIAL_PROFILE_QUERY_ARGS),
+            "Serial / profile query (0x8E)",
+        )
+        self._sleep(INFO_QUERY_PACE_SECONDS)
+        serial_from_reply = profile_from_reply = None
+        for _ in range(SERIAL_PROFILE_READ_ATTEMPTS):
+            serial_report = self._dequeue_report()
+            if serial_report and serial_report[0] in (ResponseHeader.MODEL_DESCRIPTOR, ResponseHeader.USER_PROFILE):
+                serial_number, user_profile = Parsers.parse_serial(serial_report)
+                # The first answer wins; a later report is a late reply to something else.
+                serial_from_reply = serial_from_reply or serial_number
+                profile_from_reply = profile_from_reply or user_profile
+        if serial_from_reply:
+            info.serial_number = serial_from_reply
+        if profile_from_reply:
+            info.user_profile = profile_from_reply
+        self._sleep(COMMAND_PACE_SECONDS)
 
     def read_device_info(self, debug: Union[bool, int] = 0) -> Dict[str, Any]:
         """Queries and returns device hardware, firmware, RTC clock, user profile, and geometry info."""
@@ -634,51 +740,11 @@ class SerialDeviceEngine:
             if parsed_info.serial_number:
                 info.serial_number = parsed_info.serial_number
 
-        # Step 4: Query 0x81 (Firmware Version Query)
-        self._write_report(Commands.build_hid(Opcode.MODEL_QUERY, MODEL_QUERY_ARGS), "Model query (0x81)")
-        self._sleep(INFO_QUERY_PACE_SECONDS)
-        firmware_report = self._dequeue_report()
-        if firmware_report and firmware_report[0] == ResponseHeader.FIRMWARE_VERSION:
-            firmware_info = Parsers.parse_device_info(firmware_report)
-            if firmware_info.firmware_version:
-                info.firmware_version = firmware_info.firmware_version
-        elif firmware_report and firmware_report[0] == ResponseHeader.MODEL_DESCRIPTOR:
-            # The real device answers 0x81 with the hardware model descriptor (e.g. "50F"), not a firmware version.
-            # 8 model bytes only (PROTOCOL.md 0xF1 reply: `F1` + 8 bytes + checksum) -- [1:10] used to
-            # include the checksum byte too, invisible with "50F" (its checksum filters out as non-alnum)
-            # but leaking an extra alnum character for other model strings (found via the serial emulator).
-            model = firmware_report[1:9].decode("ascii", errors="ignore").strip()
-            info.hardware_id = "".join(char for char in model if char.isalnum() or char in "-_ ").strip() or None
+        # Step 4: Query 0x81 (Firmware Version / Hardware Model Descriptor Query)
+        self._query_model_descriptor(info)
 
         # Step 5: Query 0x8E (Serial Number / User Profile Query)
-        # T-089: NOT migrated to wait_for_packet(). The detector's SERIAL_PROFILE branch only
-        # fires on `header == 0x8E` (detector.py:detect_and_decode_stream), but the real reply's
-        # first byte is 0xF1 or 0xFE -- which the DEVICE_INFO branch above it (`header in (0x81,
-        # 0xFE, 0xF1, 0xF0)`) catches first and parses with parse_device_info(), which never
-        # extracts user_profile. So the 16-byte detector path cannot reach parse_serial() for
-        # this reply at all; the two paths are not equivalent. Confirmed by a real test
-        # regression (lost User Profile String) when this was tried. Stays a direct read.
-        # T-112: late replies to the earlier steps are flushed first, and only F1/FE reports
-        # are parsed, so a late AD/81 reply cannot overwrite the serial number.
-        self._flush_before_command(debug=debug)
-        self._write_report(
-            Commands.build_hid(Opcode.DEVICE_INFO, SERIAL_PROFILE_QUERY_ARGS),
-            "Serial / profile query (0x8E)",
-        )
-        self._sleep(INFO_QUERY_PACE_SECONDS)
-        serial_from_reply = profile_from_reply = None
-        for _ in range(SERIAL_PROFILE_READ_ATTEMPTS):
-            serial_report = self._dequeue_report()
-            if serial_report and serial_report[0] in (ResponseHeader.MODEL_DESCRIPTOR, ResponseHeader.USER_PROFILE):
-                serial_number, user_profile = Parsers.parse_serial(serial_report)
-                # The first answer wins; a later report is a late reply to something else.
-                serial_from_reply = serial_from_reply or serial_number
-                profile_from_reply = profile_from_reply or user_profile
-        if serial_from_reply:
-            info.serial_number = serial_from_reply
-        if profile_from_reply:
-            info.user_profile = profile_from_reply
-        self._sleep(COMMAND_PACE_SECONDS)
+        self._query_serial_and_profile(info, debug=debug)
 
         # Step 6: Query 0x9E (Extended Storage Architecture Query)
         # T-089: migrated onto wait_for_packet() -- Parsers.parse_geometry() only ever reads
@@ -796,6 +862,31 @@ class SerialDeviceEngine:
 
     MAX_CONSECUTIVE_STALLS = 20  # T-094: give up only after this many *consecutive* no-progress resumes
 
+    @staticmethod
+    def _consume_manual_batch(
+        reply: int,
+        got: List[bytes],
+        values: List[int],
+        pending: Dict[int, List[int]],
+    ) -> bool:
+        """Applies one round of Manual-mode subframes against `values` and out-of-order cache `pending`."""
+        progressed = False
+        for frame in (frame for frame in got if frame[0] == reply):
+            expected = len(values) // manual.SAMPLES_PER_SUBFRAME
+            sequence = manual.subframe_sequence(frame)
+            if sequence == expected:
+                values.extend(manual.decode_subframe(frame))
+                progressed = True
+            elif sequence > expected and sequence not in pending:
+                pending[sequence] = manual.decode_subframe(frame)
+            # seq < expected: a stale repeat of a subframe we already have -- nothing to do.
+        expected = len(values) // manual.SAMPLES_PER_SUBFRAME
+        while expected in pending:
+            values.extend(pending.pop(expected))
+            progressed = True
+            expected = len(values) // manual.SAMPLES_PER_SUBFRAME
+        return progressed
+
     def _manual_series(
         self,
         opcode: int,
@@ -832,6 +923,7 @@ class SerialDeviceEngine:
         self._write_report(manual.series_request(opcode), f"Manual series (0x{opcode:02X})")
         consecutive_stalls = 0
         pending: Dict[int, List[int]] = {}  # subframe seq -> decoded values, received ahead of `expected`
+
         def enough(frames) -> bool:
             if cancel_check is not None and cancel_check():
                 return True
@@ -850,21 +942,7 @@ class SerialDeviceEngine:
             if cancel_check is not None and cancel_check():
                 self._write_report(manual.series_end(opcode), f"Manual series stop (0x{opcode:02X} 7F)")
                 raise DownloadCancelledError("Download cancelled by user.")
-            progressed = False
-            for frame in (frame for frame in got if frame[0] == reply):
-                expected = len(values) // manual.SAMPLES_PER_SUBFRAME
-                sequence = manual.subframe_sequence(frame)
-                if sequence == expected:
-                    values.extend(manual.decode_subframe(frame))
-                    progressed = True
-                elif sequence > expected and sequence not in pending:
-                    pending[sequence] = manual.decode_subframe(frame)
-                # seq < expected: a stale repeat of a subframe we already have -- nothing to do.
-            expected = len(values) // manual.SAMPLES_PER_SUBFRAME
-            while expected in pending:
-                values.extend(pending.pop(expected))
-                progressed = True
-                expected = len(values) // manual.SAMPLES_PER_SUBFRAME
+            progressed = self._consume_manual_batch(reply, got, values, pending)
             if progressed and on_progress is not None:
                 on_progress(min(len(values), samples), samples)
             if len(values) >= samples:

@@ -15,7 +15,7 @@ import re
 import struct
 import warnings
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .protocol.models import HEART_RATE_MAX, SPO2_MAX, SPO2_MIN_STORED
 
@@ -210,6 +210,71 @@ def pad_records(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
+def _resolve_spo2_start_fields(
+    records: List[Dict[str, Any]],
+    start_date_time: Optional[datetime],
+) -> Tuple[int, int, int, int, int, int]:
+    """Return the 6 header datetime uint32s (year, month, day, hour, minute, second).
+
+    Clockless recordings (e.g. PO-250) store (0, 0, 0) for year/month/day to match
+    SpO2.exe / OSCAR.
+    """
+    elapsed_start: Optional[int] = None
+    if start_date_time is None:
+        if records and records[0].get("timestamp"):
+            start_date_time = parse_record_datetime(records[0]["timestamp"])
+            if start_date_time is None:
+                elapsed_start = parse_elapsed_seconds(records[0]["timestamp"])
+        if start_date_time is None and elapsed_start is None:
+            start_date_time = datetime.now()
+
+    if start_date_time is not None:
+        return (
+            start_date_time.year,
+            start_date_time.month,
+            start_date_time.day,
+            start_date_time.hour,
+            start_date_time.minute,
+            start_date_time.second,
+        )
+    assert elapsed_start is not None
+    return (
+        0,
+        0,
+        0,
+        (elapsed_start // 3600) % 24,
+        (elapsed_start % 3600) // 60,
+        elapsed_start % 60,
+    )
+
+
+def _pack_spo2_payload(
+    records: List[Dict[str, Any]],
+    positions: List[int],
+    sample_count: int,
+) -> bytearray:
+    """Pack 1 Hz [SpO2, Heart Rate] payload bytes with synchronized sentinel pairs."""
+    # Seconds with no record (a pause between sessions) stay probe-out.
+    payload = bytearray([SPO2_INVALID_SPO2, SPO2_INVALID_HEART_RATE] * sample_count)
+    for position, record in zip(positions, records):
+        spo2 = reading_value(record.get("spo2"), SPO2_MAX)
+        heart_rate = reading_value(record.get("heart_rate"), HEART_RATE_MAX)
+
+        # OSCAR's probe-out check is an AND of both sentinel bytes (T-004,
+        # SPO2_FORMAT.md §5.2): it never treats a single channel as probe-out
+        # on its own. If either channel is invalid, write the sentinel pair
+        # for both -- fiedle400's own output must never produce a record
+        # OSCAR would import as a literal (e.g. SpO2 127%) on one channel.
+        if spo2 is not None and heart_rate is not None:
+            payload[position * 2] = int(spo2)
+            payload[position * 2 + 1] = int(heart_rate)
+        else:
+            payload[position * 2] = SPO2_INVALID_SPO2
+            payload[position * 2 + 1] = SPO2_INVALID_HEART_RATE
+
+    return payload
+
+
 def build_spo2_binary(
     records: List[Dict[str, Any]],
     start_date_time: Optional[datetime] = None,
@@ -224,15 +289,7 @@ def build_spo2_binary(
         bytes: Complete binary .SpO2 file payload (1084-byte header + N * 2 bytes, where N
             covers the elapsed seconds, gaps between sessions included).
     """
-    elapsed_start: Optional[int] = None
-    if start_date_time is None:
-        if records and records[0].get("timestamp"):
-            start_date_time = parse_record_datetime(records[0]["timestamp"])
-            if start_date_time is None:
-                elapsed_start = parse_elapsed_seconds(records[0]["timestamp"])
-        if start_date_time is None and elapsed_start is None:
-            start_date_time = datetime.now()
-
+    header_fields = _resolve_spo2_start_fields(records, start_date_time)
     positions = _sample_positions(records)
     sample_count = positions[-1] + 1 if positions else 0
     header = bytearray(SPO2_HEADER_SIZE)
@@ -247,60 +304,9 @@ def build_spo2_binary(
     header[SPO2_OFFSET_PROTOCOL_TAG:SPO2_OFFSET_PROTOCOL_TAG + len(SPO2_TAG_BLE)] = SPO2_TAG_BLE
 
     # 0x0420: Datetime block and total 1 Hz sample count.
-    # Clockless recordings (e.g. PO-250) store (0, 0, 0) for year/month/day to match SpO2.exe / OSCAR.
-    if start_date_time is not None:
-        header_fields = (
-            start_date_time.year,
-            start_date_time.month,
-            start_date_time.day,
-            start_date_time.hour,
-            start_date_time.minute,
-            start_date_time.second,
-        )
-    else:
-        assert elapsed_start is not None
-        header_fields = (
-            0,
-            0,
-            0,
-            (elapsed_start // 3600) % 24,
-            (elapsed_start % 3600) // 60,
-            elapsed_start % 60,
-        )
-    struct.pack_into(
-        "<7I",
-        header,
-        SPO2_OFFSET_DATETIME,
-        *header_fields,
-        sample_count,
-    )
+    struct.pack_into("<7I", header, SPO2_OFFSET_DATETIME, *header_fields, sample_count)
 
-    # Payload: 2 bytes per second [SpO2 (uint8), Heart Rate (uint8)]
-    # Seconds with no record (a pause between sessions) stay probe-out.
-    payload = bytearray([SPO2_INVALID_SPO2, SPO2_INVALID_HEART_RATE] * sample_count)
-    for position, record in zip(positions, records):
-        spo2 = reading_value(record.get("spo2"), SPO2_MAX)
-        heart_rate = reading_value(record.get("heart_rate"), HEART_RATE_MAX)
-
-        # Check for valid physiological ranges
-        spo2_valid = spo2 is not None
-        heart_rate_valid = heart_rate is not None
-
-        # OSCAR's probe-out check is an AND of both sentinel bytes (T-004,
-        # SPO2_FORMAT.md §5.2): it never treats a single channel as probe-out
-        # on its own. If either channel is invalid, write the sentinel pair
-        # for both -- fiedle400's own output must never produce a record
-        # OSCAR would import as a literal (e.g. SpO2 127%) on one channel.
-        if spo2_valid and heart_rate_valid:
-            spo2_byte = int(spo2)
-            heart_rate_byte = int(heart_rate)
-        else:
-            spo2_byte = SPO2_INVALID_SPO2
-            heart_rate_byte = SPO2_INVALID_HEART_RATE
-
-        payload[position * 2] = spo2_byte
-        payload[position * 2 + 1] = heart_rate_byte
-
+    payload = _pack_spo2_payload(records, positions, sample_count)
     return bytes(header + payload)
 
 

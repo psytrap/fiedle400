@@ -339,29 +339,8 @@ class WizardApp:
                 self.toggle_session(int(item_id))
         return "break"
 
-    def apply_device_state(self, state: DeviceState, preserve_selection: bool = False) -> None:
-        """Render the main window (2.1) for the supplied DeviceState."""
+    def _build_device_panel(self, page, state: DeviceState) -> None:
         ttk = self._ttk
-        self._pending_scan_state = None
-        self.state = state
-        available_ids = {session.session_id for session in state.sessions}
-        if preserve_selection:
-            self.checked_sessions = {session_id for session_id in self.checked_sessions if session_id in available_ids}
-        else:
-            self.checked_sessions = set(available_ids) if state.connected else set()
-
-        self.progress_bar = None
-        self._progress_session_label = None
-        self._progress_percent_label = None
-        self._progress_detail_label = None
-        self.scan_button = None
-
-        page = self._reset_page(min_width=680)
-
-        top = ttk.Frame(page)
-        top.pack(fill="x", pady=(0, 10))
-        ttk.Label(top, text=TITLE, style="Heading.TLabel").pack(side="left")
-
         device_box = ttk.LabelFrame(page, text="Device", padding=(10, 6))
         device_box.pack(fill="x")
         device_box.columnconfigure(3, weight=1)
@@ -415,6 +394,8 @@ class WizardApp:
                 justify="left",
             ).grid(row=4, column=0, columnspan=5, sticky="w", pady=(6, 0))
 
+    def _build_recordings_tree(self, page, state: DeviceState) -> None:
+        ttk = self._ttk
         recordings_box = ttk.LabelFrame(page, text="Recordings", padding=(10, 8))
         recordings_box.pack(fill="both", expand=True, pady=(10, 0))
 
@@ -460,6 +441,8 @@ class WizardApp:
                 ).pack(anchor="w", pady=(6, 0))
         self.tree.pack(fill="both", expand=True)
 
+    def _build_action_footer(self, page, state: DeviceState) -> None:
+        ttk = self._ttk
         footer = ttk.Frame(page)
         footer.pack(side="bottom", fill="x", pady=(12, 0))
 
@@ -512,6 +495,32 @@ class WizardApp:
         ttk.Button(row_three, text="Quit", command=self._on_close).pack(side="right")
         ttk.Button(row_three, text="About", command=self.open_about_dialog).pack(side="right", padx=(0, 8))
 
+    def apply_device_state(self, state: DeviceState, preserve_selection: bool = False) -> None:
+        """Render the main window (2.1) for the supplied DeviceState."""
+        ttk = self._ttk
+        self._pending_scan_state = None
+        self.state = state
+        available_ids = {session.session_id for session in state.sessions}
+        if preserve_selection:
+            self.checked_sessions = {session_id for session_id in self.checked_sessions if session_id in available_ids}
+        else:
+            self.checked_sessions = set(available_ids) if state.connected else set()
+
+        self.progress_bar = None
+        self._progress_session_label = None
+        self._progress_percent_label = None
+        self._progress_detail_label = None
+        self.scan_button = None
+
+        page = self._reset_page(min_width=680)
+
+        top = ttk.Frame(page)
+        top.pack(fill="x", pady=(0, 10))
+        ttk.Label(top, text=TITLE, style="Heading.TLabel").pack(side="left")
+
+        self._build_device_panel(page, state)
+        self._build_recordings_tree(page, state)
+        self._build_action_footer(page, state)
         self._update_download_button()
 
     # --- screen 2.2 + 2.3 + 2.4: download ------------------------------------------
@@ -858,31 +867,15 @@ class WizardApp:
             parent=self.root,
         )
 
-    def open_completed_dialog(
+    def _build_completed_dialog_body(
         self,
-        title: str,
+        dialog,
         heading: str,
         filename: str,
         show_browser_checkbox: bool,
-        saved_path: Optional[str] = None,
-        warning_text: str = "",
-        on_close: Optional[Callable[[], None]] = None,
-    ) -> None:
-        """Open the modal completion dialog with an optional unchecked browser checkbox."""
+        warning_text: str,
+    ):
         ttk = self._ttk
-        self._modal_open = True
-
-        dialog = self._tkinter.Toplevel(self.root)
-        dialog.title(title)
-        dialog.resizable(False, False)
-        if self.root.winfo_viewable():
-            dialog.transient(self.root)
-            try:
-                dialog.grab_set()
-            except self._tkinter.TclError:
-                pass
-        self.completed_dialog = dialog
-
         frame = ttk.Frame(dialog, padding=(16, 14, 18, 12))
         frame.pack(fill="both", expand=True)
 
@@ -928,28 +921,68 @@ class WizardApp:
             ).grid(row=next_row, column=1, sticky="w", pady=(0, 12))
             next_row += 1
 
+        return frame, next_row
+
+    def _close_completed_dialog(
+        self,
+        dialog,
+        saved_path: Optional[str],
+        on_close: Optional[Callable[[], None]],
+        allow_open: bool,
+    ) -> None:
+        should_open = (
+            allow_open
+            and self.open_browser_var is not None
+            and bool(self.open_browser_var.get())
+            and bool(saved_path)
+        )
+        dialog.destroy()
+        self.open_browser_var = None
+        self.completed_dialog = None
+        self._modal_open = False
+        if should_open and saved_path:
+            self.controller.open_in_browser(saved_path)
+        if self._pending_scan_state is not None:
+            self._apply_pending_scan_state()
+        elif on_close is not None:
+            on_close()
+
+    def open_completed_dialog(
+        self,
+        title: str,
+        heading: str,
+        filename: str,
+        show_browser_checkbox: bool,
+        saved_path: Optional[str] = None,
+        warning_text: str = "",
+        on_close: Optional[Callable[[], None]] = None,
+    ) -> None:
+        """Open the modal completion dialog with an optional unchecked browser checkbox."""
+        ttk = self._ttk
+        self._modal_open = True
+
+        dialog = self._tkinter.Toplevel(self.root)
+        dialog.title(title)
+        dialog.resizable(False, False)
+        if self.root.winfo_viewable():
+            dialog.transient(self.root)
+            try:
+                dialog.grab_set()
+            except self._tkinter.TclError:
+                pass
+        self.completed_dialog = dialog
+
+        frame, next_row = self._build_completed_dialog_body(
+            dialog, heading, filename, show_browser_checkbox, warning_text
+        )
+
         closed = {"done": False}
 
         def close_dialog(allow_open: bool = False) -> None:
             if closed["done"]:
                 return
             closed["done"] = True
-            should_open = (
-                allow_open
-                and self.open_browser_var is not None
-                and bool(self.open_browser_var.get())
-                and bool(saved_path)
-            )
-            dialog.destroy()
-            self.open_browser_var = None
-            self.completed_dialog = None
-            self._modal_open = False
-            if should_open and saved_path:
-                self.controller.open_in_browser(saved_path)
-            if self._pending_scan_state is not None:
-                self._apply_pending_scan_state()
-            elif on_close is not None:
-                on_close()
+            self._close_completed_dialog(dialog, saved_path, on_close, allow_open)
 
         ok_button = ttk.Button(frame, text="OK", width=10, command=lambda: close_dialog(allow_open=True))
         ok_button.grid(row=next_row, column=0, columnspan=2)
