@@ -2,7 +2,7 @@
 
 Notable user-facing changes for `fiedle400` (beta `0.x`). Protocol details live in [docs/PROTOCOL.md](docs/PROTOCOL.md) and release gates in [docs/RELEASE_PLAN.md](docs/RELEASE_PLAN.md).
 
-## 0.6.1 (Unreleased)
+## 0.6.2 (Unreleased)
 
 ### Added
 - Desktop `tkinter` GUI wizard (`fiedle400` with no arguments) with live connection polling, session selection, Save As dialog, optional browser open, `.spo2` to `.html` conversion, clock sync, local username, and PO-400 erase.
@@ -23,6 +23,7 @@ Notable user-facing changes for `fiedle400` (beta `0.x`). Protocol details live 
 - HTML viewer min/max overflow on recordings longer than ~35 hours.
 - Global `-d`/`-b`/`-v` flag ordering before or after subcommands.
 - Windows Tk teardown race in GUI tests.
+- Fail-closed HID descriptor fallback (`D-03` erase safety), multi-VID `--device` selection, `0xED 0x04` checksum-before-mutation, split `0xFF 0xFF` terminator decode, wizard handle close/cancel/refresh/modal-scan bugs, and Linux `install.sh` `FIEDLE400_BIN` override.
 
 ### Removed
 - Interactive terminal (TUI) wizard (`--tui`/`--gui`), `read-time`, `detect`, and `download -a`/`--all`/`--debug`.
