@@ -7,7 +7,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from fiedle400 import spo2_viewer  # noqa: E402
+from fiedle400.viewer import spo2_viewer  # noqa: E402
 
 
 class TestBuildViewerHtml(unittest.TestCase):

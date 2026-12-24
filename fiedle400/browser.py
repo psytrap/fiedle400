@@ -164,7 +164,7 @@ def viewer_temporary_directory(saved_path: str) -> str:
 
 def open_spo2_viewer(records: list, saved_path: str, username: str | None = None) -> None:
     """Build a temporary HTML viewer page for `records`, open it, and delete it afterward."""
-    from fiedle400 import spo2_viewer
+    from fiedle400.viewer import spo2_viewer
     html = spo2_viewer.build_viewer_html(records, username=username)
     viewer_directory = viewer_temporary_directory(saved_path)
     os.makedirs(viewer_directory, exist_ok=True)

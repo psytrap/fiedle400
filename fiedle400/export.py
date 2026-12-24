@@ -423,7 +423,8 @@ def export_records(
     # Build the whole content first: an error then leaves an existing file as it was, not
     # emptied (T-115 #5).
     if clean_format == "html":
-        from fiedle400 import spo2_viewer  # imports this module, so not at the top
+        # spo2_viewer imports this module, so import lazily here.
+        from fiedle400.viewer import spo2_viewer
         if username is not None:
             content = spo2_viewer.build_viewer_html(records, username=username).encode("utf-8")
         else:

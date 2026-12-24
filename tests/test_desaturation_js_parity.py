@@ -20,7 +20,8 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import make_desat_probe  # noqa: E402
 
-from fiedle400 import desaturation, spo2_viewer  # noqa: E402
+from fiedle400 import desaturation  # noqa: E402
+from fiedle400.viewer import spo2_viewer  # noqa: E402
 
 BEGIN, END = "// BEGIN desaturation-port", "// END desaturation-port"
 

@@ -27,7 +27,7 @@ flowchart TD
         EXP["export.py (.html | .spo2 | .csv | .json)"]
         REC["recording.py (read .spo2)"]
         DESAT["desaturation.py"]
-        VIEW["spo2_viewer.py (self-contained HTML + inline JS)"]
+        VIEW["viewer/ (spo2_viewer.py + .html/.js, inlined self-contained HTML)"]
     end
 
     GUI --> WIZ
@@ -56,7 +56,7 @@ flowchart TD
 | **Protocol** | `protocol/` | Stateless command builders, checksums, decoders (Auto, `manual.py`, `cms50f37.py`) | No I/O or device state |
 | **Engine** | `engine/` | Stateful conversations (`SerialDeviceEngine`, `Cms50F37Engine`), framing (`SerialPacketDetector`), buffer | `clear` allowed **only** on PO-400 (`28E9:028A`); never run in tests |
 | **Compat shim** | `serial_engine.py` | Re-export of `engine` + `make_engine` | Deprecated; import `fiedle400.engine` in new code |
-| **Recording / Export / Viewer** | `recording.py`, `export.py`, `desaturation.py`, `spo2_viewer.py` | Stdlib-only `.html`/`.spo2`/`.csv`/`.json` I/O, desaturation analysis | Inline JS in `spo2_viewer.py` must match `desaturation.py` (`tests/test_desaturation_js_parity.py`); multi-session gaps sentinel-padded |
+| **Recording / Export / Viewer** | `recording.py`, `export.py`, `desaturation.py`, `viewer/` (`spo2_viewer.py`, `spo2_viewer.html`, `spo2_viewer.js`) | Stdlib-only `.html`/`.spo2`/`.csv`/`.json` I/O, desaturation analysis | `viewer/spo2_viewer.html` + `viewer/spo2_viewer.js` are inlined at export time into one self-contained HTML file; `viewer/spo2_viewer.js` must match `desaturation.py` (`tests/test_desaturation_js_parity.py`); multi-session gaps sentinel-padded |
 | **Config** | `config.py` | Settings path (`%APPDATA%\fiedle400` / `$XDG_CONFIG_HOME/fiedle400`) & working-directory precedence | Legacy `PO400_*` env vars and `po400` settings migration are intentional shims |
 
 ## 2. Device × Transport × Protocol Matrix

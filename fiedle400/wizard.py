@@ -22,10 +22,10 @@ from fiedle400 import (
     recording,
     serial_engine,
     serial_port,
-    spo2_viewer,
 )
 from fiedle400.hid_driver import PulsoxHidDevice
 from fiedle400.protocol.hardware import HID_USB_IDS
+from fiedle400.viewer import spo2_viewer
 
 NOT_REPORTED = "not reported by the device"
 STATUS_NOT_DETECTED = "Not detected — plug in USB and turn device on"

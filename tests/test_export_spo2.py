@@ -13,7 +13,7 @@ import warnings
 from datetime import datetime, timedelta
 from unittest import mock
 
-from fiedle400 import export, spo2_viewer
+from fiedle400 import export
 from fiedle400.export import (
     SPO2_CHANNEL_FLAG,
     SPO2_HEADER_SIZE,
@@ -27,6 +27,7 @@ from fiedle400.export import (
     pad_records,
 )
 from fiedle400.protocol import SessionInfo
+from fiedle400.viewer import spo2_viewer
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "capture_tools"))
 from decode_spo2 import parse_header, parse_samples  # noqa: E402

@@ -184,7 +184,8 @@ def command_view(args) -> int:
 
 def command_convert(args) -> int:
     """Handler for 'convert': write a standalone HTML viewer report for a recording."""
-    from fiedle400 import recording, spo2_viewer
+    from fiedle400 import recording
+    from fiedle400.viewer import spo2_viewer
     filepath = _resolve_recording_file(args.file)
     if not filepath:
         return 1

@@ -12,9 +12,9 @@ For layer contracts and routing see [ARCHITECTURE.md](ARCHITECTURE.md); for hard
 
 ## D-02: Self-Contained HTML + Inline JS Default Export
 
-- **Decision:** Default download/export output is a self-contained `.html` viewer with inline JavaScript ([spo2_viewer.py](../fiedle400/spo2_viewer.py)), with no `matplotlib` dependency and no external CDN assets.
-- **Why:** Removing `matplotlib` eliminated ~35 MB of frozen-binary bloat, and dropping CDNs ensures exported reports render offline and stay self-contained.
-- **Consequence:** Desaturation/pulse-event analysis logic lives in both Python ([desaturation.py](../fiedle400/desaturation.py)) and inline JS. Every behavioral change must keep both in lockstep and pass [test_desaturation_js_parity.py](../tests/test_desaturation_js_parity.py).
+- **Decision:** Default download/export output is a self-contained `.html` viewer with inline JavaScript ([viewer/spo2_viewer.py](../fiedle400/viewer/spo2_viewer.py)); HTML/CSS and JS source assets live in [viewer/spo2_viewer.html](../fiedle400/viewer/spo2_viewer.html) and [viewer/spo2_viewer.js](../fiedle400/viewer/spo2_viewer.js) and are inlined at export time into one self-contained HTML file, with no `matplotlib` dependency and no external CDN assets.
+- **Why:** Removing `matplotlib` eliminated ~35 MB of frozen-binary bloat, and dropping CDNs ensures exported reports render offline and stay self-contained. Keeping the HTML template and JS in standalone package assets improves editing, linting, and JS testing ergonomics while preserving single-file offline export.
+- **Consequence:** Desaturation/pulse-event analysis logic lives in both Python ([desaturation.py](../fiedle400/desaturation.py)) and [viewer/spo2_viewer.js](../fiedle400/viewer/spo2_viewer.js). Every behavioral change must keep both in lockstep and pass [test_desaturation_js_parity.py](../tests/test_desaturation_js_parity.py); package builds ([pyproject.toml](../pyproject.toml) and [fiedle400.spec](../fiedle400.spec)) must bundle both assets.
 
 ## D-03: Destructive Erase (`clear` / GUI Delete) Gated Strictly to PO-400 (`28E9:028A`)
 

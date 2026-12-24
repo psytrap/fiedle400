@@ -15,7 +15,10 @@ a = Analysis(
     ['fiedle400/cli.py'],
     pathex=[],
     binaries=hid_binaries,
-    datas=[],
+    datas=[
+        ('fiedle400/viewer/spo2_viewer.html', 'fiedle400/viewer'),
+        ('fiedle400/viewer/spo2_viewer.js', 'fiedle400/viewer'),
+    ],
     hiddenimports=[
         'fiedle400',
         'fiedle400.protocol',
@@ -27,7 +30,8 @@ a = Analysis(
         'fiedle400.console',
         'fiedle400.desaturation',
         'fiedle400.recording',
-        'fiedle400.spo2_viewer',
+        'fiedle400.viewer',
+        'fiedle400.viewer.spo2_viewer',
         'fiedle400.export',
         'fiedle400.browser',
         'fiedle400.device_helpers',

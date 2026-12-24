@@ -30,6 +30,9 @@ fiedle400 = "fiedle400.cli:main"
 [tool.setuptools.packages.find]
 include = ["fiedle400*"]
 
+[tool.setuptools.package-data]
+"fiedle400.viewer" = ["*.html", "*.js"]
+
 [tool.ruff]
 target-version = "py311"
 
