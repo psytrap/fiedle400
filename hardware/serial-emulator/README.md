@@ -147,11 +147,12 @@ for all three sketches (psytrap, 2026-11-04).
 
 With `serial-emulator-po300-long` flashed (release gate G12, `docs/RELEASE_PLAN.md`):
 `sessions` lists 22 recordings, and `download -d /dev/ttyACM0 -f csv -o long.csv` gets all
-112,471 records, with a warning for each 12 h recording that offsets past 16,383 s are untested
-on a real device. Expect it to take about a minute at 115200 baud (not measured on a board yet).
+112,471 records (the third offset byte past 16,383 s was confirmed on a real PO-400 in `P118`,
+2026-12-24). Expect it to take about a minute at 115200 baud (not measured on a board yet).
 The data is a formula of (recording, second) that `tests/hwsim.py` (`long_spo2`, `long_pulse`)
 computes the same way, so a CSV can be checked against it second by second. One reply holds at
-most 4,096 samples (`LONG_REPLY_SAMPLES`; the real device's limit is unknown), so each 12 h
+most 4,096 samples (`LONG_REPLY_SAMPLES`, kept chunked for Uno testing; a real PO-400 returned
+all 20,175 samples of a 5 h 36 min recording in one reply), so each 12 h
 series takes 11 replies and the offset passes 16,383 on the fifth.
 
 With `serial-emulator-po300-long-manual` flashed: `sessions` lists one Manual recording of

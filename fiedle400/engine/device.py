@@ -44,9 +44,6 @@ SET_TIME_REPLY_TIMEOUT = 0.5  # seconds to wait for the F3 reply to a clock-set 
 # runaway loop; it used to be 2 s from the request, which cut off a long reply mid-stream.
 PAGE_REPLY_MAX_SECONDS = 120.0
 
-# 9D 04 offsets past this were never seen on the wire (14 bits; T-112, commands.py).
-LARGEST_CAPTURED_OFFSET = 0x3FFF
-
 # T-088: tests that simulate a device at the OS/fd level (hwsim's HidrawSim, the fake `hid`
 # module) set this so no background reader thread starts underneath their single-threaded
 # fakes, even when they exercise real CLI code that asks for one. Deliberately not an env var:
@@ -410,7 +407,6 @@ class SerialDeviceEngine:
         # is one stored sample (T-075), so the offset is the record count. A reply that adds no record
         # (the end marker at offset == stored samples, or silence past it) ends the download.
         dropped_before = self.buffer.dropped_bytes
-        warned_long_offset = False
         last_reported_progress = -1
         for _window in range(4096):
             if len(session_records) >= target_records:
@@ -419,13 +415,6 @@ class SerialDeviceEngine:
                 send_segment_ack()
                 raise DownloadCancelledError("Download cancelled by user.")
             page_index = len(session_records)
-            if page_index > LARGEST_CAPTURED_OFFSET and not warned_long_offset:
-                warned_long_offset = True
-                warning = (f"recording #{session_id} is longer than {LARGEST_CAPTURED_OFFSET} s (4 h 33 min); "
-                           f"reading past that uses an offset byte never seen on the wire, so check that the "
-                           f"end of the recording is not a copy of its start.")
-                print(f"\nWARNING: {warning}")
-                self.download_warnings.append(warning)
             records_before = len(session_records)
             SerialPacketDetector.reset_decoder_state()
 

@@ -124,8 +124,8 @@ def probe_offsets(record, session_id: int, user_id: int, offsets: List[int], clo
 
 def parse_offsets(text: str) -> List[int]:
     output = [int(part) for part in text.split(",") if part.strip()]
-    if not output or any(not 0 <= offset < 1 << 14 for offset in output):
-        raise ValueError("offsets are comma separated integers in 0..16383")
+    if not output or any(not 0 <= offset < 1 << 21 for offset in output):
+        raise ValueError("offsets are comma separated integers in 0..2097151")
     return output
 
 

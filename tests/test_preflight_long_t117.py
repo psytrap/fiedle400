@@ -117,7 +117,7 @@ class Po400HidrawLongAuto(HidrawCase):
                                  [(entry, samples) for _, entry, _, samples in hwsim.LONG_SESSIONS])
                 self.assert_auto_records(records, hwsim.LONG_SESSIONS)
                 self.assert_framing_was_rough(device.framer)
-                self.assertEqual(len(engine.download_warnings), 2)  # the two 12 h recordings (G12 c)
+                self.assertEqual(engine.download_warnings, [])
 
 
 @unittest.skipUnless(PREFLIGHT, OPT_IN)

@@ -76,10 +76,10 @@ def build_session_page_command(data_type: int, session_id: int, page_index: int 
     Checksum Formula:
         sum(header[0:8]) % 128
 
-    `sub_top` (bits 14..20 of the sample offset) is 0 in every capture, where no offset passed
-    16383. Before T-112 it was always 0, so an offset past 16383 s (about 4 h 33 min) wrapped to
-    the start of the recording. It now continues the 7-bit little-endian packing every other
-    count on this device uses; that the device reads it this way is not confirmed.
+    `sub_top` (bits 14..20 of the sample offset) is confirmed on real PO-400 hardware (`P118`,
+    2026-12-24, Session #2 with 20,175 samples): offsets 16384..20175 on SpO2 and 16384, 20175
+    on Pulse returned exact `full[offset:]` data with no wrap-around. Before T-112 it was always
+    0, so an offset past 16383 s (about 4 h 33 min) wrapped to the start of the recording.
     """
     sub_low = page_index & 0x7F
     sub_high = (page_index >> 7) & 0x7F

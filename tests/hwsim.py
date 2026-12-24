@@ -512,12 +512,12 @@ def make_fake_hid_module(fake: FakeOximeter, style: str = "cython", present: boo
 # second) that the Arduino emulator computes the same way (hardware/serial-emulator/emulator.h,
 # `long_spo2` / `long_pulse`), so both can be checked against ``long_recording_values``.
 #
-# What is modelled on real behaviour (PROTOCOL.md 3.2, 3.5, tests/fixtures/probe.trace.json): a
-# 9D 04 read from offset k returns the series from sample k; one reply ends after
-# LONG_REPLY_SAMPLES samples or at the end of the data with the FF FF terminator; offset == stored
-# samples returns one frame of FF filler; beyond it nothing. What is assumed: the 7-bit third
-# offset byte (bits 14..20, never on the wire) and the reply length (no recording shows the
-# device's limit).
+# What is modelled on real behaviour (PROTOCOL.md 3.2, 3.5, tests/fixtures/probe.trace.json, and
+# P118 2026-12-24 Session #2 capture): a 9D 04 read from offset k returns the series from sample k;
+# offset == stored samples returns one frame of FF filler; the 7-bit third offset byte (bits
+# 14..20) is confirmed on a real PO-400 (offsets 16384..20175). On the real PO-400, offset 0
+# returned all 20,175 samples in a single reply; LONG_REPLY_SAMPLES = 600 is intentionally kept
+# smaller in SyntheticOximeter to force multi-window requests past 16,383.
 
 LONG_REPLY_SAMPLES = 600
 
@@ -630,13 +630,15 @@ def to_reports(stream: bytes) -> List[bytes]:
 
 
 class HidFramer:
-    """Packs reply packets into 64-byte reports the way the PO-400's USB HID side can (T-117).
+    """Synthetic worst-case parser stress framer for 64-byte HID reports (T-117).
 
-    psytrap, 2026-11-05: the reports carry 0xFF fill bytes out of step with the packets; a
-    packet does not start at offset 0, runs on into the next report, and one report can hold
-    two packets. So each reply starts after 0..63 fill bytes, fill runs of 1..`max_gap` bytes
-    sit between some packets (they can run across a report boundary too), and the last report
-    is filled up with 0xFF. Packets are never split by fill. Seeded, so a failure repeats."""
+    Real PO-400 hidraw captures (cli-exchange, probe, P118 po400-long) pack 0xED frames tightly
+    from byte 0 across 64-byte boundaries with zero inter-packet gaps and 0x00 trailing pad
+    (matching ``to_reports()``). This framer instead prepends 0..63 0xFF fill bytes, inserts random
+    fill runs of 1..``max_gap`` bytes between some packets (possibly crossing report boundaries),
+    and pads the final report with 0xFF to stress-test the stream detector in
+    ``test_preflight_long_t117.py``. Packets are never split by fill. Seeded, so a failure
+    repeats."""
 
     FILL = 0xFF
 

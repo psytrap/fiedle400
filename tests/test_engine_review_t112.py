@@ -105,12 +105,24 @@ class LongRecordingDownload(unittest.TestCase):
         self.assertEqual(offsets, list(range(0, 43200, hwsim.LONG_REPLY_SAMPLES)))
         self.assertIn(16800, offsets)  # past 16383: needs the third offset byte
 
-    def test_long_recordings_carry_the_untested_offset_warning(self):
+    def test_long_recordings_complete_without_untested_offset_warning(self):
         with hwsim.VirtualClock().patch(), quiet():
             engine = SerialDeviceEngine(hwsim.SyntheticOximeter())
             engine.download_all_sessions()
-        self.assertEqual(len(engine.download_warnings), 2)  # the two 12 h recordings
-        self.assertIn("longer than 16383 s", engine.download_warnings[0])
+        self.assertEqual(engine.download_warnings, [])
+
+    def test_single_reply_long_recording_matches_real_po400_framing(self):
+        device = hwsim.SyntheticOximeter(
+            sessions=((1, 2, (26, 12, 24, 4, 14, 13), 20175),),
+            reply_samples=20175,
+            framer=None,
+        )
+        with hwsim.VirtualClock().patch(), quiet():
+            engine = SerialDeviceEngine(device)
+            records = engine.download_all_sessions()
+        self.assertEqual(len(records), 20175)
+        self.assertEqual(device.offsets_read, [(2, 1, 0), (2, 2, 0)])
+        self.assertEqual(engine.download_warnings, [])
 
 
 class LongManualRecordingDownload(unittest.TestCase):

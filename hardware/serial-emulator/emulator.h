@@ -47,7 +47,7 @@ struct EmuModel {
 // that both agree second by second. A 9D 04 read from offset k sends the series from sample k,
 // at most LONG_REPLY_SAMPLES samples, then the FF FF terminator; offset == samples sends one
 // frame of FF filler, past it nothing (PROTOCOL.md 3.5). The offset's third byte (bits 14..20)
-// is read as fiedle400 sends it since T-112; a real device doing the same is not confirmed.
+// is confirmed on a real PO-400 (P118, 2026-12-24, Session #2, 20,175 samples).
 struct LongSession {
   uint8_t user, entry, start[6];  // start: YY MM DD hh mm ss
   uint32_t samples;
@@ -77,7 +77,7 @@ static const LongSession LONG_SESSIONS[] = {
   {1, 22, {26, 11, 7, 13, 40, 12}, 7200UL},
 };
 static const uint8_t LONG_SESSION_COUNT = sizeof(LONG_SESSIONS) / sizeof(LONG_SESSIONS[0]);
-static const uint32_t LONG_REPLY_SAMPLES = 4096;  // the real limit is unknown
+static const uint32_t LONG_REPLY_SAMPLES = 4096;  // kept chunked for Uno testing; real PO-400 sent >= 20,175 in one reply (P118)
 
 static uint8_t long_triangle(uint32_t step, uint8_t top) {
   step %= 2u * top;
