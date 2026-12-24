@@ -4,20 +4,43 @@ High-level architecture, layer contracts, device/protocol dispatch, and doc rout
 
 ```mermaid
 flowchart TD
-    GUI["wizard_gui.py (tkinter.ttk UI)"] --> WIZ["wizard.py (headless controller)"]
+    subgraph UI["Wizard UI"]
+        GUI["wizard_gui.py (tkinter.ttk)"]
+    end
 
-    WIZ --> HLP["device_helpers.py + browser.py + config.py"]
-    WIZ --> ENG["engine/ (SerialDeviceEngine | Cms50F37Engine, detector)"]
-    WIZ --> EXP["export.py (.html | .spo2 | .csv | .json)"]
-    WIZ --> REC["recording.py (read .spo2)"]
+    subgraph Shared["Controller & Shared Helpers"]
+        WIZ["wizard.py (headless controller)"]
+        HLP["device_helpers.py + browser.py + config.py"]
+    end
 
-    ENG --> PROTO["protocol/ (Auto, manual.py, cms50f37.py)"]
-    ENG --> HID["hid_driver.py (hidraw | hid)"]
-    ENG --> SER["serial_port.py (115200 baud + 0.3s probe)"]
+    subgraph Core["Engine & Stateless Wire Protocol"]
+        ENG["engine/ (SerialDeviceEngine | Cms50F37Engine, detector)"]
+        PROTO["protocol/ (Auto, manual.py, cms50f37.py)"]
+    end
 
-    EXP --> VIEW["spo2_viewer.py (self-contained HTML + inline JS)"]
+    subgraph IO["Transports"]
+        HID["hid_driver.py (hidraw | hid)"]
+        SER["serial_port.py (115200 baud + 0.3s probe)"]
+    end
+
+    subgraph Data["Export, Readback & Offline Viewer"]
+        EXP["export.py (.html | .spo2 | .csv | .json)"]
+        REC["recording.py (read .spo2)"]
+        DESAT["desaturation.py"]
+        VIEW["spo2_viewer.py (self-contained HTML + inline JS)"]
+    end
+
+    GUI --> WIZ
+    WIZ --> HLP
+    WIZ --> ENG
+    WIZ --> EXP
+    WIZ --> REC
+    ENG --> PROTO
+    ENG --> HID
+    ENG --> SER
+    EXP --> VIEW
     REC --> VIEW
-    EXP --> DESAT["desaturation.py"]
+    EXP --> DESAT
     DESAT -.->|JS parity test| VIEW
 ```
 
