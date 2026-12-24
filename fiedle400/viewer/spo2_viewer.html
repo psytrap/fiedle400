@@ -25,8 +25,8 @@
   #legend label { cursor: pointer; user-select: none; }
   #legend input[type=checkbox] { margin-right: 0.4em; }
   #printButton { font-size: 0.85em; margin-left: auto; cursor: pointer; }
-  #dropPercent, #minimumTime, #criteriaLevel, #maximumTimeFixed { width: 3.5em; }
-  #maximumTimeFixed { color: #999; background: #f5f5f5; }
+  #dropPercent, #minimumTime, #criteriaLevel, #maximumTimeFixed, #pulseMaximumTimeFixed { width: 3.5em; }
+  #maximumTimeFixed, #pulseMaximumTimeFixed { color: #999; background: #f5f5f5; }
   #pulseDropBpm, #pulseMinimumTime { width: 3.5em; }
   .parameterTable { border-collapse: collapse; margin: 0.4em 0; }
   .parameterTable td { padding: 1px 8px 1px 0; }
@@ -70,7 +70,7 @@
 <table id="pulseParametersTable" class="parameterTable" style="font-size:0.85em">
   <tr><td colspan="2"><strong>Pulse-rate event</strong></td></tr>
   <tr><td>fall of at least</td><td><input type="number" id="pulseDropBpm" min="2" max="20" step="1"> bpm</td></tr>
-  <tr><td>over</td><td><input type="number" id="pulseMinimumTime" min="1" max="180" step="1"> - 180 s</td></tr>
+  <tr><td>over</td><td><input type="number" id="pulseMinimumTime" min="1" max="180" step="1"> - <input type="number" id="pulseMaximumTimeFixed" value="180" readonly title="Fixed by SpO2 Assistant, not adjustable (SPO2_FORMAT.md Sec7.3)"> s</td></tr>
 </table>
 </div>
 <script id="spo2-data" type="application/json">%%DATA%%</script>
