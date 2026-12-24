@@ -117,7 +117,7 @@ class TestDownloadDefaultFormat(unittest.TestCase):
 
     def test_default_is_one_html_file_with_the_records_and_no_spo2(self):
         folder, files = self._download([])
-        self.assertEqual(files, ["fiedle400_2026-10-01T220000_2026-10-01T220001.html"])
+        self.assertEqual(files, ["Alice_2026-10-01T220000_2026-10-01T220001.html"])
         with open(os.path.join(folder, files[0]), encoding="utf-8") as file:
             html = file.read()
         self.assertIn("2026-10-01T22:00:01", html)
@@ -125,7 +125,7 @@ class TestDownloadDefaultFormat(unittest.TestCase):
 
     def test_format_flag_still_writes_spo2(self):
         _, files = self._download(["-f", "spo2"])
-        self.assertEqual(files, ["fiedle400_2026-10-01T220000_2026-10-01T220001.spo2"])
+        self.assertEqual(files, ["Alice_2026-10-01T220000_2026-10-01T220001.spo2"])
 
 
 class TestProbeOutAlert(unittest.TestCase):

@@ -77,18 +77,37 @@ def build_viewer_html(records, username=None):
     clean_username = username.strip() if isinstance(username, str) else ""
     if clean_username:
         analysis["username"] = clean_username
-        escaped_username = html.escape(clean_username)
+        escaped_username = html.escape(clean_username, quote=True)
         tab_title = f"Recording - {escaped_username}"
-        heading_text = f"User: {escaped_username}"
+        username_attr = escaped_username
+        username_text = escaped_username
     else:
         tab_title = "fiedle400 recording"
-        heading_text = "fiedle400 recording"
+        username_attr = ""
+        username_text = "fiedle400 recording"
+    state = {
+        "version": 1,
+        "state": "original",
+        "frozen": False,
+        "user_name": clean_username,
+        "parameters": analysis["parameters"],
+        "pulse_parameters": analysis["pulse"]["parameters"],
+        "show": {
+            "spo2": True,
+            "heart_rate": True,
+            "desaturation_events": True,
+            "pulse_events": True,
+        },
+    }
     events_json = json.dumps(analysis).replace("<", "\\u003c")
+    state_json = json.dumps(state).replace("<", "\\u003c")
     html_template, viewer_script = _load_assets()
     return (
         html_template.replace("%%TAB_TITLE%%", tab_title)
-        .replace("%%HEADING%%", heading_text)
+        .replace("%%USERNAME_ATTR%%", username_attr)
+        .replace("%%USERNAME_TEXT%%", username_text)
         .replace("%%SCRIPT%%", viewer_script.rstrip("\n"))
         .replace("%%DATA%%", data_json)
         .replace("%%EVENTS%%", events_json)
+        .replace("%%STATE%%", state_json)
     )

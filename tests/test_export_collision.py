@@ -170,6 +170,62 @@ class TestExportCollision(unittest.TestCase):
             self.assertEqual(get_next_available_filename(base_path), second_postfix)
             self.assertEqual(get_next_available_filename(first_postfix), second_postfix)
 
+    def test_username_prefix_applies_to_all_export_formats_and_sanitizes(self):
+        self.assertEqual(export.sanitize_filename_prefix("Alice"), "Alice")
+        self.assertEqual(export.sanitize_filename_prefix(' Alice / Bob : *?"<>| '), "Alice_Bob")
+        self.assertEqual(export.sanitize_filename_prefix("   ...___   "), "fiedle400")
+        self.assertEqual(export.sanitize_filename_prefix(None), "fiedle400")
+
+        sessions = [
+            SessionInfo(session_id=1, user_id=1, record_count=120, timestamp=datetime(2026, 9, 6, 10, 5, 16)),
+        ]
+        clocked = [
+            {"timestamp": "2026-09-06T10:05:16", "spo2": 97, "heart_rate": 64},
+            {"timestamp": "2026-09-06T10:07:16", "spo2": 96, "heart_rate": 65},
+        ]
+        clockless = [{"timestamp": "00:00:00", "spo2": 97, "heart_rate": 64}]
+
+        for ext in ("html", "spo2", "csv", "json"):
+            self.assertEqual(
+                generate_iso_filename(sessions, extension=ext, username="Alice"),
+                f"Alice_2026-09-06T100516_2026-09-06T100716.{ext}",
+            )
+            self.assertEqual(
+                export.default_filename_for_records(clocked, extension=ext, username="Dr. Jane / Doe"),
+                f"Dr._Jane_Doe_2026-09-06T100516_2026-09-06T100716.{ext}",
+            )
+            self.assertEqual(
+                export.default_filename_for_records(clocked, extension=ext, username="   "),
+                f"fiedle400_2026-09-06T100516_2026-09-06T100716.{ext}",
+            )
+
+        class FixedDatetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return FIXED_NOW
+
+        with mock.patch("fiedle400.export.datetime", FixedDatetime):
+            self.assertEqual(
+                export.default_filename_for_records(clockless, extension="html", username="Alice"),
+                "Alice_download_2026-12-23T120000.html",
+            )
+            self.assertEqual(
+                export.default_filename_for_records(clockless, extension="spo2", username="Alice"),
+                "Alice_download_2026-12-23T120000.spo2",
+            )
+            with tempfile.TemporaryDirectory() as temporary_directory:
+                for ext in ("html", "spo2", "csv", "json"):
+                    saved_path = export.export_records(
+                        self.sample_records,
+                        format=ext,
+                        output_directory=temporary_directory,
+                        username="Alice",
+                    )
+                    self.assertEqual(
+                        os.path.basename(saved_path),
+                        f"Alice_all_sessions_{FIXED_TIMESTAMP}.{ext}",
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

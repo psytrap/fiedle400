@@ -255,11 +255,16 @@ def command_download(args) -> int:
         return 1
 
     export_format = args.format.lower()
+    username = config.get_username()
     if args.output:
         target_path = args.output
     else:
         target_directory = override_directory or config.resolve_workdir()
-        default_filename = export.default_filename_for_records(total_records, extension=export_format)
+        default_filename = export.default_filename_for_records(
+            total_records,
+            extension=export_format,
+            username=username,
+        )
         candidate = os.path.join(target_directory, default_filename) if target_directory else default_filename
         target_path = export.get_next_available_filename(os.path.abspath(candidate))
 
@@ -267,7 +272,7 @@ def command_download(args) -> int:
         total_records,
         output_filename=target_path,
         format=export_format,
-        username=config.get_username(),
+        username=username,
     )
     print(f"✅ Saved all session recordings to: {saved_path}")
     alert = device_helpers.probe_out_alert(total_records) if getattr(engine, "protocol", None) != "cms50f37" else None

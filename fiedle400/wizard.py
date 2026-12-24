@@ -296,7 +296,11 @@ class WizardController:
     ) -> tuple[str, str]:
         """Return (initialdir, initialfile) with upfront collision postfixing (P057)."""
         folder = self.default_open_directory()
-        filename = export.generate_iso_filename(selected_sessions, extension=extension)
+        filename = export.generate_iso_filename(
+            selected_sessions,
+            extension=extension,
+            username=self.get_username(),
+        )
         available_path = export.get_next_available_filename(os.path.join(folder, filename))
         return folder, os.path.basename(available_path)
 

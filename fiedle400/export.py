@@ -48,6 +48,15 @@ DEFAULT_FILENAME_COLLISION_LIMIT = 10000
 EXPORT_FORMATS = ("html", "spo2", "csv", "json")
 
 _ELAPSED_TIMESTAMP_RE = re.compile(r"^(\d{2,}):([0-5]\d):([0-5]\d)$")
+_UNSAFE_FILENAME_CHARS_RE = re.compile(r'[\\/:*?"<>|\s]+')
+
+
+def sanitize_filename_prefix(username: str | None) -> str:
+    """Return a filesystem-safe filename prefix for `username`, or 'fiedle400' if empty."""
+    if not isinstance(username, str):
+        return "fiedle400"
+    cleaned = _UNSAFE_FILENAME_CHARS_RE.sub("_", username.strip()).strip("_ .")
+    return cleaned or "fiedle400"
 
 
 def format_elapsed_timestamp(total_seconds: int) -> str:
@@ -310,17 +319,24 @@ def build_spo2_binary(
     return bytes(header + payload)
 
 
-def generate_iso_filename(selected_sessions: list[Any], extension: str = "spo2") -> str:
+def generate_iso_filename(
+    selected_sessions: list[Any],
+    extension: str = "spo2",
+    username: str | None = None,
+) -> str:
     """Generates a uniform filename with ISO start and end datetimes.
 
-    Format (clocked sessions): fiedle400_{start_iso}_{end_iso}.{ext}
-    Format (clockless sessions, e.g. PO-250): fiedle400_download_{now_iso}.{ext}
+    Format (clocked sessions): {prefix}_{start_iso}_{end_iso}.{ext}
+    Format (clockless sessions, e.g. PO-250): {prefix}_download_{now_iso}.{ext}
+    Exports with a non-empty `username` use the sanitized username as prefix;
+    empty or None usernames fall back to 'fiedle400'.
     """
     clean_extension = extension.lower().lstrip(".")
+    prefix = sanitize_filename_prefix(username)
     valid_starts = [session.timestamp for session in selected_sessions if session.timestamp]
     if not valid_starts:
         download_iso = datetime.now().strftime("%Y-%m-%dT%H%M%S")
-        return f"fiedle400_download_{download_iso}.{clean_extension}"
+        return f"{prefix}_download_{download_iso}.{clean_extension}"
 
     start_date_time = min(valid_starts)
     valid_ends = [
@@ -330,16 +346,21 @@ def generate_iso_filename(selected_sessions: list[Any], extension: str = "spo2")
     end_date_time = max(valid_ends)
     start_iso = start_date_time.strftime("%Y-%m-%dT%H%M%S")
     end_iso = end_date_time.strftime("%Y-%m-%dT%H%M%S")
-    return f"fiedle400_{start_iso}_{end_iso}.{clean_extension}"
+    return f"{prefix}_{start_iso}_{end_iso}.{clean_extension}"
 
 
-def default_filename_for_records(records: list[dict[str, Any]], extension: str = "html") -> str:
+def default_filename_for_records(
+    records: list[dict[str, Any]],
+    extension: str = "html",
+    username: str | None = None,
+) -> str:
     """Generate a default export filename directly from downloaded records.
 
-    Clocked records: fiedle400_{first_iso}_{last_iso}.{ext}
-    Clockless records (e.g. PO-250 elapsed HH:MM:SS): fiedle400_download_{now_iso}.{ext}
+    Clocked records: {prefix}_{first_iso}_{last_iso}.{ext}
+    Clockless records (e.g. PO-250 elapsed HH:MM:SS): {prefix}_download_{now_iso}.{ext}
     """
     clean_extension = extension.lower().lstrip(".")
+    prefix = sanitize_filename_prefix(username)
     timestamps = [
         parsed
         for record in records
@@ -347,10 +368,10 @@ def default_filename_for_records(records: list[dict[str, Any]], extension: str =
     ]
     if not timestamps:
         download_iso = datetime.now().strftime("%Y-%m-%dT%H%M%S")
-        return f"fiedle400_download_{download_iso}.{clean_extension}"
+        return f"{prefix}_download_{download_iso}.{clean_extension}"
     start_iso = min(timestamps).strftime("%Y-%m-%dT%H%M%S")
     end_iso = max(timestamps).strftime("%Y-%m-%dT%H%M%S")
-    return f"fiedle400_{start_iso}_{end_iso}.{clean_extension}"
+    return f"{prefix}_{start_iso}_{end_iso}.{clean_extension}"
 
 
 def get_next_available_filename(filepath: str, max_attempts: int = DEFAULT_FILENAME_COLLISION_LIMIT) -> str:
@@ -411,7 +432,8 @@ def export_records(
 
     if not output_filename:
         timestamp_text = datetime.now().strftime("%Y%m%d_%H%M%S")
-        candidate = f"fiedle400_all_sessions_{timestamp_text}.{clean_format}"
+        prefix = sanitize_filename_prefix(username)
+        candidate = f"{prefix}_all_sessions_{timestamp_text}.{clean_format}"
         if output_directory:
             candidate = os.path.join(output_directory, candidate)
         output_filename = get_next_available_filename(os.path.abspath(candidate))

@@ -5,10 +5,50 @@
   // desaturation.py's detect_events/summarize) whenever the event parameters below change,
   // so the page recomputes without a server round-trip (T-025).
   var analysis = JSON.parse(document.getElementById('spo2-events').textContent);
+  var initialState = {};
+  var stateElement = document.getElementById('spo2-state');
+  if (stateElement && stateElement.textContent) {
+    try { initialState = JSON.parse(stateElement.textContent) || {}; } catch (_error) { initialState = {}; }
+  }
+  var state = {
+    version: 1,
+    state: initialState.state || 'original',
+    frozen: Boolean(initialState.frozen),
+    user_name: typeof initialState.user_name === 'string'
+      ? initialState.user_name
+      : (typeof analysis.username === 'string' ? analysis.username : ''),
+    parameters: Object.assign({}, analysis.parameters, initialState.parameters || {}),
+    pulse_parameters: Object.assign({}, analysis.pulse.parameters, initialState.pulse_parameters || {}),
+    show: Object.assign(
+      { spo2: true, heart_rate: true, desaturation_events: true, pulse_events: true },
+      initialState.show || {}
+    ),
+  };
+
+  var userNameInput = document.getElementById('userNameInput');
+  var userNameStatic = document.getElementById('userNameStatic');
+  function syncUsername(rawName) {
+    var trimmed = String(rawName || '').trim();
+    state.user_name = trimmed;
+    document.title = trimmed ? ('Recording - ' + trimmed) : 'fiedle400 recording';
+    if (userNameStatic) userNameStatic.textContent = trimmed || 'fiedle400 recording';
+  }
+  if (userNameInput) {
+    userNameInput.value = state.user_name;
+    userNameInput.addEventListener('input', function (inputEvent) {
+      if (state.frozen) return;
+      syncUsername(inputEvent.target.value);
+    });
+  }
+  syncUsername(state.user_name);
+
   var meta = document.getElementById('meta');
   var recordCount = records.length;
   if (recordCount === 0) {
     meta.textContent = 'No records in this recording.';
+    if (state.frozen && document.body && document.body.classList) {
+      document.body.classList.add('frozen');
+    }
     return;
   }
   function formatTimestamp(timestamp) { return timestamp == null ? timestamp : String(timestamp).replace('T', ' '); }
@@ -140,7 +180,18 @@
   }
   // END desaturation-port
 
+  function renderFrozenParameters() {
+    var summaryElement = document.getElementById('frozenParametersSummary');
+    if (!summaryElement) return;
+    summaryElement.textContent =
+      'Analysis parameters \u2014 Desaturation: fall \u2265 ' + analysis.parameters.drop + '% over ' +
+      analysis.parameters.min_time + '\u2013' + analysis.parameters.max_time + ' s (severe < ' +
+      analysis.parameters.criteria + '%); Pulse-rate: fall \u2265 ' + analysis.pulse.parameters.drop +
+      ' bpm over ' + analysis.pulse.parameters.min_time + '\u2013' + analysis.pulse.parameters.max_time + ' s.';
+  }
+
   function recomputeEvents() {
+    if (state.frozen) return;
     var drop = parseFloat(document.getElementById('dropPercent').value);
     var minTime = parseInt(document.getElementById('minimumTime').value, 10);
     var criteria = parseFloat(document.getElementById('criteriaLevel').value);
@@ -151,10 +202,13 @@
     analysis.events = events;
     analysis.summary = summarizeEvents(spo2Series, events, criteria);
     analysis.parameters = { drop: drop, min_time: minTime, max_time: EVENT_MAX_TIME, criteria: criteria };
+    state.parameters = analysis.parameters;
+    renderFrozenParameters();
     stats(); render();
   }
 
   function recomputePulse() {
+    if (state.frozen) return;
     var drop = parseFloat(document.getElementById('pulseDropBpm').value);
     var minTime = parseInt(document.getElementById('pulseMinimumTime').value, 10);
     if (isNaN(drop) || drop < 2 || drop > 20) return;
@@ -165,8 +219,47 @@
       summary: summarizePulse(pulseSeries, events),
       parameters: { drop: drop, min_time: minTime, max_time: EVENT_MAX_TIME },
     };
+    state.pulse_parameters = analysis.pulse.parameters;
+    renderFrozenParameters();
     stats(); render();
   }
+
+  // Hydrate analysis parameters from #spo2-state; recompute only if they differ from #spo2-events.
+  if (
+    state.parameters.drop !== analysis.parameters.drop ||
+    state.parameters.min_time !== analysis.parameters.min_time ||
+    state.parameters.criteria !== analysis.parameters.criteria
+  ) {
+    var hydratedEvents = detectEvents(spo2Series, state.parameters.drop, state.parameters.min_time);
+    analysis.events = hydratedEvents;
+    analysis.summary = summarizeEvents(spo2Series, hydratedEvents, state.parameters.criteria);
+    analysis.parameters = {
+      drop: state.parameters.drop,
+      min_time: state.parameters.min_time,
+      max_time: EVENT_MAX_TIME,
+      criteria: state.parameters.criteria,
+    };
+  }
+  state.parameters = analysis.parameters;
+
+  if (
+    state.pulse_parameters.drop !== analysis.pulse.parameters.drop ||
+    state.pulse_parameters.min_time !== analysis.pulse.parameters.min_time
+  ) {
+    var hydratedPulseEvents = detectEvents(
+      pulseSeries, state.pulse_parameters.drop, state.pulse_parameters.min_time, PULSE_HIGH, PULSE_INVALID
+    );
+    analysis.pulse = {
+      events: hydratedPulseEvents,
+      summary: summarizePulse(pulseSeries, hydratedPulseEvents),
+      parameters: {
+        drop: state.pulse_parameters.drop,
+        min_time: state.pulse_parameters.min_time,
+        max_time: EVENT_MAX_TIME,
+      },
+    };
+  }
+  state.pulse_parameters = analysis.pulse.parameters;
 
   document.getElementById('dropPercent').value = analysis.parameters.drop;
   document.getElementById('minimumTime').value = analysis.parameters.min_time;
@@ -179,6 +272,7 @@
   ['pulseDropBpm', 'pulseMinimumTime'].forEach(function (id) {
     document.getElementById(id).addEventListener('input', recomputePulse);
   });
+  renderFrozenParameters();
 
   // Fixed ranges so different recordings are visually comparable, not
   // auto-scaled per file. SpO2 50-100% (below 50 is clamped, not expected
@@ -186,7 +280,17 @@
   // range covering rest through heavy exertion.
   var SPO2_LOW = 50, SPO2_HIGH = 100;
   var HEART_RATE_LOW = 30, HEART_RATE_HIGH = 220;
-  var show = { spo2: true, heart_rate: true, desaturation_events: true, pulse_events: true }; // per-channel and event-band switches (checkboxes in the legend)
+  var show = {
+    spo2: state.show.spo2 !== false,
+    heart_rate: state.show.heart_rate !== false,
+    desaturation_events: state.show.desaturation_events !== false,
+    pulse_events: state.show.pulse_events !== false,
+  };
+  state.show = show;
+  document.getElementById('showSpo2').checked = show.spo2;
+  document.getElementById('showHeartRate').checked = show.heart_rate;
+  document.getElementById('showDesaturationEvents').checked = show.desaturation_events;
+  document.getElementById('showPulseEvents').checked = show.pulse_events;
 
   var canvas = document.getElementById('chart');
   var context = canvas.getContext('2d');
@@ -362,6 +466,7 @@
   // Click-drag to zoom into a horizontal range; reset link restores the full view.
   var dragStartX = null, dragStartIndex = null;
   var selectionDiv = document.createElement('div');
+  selectionDiv.id = 'zoomSelection';
   selectionDiv.style.cssText = 'position:absolute;top:0;bottom:0;background:rgba(43,108,176,0.12);border-left:1px solid #2b6cb0;border-right:1px solid #2b6cb0;display:none;pointer-events:none;';
   document.getElementById('chartWrapper').appendChild(selectionDiv);
 
@@ -466,6 +571,156 @@
   document.getElementById('printButton').addEventListener('click', function () { window.print(); });
   window.addEventListener('beforeprint', render);
   window.addEventListener('afterprint', render);
+
+  // Clean HTML serialization & client-side save (Original / _edited / _report, P145).
+  function sanitizeFilenamePrefix(name) {
+    var cleaned = String(name || '').trim()
+      .replace(/[\\/:*?"<>|\s]+/g, '_')
+      .replace(/^[_ .]+|[_ .]+$/g, '');
+    return cleaned || 'fiedle400';
+  }
+
+  function pad2(number) { return (number < 10 ? '0' : '') + number; }
+
+  function recordingStartStamp() {
+    for (var i = 0; i < records.length; i++) {
+      var timestamp = records[i] && records[i].timestamp;
+      if (typeof timestamp === 'string') {
+        var match = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(timestamp.trim());
+        if (match) return match[1] + 'T' + match[2] + match[3] + match[4];
+      }
+    }
+    var now = new Date();
+    return now.getFullYear() + '-' + pad2(now.getMonth() + 1) + '-' + pad2(now.getDate()) +
+      'T' + pad2(now.getHours()) + pad2(now.getMinutes()) + pad2(now.getSeconds());
+  }
+
+  function suggestedFilename(frozen) {
+    return sanitizeFilenamePrefix(state.user_name) + '_' + recordingStartStamp() + (frozen ? '_report' : '_edited') + '.html';
+  }
+
+  function buildNextState(frozen) {
+    return {
+      version: 1,
+      state: frozen ? 'report' : 'edited',
+      frozen: Boolean(frozen),
+      user_name: state.user_name,
+      parameters: {
+        drop: analysis.parameters.drop,
+        min_time: analysis.parameters.min_time,
+        max_time: analysis.parameters.max_time,
+        criteria: analysis.parameters.criteria,
+      },
+      pulse_parameters: {
+        drop: analysis.pulse.parameters.drop,
+        min_time: analysis.pulse.parameters.min_time,
+        max_time: analysis.pulse.parameters.max_time,
+      },
+      show: {
+        spo2: Boolean(show.spo2),
+        heart_rate: Boolean(show.heart_rate),
+        desaturation_events: Boolean(show.desaturation_events),
+        pulse_events: Boolean(show.pulse_events),
+      },
+    };
+  }
+
+  function serializeDocument(frozen) {
+    var nextState = buildNextState(frozen);
+    var clone = document.documentElement.cloneNode(true);
+    var clonedBody = clone.querySelector('body');
+    if (clonedBody && clonedBody.classList) clonedBody.classList.remove('frozen');
+    var clonedTooltip = clone.querySelector('#tooltip');
+    if (clonedTooltip) {
+      clonedTooltip.innerHTML = '';
+      if (clonedTooltip.style) clonedTooltip.style.display = 'none';
+    }
+    var clonedStats = clone.querySelector('#stats');
+    if (clonedStats) clonedStats.innerHTML = '';
+    var clonedSelection = clone.querySelector('#zoomSelection');
+    if (clonedSelection && clonedSelection.parentNode) clonedSelection.parentNode.removeChild(clonedSelection);
+    var clonedReset = clone.querySelector('#resetZoom');
+    if (clonedReset && clonedReset.style) clonedReset.style.display = 'none';
+    var clonedMeta = clone.querySelector('#meta');
+    if (clonedMeta) clonedMeta.textContent = '';
+    var clonedFrozenSummary = clone.querySelector('#frozenParametersSummary');
+    if (clonedFrozenSummary) clonedFrozenSummary.textContent = '';
+    var clonedInput = clone.querySelector('#userNameInput');
+    if (clonedInput && typeof clonedInput.setAttribute === 'function') {
+      clonedInput.setAttribute('value', nextState.user_name);
+    }
+    var clonedStatic = clone.querySelector('#userNameStatic');
+    if (clonedStatic) clonedStatic.textContent = nextState.user_name || 'fiedle400 recording';
+    var clonedTitle = clone.querySelector('title');
+    if (clonedTitle) {
+      clonedTitle.textContent = nextState.user_name ? ('Recording - ' + nextState.user_name) : 'fiedle400 recording';
+    }
+    var clonedState = clone.querySelector('#spo2-state');
+    if (clonedState) {
+      clonedState.textContent = JSON.stringify(nextState).replace(/</g, '\\u003c');
+    }
+    return '<!doctype html>\n' + clone.outerHTML;
+  }
+
+  var lastSavedHandle = null;
+
+  function triggerBlobDownload(htmlText, filename) {
+    var blob = new Blob([htmlText], { type: 'text/html;charset=utf-8' });
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    if (document.body) document.body.appendChild(link);
+    if (typeof link.click === 'function') link.click();
+    if (link.parentNode) link.parentNode.removeChild(link);
+    if (typeof setTimeout === 'function') {
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    } else {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  function saveHtml(frozen) {
+    var htmlText = serializeDocument(frozen);
+    var filename = suggestedFilename(frozen);
+    if (typeof window.showSaveFilePicker === 'function') {
+      var pickerOptions = {
+        suggestedName: filename,
+        types: [{ description: 'HTML Viewer', accept: { 'text/html': ['.html'] } }],
+      };
+      if (lastSavedHandle) pickerOptions.startIn = lastSavedHandle;
+      return Promise.resolve()
+        .then(function () { return window.showSaveFilePicker(pickerOptions); })
+        .then(function (handle) {
+          lastSavedHandle = handle;
+          return handle.createWritable().then(function (writable) {
+            return writable.write(htmlText).then(function () {
+              return writable.close();
+            });
+          });
+        })
+        .catch(function (error) {
+          if (error && error.name === 'AbortError') return;
+          triggerBlobDownload(htmlText, filename);
+        });
+    }
+    triggerBlobDownload(htmlText, filename);
+    return Promise.resolve();
+  }
+
+  var saveEditedButton = document.getElementById('saveEditedButton');
+  if (saveEditedButton) saveEditedButton.addEventListener('click', function () { saveHtml(false); });
+  var saveReportButton = document.getElementById('saveReportButton');
+  if (saveReportButton) saveReportButton.addEventListener('click', function () { saveHtml(true); });
+
+  if (state.frozen) {
+    if (document.body && document.body.classList) document.body.classList.add('frozen');
+    if (userNameInput) userNameInput.disabled = true;
+    ['dropPercent', 'minimumTime', 'criteriaLevel', 'pulseDropBpm', 'pulseMinimumTime'].forEach(function (id) {
+      var input = document.getElementById(id);
+      if (input) input.disabled = true;
+    });
+  }
 
   stats();
   render();

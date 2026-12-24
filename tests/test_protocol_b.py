@@ -463,12 +463,12 @@ class TestClocklessPo250(Po250Case):
         self.assertEqual([record["heart_rate"] for record in records], [60, 61, 62])
 
     def test_cli_download_default_filename_uses_download_prefix(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, mock.patch("fiedle400.config.get_username", return_value="user"):
             exit_code, output = run_cli(["download", "-d", "/dev/ttyUSB0", "--workdir", directory])
             self.assertEqual(exit_code, 0, output)
             files = os.listdir(directory)
         self.assertEqual(len(files), 1)
-        self.assertTrue(files[0].startswith("fiedle400_download_"), files)
+        self.assertTrue(files[0].startswith("user_download_"), files)
         self.assertTrue(files[0].endswith(".html"), files)
 
 

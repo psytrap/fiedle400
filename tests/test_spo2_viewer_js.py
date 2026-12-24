@@ -28,17 +28,44 @@ var canvasHeight = options.canvasHeight || 420;
 var canvasLeft = options.canvasLeft !== undefined ? options.canvasLeft : 20;
 var canvasTop = options.canvasTop !== undefined ? options.canvasTop : 50;
 
+function makeClassList(initial) {
+  var set = {};
+  (initial || []).forEach(function (name) { set[name] = true; });
+  return {
+    add: function (name) { set[name] = true; },
+    remove: function (name) { delete set[name]; },
+    contains: function (name) { return Boolean(set[name]); },
+    list: function () { return Object.keys(set).sort(); }
+  };
+}
+
 function makeElement(id, extra) {
   var listeners = {};
+  var attrs = {};
   var el = Object.assign({
     id: id,
     textContent: '',
     innerHTML: '',
     value: '',
     checked: false,
+    disabled: false,
     style: {},
+    classList: makeClassList(),
     children: [],
-    appendChild: function (child) { this.children.push(child); return child; },
+    parentNode: null,
+    setAttribute: function (k, v) { attrs[k] = String(v); },
+    getAttribute: function (k) { return k in attrs ? attrs[k] : null; },
+    appendChild: function (child) {
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    },
+    removeChild: function (child) {
+      var idx = this.children.indexOf(child);
+      if (idx !== -1) this.children.splice(idx, 1);
+      child.parentNode = null;
+      return child;
+    },
     addEventListener: function (type, fn) {
       if (!listeners[type]) listeners[type] = [];
       listeners[type].push(fn);
@@ -126,6 +153,13 @@ var canvas = makeElement('chart', {
 var elements = {
   'spo2-data': makeElement('spo2-data', { textContent: spec.dataJson }),
   'spo2-events': makeElement('spo2-events', { textContent: spec.eventsJson }),
+  'spo2-state': makeElement('spo2-state', { textContent: spec.stateJson || '' }),
+  'userNameInput': makeElement('userNameInput'),
+  'userNameStatic': makeElement('userNameStatic'),
+  'stateBadge': makeElement('stateBadge', { textContent: 'Report (read-only)' }),
+  'saveEditedButton': makeElement('saveEditedButton'),
+  'saveReportButton': makeElement('saveReportButton'),
+  'frozenParametersSummary': makeElement('frozenParametersSummary'),
   'meta': makeElement('meta'),
   'chart': canvas,
   'chartWrapper': makeElement('chartWrapper'),
@@ -144,14 +178,92 @@ var elements = {
   'printButton': makeElement('printButton')
 };
 
+var bodyElement = makeElement('body');
+var savedDownloads = [];
+var pickerCalls = [];
+var blobStore = {};
+var blobCounter = 0;
+
+function StubBlob(parts, opts) {
+  this.text = (parts || []).join('');
+  this.type = (opts && opts.type) || '';
+}
+var StubURL = {
+  createObjectURL: function (blob) {
+    var key = 'blob:stub/' + (++blobCounter);
+    blobStore[key] = blob.text;
+    return key;
+  },
+  revokeObjectURL: function (url) { delete blobStore[url]; }
+};
+
 var createdElements = [];
 var document = {
+  title: '',
+  body: bodyElement,
+  documentElement: {
+    cloneNode: function () {
+      var cloneBody = makeElement('body', { classList: makeClassList(bodyElement.classList.list()) });
+      var cloneTitle = makeElement('title', { textContent: document.title });
+      var cloneTooltip = makeElement('tooltip', {
+        innerHTML: elements.tooltip.innerHTML,
+        style: Object.assign({}, elements.tooltip.style)
+      });
+      var cloneStats = makeElement('stats', { innerHTML: elements.stats.innerHTML });
+      var cloneSelectionWrapper = makeElement('chartWrapper');
+      var cloneSelection = makeElement('zoomSelection');
+      cloneSelectionWrapper.appendChild(cloneSelection);
+      var cloneReset = makeElement('resetZoom', { style: Object.assign({}, elements.resetZoom.style) });
+      var cloneMeta = makeElement('meta', { textContent: elements.meta.textContent });
+      var cloneFrozenSummary = makeElement('frozenParametersSummary', { textContent: elements.frozenParametersSummary.textContent });
+      var cloneInput = makeElement('userNameInput');
+      var cloneStatic = makeElement('userNameStatic', { textContent: elements.userNameStatic.textContent });
+      var cloneState = makeElement('spo2-state', { textContent: elements['spo2-state'].textContent });
+      var selectorMap = {
+        'body': cloneBody,
+        'title': cloneTitle,
+        '#tooltip': cloneTooltip,
+        '#stats': cloneStats,
+        '#zoomSelection': cloneSelection,
+        '#resetZoom': cloneReset,
+        '#meta': cloneMeta,
+        '#frozenParametersSummary': cloneFrozenSummary,
+        '#userNameInput': cloneInput,
+        '#userNameStatic': cloneStatic,
+        '#spo2-state': cloneState
+      };
+      return {
+        querySelector: function (selector) { return selectorMap[selector] || null; },
+        get outerHTML() {
+          var bodyClasses = cloneBody.classList.list().join(' ');
+          var inputVal = cloneInput.getAttribute('value');
+          return '<html><head><title>' + cloneTitle.textContent + '</title></head>' +
+            '<body class="' + bodyClasses + '">' +
+            '<input id="userNameInput" value="' + (inputVal === null ? '' : inputVal) + '">' +
+            '<span id="userNameStatic">' + cloneStatic.textContent + '</span>' +
+            '<div id="meta">' + cloneMeta.textContent + '</div>' +
+            '<div id="tooltip" style="display:' + cloneTooltip.style.display + '">' + cloneTooltip.innerHTML + '</div>' +
+            '<table id="stats">' + cloneStats.innerHTML + '</table>' +
+            (cloneSelectionWrapper.children.length ? '<div id="zoomSelection"></div>' : '') +
+            '<div id="frozenParametersSummary">' + cloneFrozenSummary.textContent + '</div>' +
+            '<script id="spo2-state" type="application/json">' + cloneState.textContent + '</script>' +
+            '</body></html>';
+        }
+      };
+    }
+  },
   getElementById: function (id) {
     if (!(id in elements)) throw new Error('Unexpected element id: ' + id);
     return elements[id];
   },
   createElement: function (tag) {
-    var el = makeElement('created:' + tag + ':' + createdElements.length);
+    var el = makeElement('created:' + tag + ':' + createdElements.length, {
+      click: function () {
+        if (tag === 'a' && this.href && this.download) {
+          savedDownloads.push({ filename: this.download, html: blobStore[this.href] || '', via: 'blob' });
+        }
+      }
+    });
     createdElements.push(el);
     return el;
   }
@@ -173,9 +285,50 @@ var window = {
   }
 };
 
+if (options.pickerMode && options.pickerMode !== 'unavailable') {
+  window.showSaveFilePicker = function (pickerOpts) {
+    pickerCalls.push({
+      suggestedName: pickerOpts.suggestedName,
+      hasStartIn: Boolean(pickerOpts.startIn)
+    });
+    if (options.pickerMode === 'abort') {
+      var err = new Error('User cancelled');
+      err.name = 'AbortError';
+      return Promise.reject(err);
+    }
+    if (options.pickerMode === 'security_error') {
+      var secErr = new Error('Blocked on file://');
+      secErr.name = 'SecurityError';
+      return Promise.reject(secErr);
+    }
+    var written = '';
+    var handle = {
+      id: 'handle-' + pickerCalls.length,
+      createWritable: function () {
+        return Promise.resolve({
+          write: function (text) { written += text; return Promise.resolve(); },
+          close: function () {
+            savedDownloads.push({ filename: pickerOpts.suggestedName, html: written, via: 'picker' });
+            return Promise.resolve();
+          }
+        });
+      }
+    };
+    return Promise.resolve(handle);
+  };
+}
+
 function takeSnapshot() {
   var selectionDiv = elements.chartWrapper.children[0] || null;
   return {
+    title: document.title,
+    bodyClasses: bodyElement.classList.list(),
+    userNameInput: {
+      value: String(elements.userNameInput.value),
+      disabled: Boolean(elements.userNameInput.disabled)
+    },
+    userNameStatic: elements.userNameStatic.textContent,
+    frozenParametersSummary: elements.frozenParametersSummary.textContent,
     meta: elements.meta.textContent,
     statsHtml: elements.stats.innerHTML,
     tooltip: {
@@ -201,61 +354,85 @@ function takeSnapshot() {
       minimumTime: String(elements.minimumTime.value),
       criteriaLevel: String(elements.criteriaLevel.value),
       pulseDropBpm: String(elements.pulseDropBpm.value),
-      pulseMinimumTime: String(elements.pulseMinimumTime.value)
+      pulseMinimumTime: String(elements.pulseMinimumTime.value),
+      disabled: Boolean(elements.dropPercent.disabled)
     },
+    checked: {
+      spo2: Boolean(elements.showSpo2.checked),
+      heart_rate: Boolean(elements.showHeartRate.checked),
+      desaturation_events: Boolean(elements.showDesaturationEvents.checked),
+      pulse_events: Boolean(elements.showPulseEvents.checked)
+    },
+    savedDownloads: savedDownloads.slice(),
+    pickerCalls: pickerCalls.slice(),
     printCount: printCount,
     renderCount: renderCount,
     ops: lastFrameOps.slice()
   };
 }
 
-new Function('document', 'window', spec.script)(document, window);
+new Function('document', 'window', 'Blob', 'URL', spec.script)(document, window, StubBlob, StubURL);
 
-var snapshots = { initial: takeSnapshot() };
-var steps = spec.steps || [];
-for (var s = 0; s < steps.length; s++) {
-  var step = steps[s];
-  if (step.action === 'snapshot') {
-    snapshots[step.name] = takeSnapshot();
-  } else if (step.action === 'set_checked') {
-    elements[step.id].checked = step.checked;
-    elements[step.id].dispatchEvent('change', {});
-  } else if (step.action === 'set_value') {
-    elements[step.id].value = String(step.value);
-    elements[step.id].dispatchEvent('input', {});
-  } else if (step.action === 'dispatch') {
-    if (step.target === 'window') {
-      window.dispatchEvent(step.type, step.event || {});
-    } else {
-      elements[step.target].dispatchEvent(step.type, step.event || {});
-    }
-  } else if (step.action === 'set_viewport') {
-    if (step.clientWidth !== undefined) parentElement.clientWidth = step.clientWidth;
-    if (step.devicePixelRatio !== undefined) window.devicePixelRatio = step.devicePixelRatio;
-  } else {
-    throw new Error('Unknown step action: ' + step.action);
-  }
+function flushMicrotasks() {
+  return new Promise(function (resolve) { setImmediate(resolve); });
 }
 
-process.stdout.write(JSON.stringify(snapshots));
+(async function () {
+  var snapshots = { initial: takeSnapshot() };
+  var steps = spec.steps || [];
+  for (var s = 0; s < steps.length; s++) {
+    var step = steps[s];
+    if (step.action === 'snapshot') {
+      snapshots[step.name] = takeSnapshot();
+    } else if (step.action === 'set_checked') {
+      elements[step.id].checked = step.checked;
+      elements[step.id].dispatchEvent('change', {});
+    } else if (step.action === 'set_value') {
+      elements[step.id].value = String(step.value);
+      elements[step.id].dispatchEvent('input', {});
+    } else if (step.action === 'dispatch') {
+      if (step.target === 'window') {
+        window.dispatchEvent(step.type, step.event || {});
+      } else {
+        elements[step.target].dispatchEvent(step.type, step.event || {});
+      }
+      await flushMicrotasks();
+    } else if (step.action === 'set_viewport') {
+      if (step.clientWidth !== undefined) parentElement.clientWidth = step.clientWidth;
+      if (step.devicePixelRatio !== undefined) window.devicePixelRatio = step.devicePixelRatio;
+    } else {
+      throw new Error('Unknown step action: ' + step.action);
+    }
+  }
+
+  process.stdout.write(JSON.stringify(snapshots));
+})();
 """
 
 
-def _extract_viewer_parts(records):
+def _extract_viewer_parts(records, username=None):
     """Extract inline JSON payloads and JS script from build_viewer_html."""
-    html = spo2_viewer.build_viewer_html(records)
+    html = spo2_viewer.build_viewer_html(records, username=username)
     data_tag = '<script id="spo2-data" type="application/json">'
     events_tag = '<script id="spo2-events" type="application/json">'
+    state_tag = '<script id="spo2-state" type="application/json">'
     script_tag = "<script>\n"
 
     data_start = html.index(data_tag) + len(data_tag)
     data_end = html.index("</script>", data_start)
     events_start = html.index(events_tag, data_end) + len(events_tag)
     events_end = html.index("</script>", events_start)
-    script_start = html.index(script_tag, events_end) + len(script_tag)
+    state_start = html.index(state_tag, events_end) + len(state_tag)
+    state_end = html.index("</script>", state_start)
+    script_start = html.index(script_tag, state_end) + len(script_tag)
     script_end = html.index("\n</script>", script_start)
 
-    return html[data_start:data_end], html[events_start:events_end], html[script_start:script_end]
+    return (
+        html[data_start:data_end],
+        html[events_start:events_end],
+        html[state_start:state_end],
+        html[script_start:script_end],
+    )
 
 
 def _fall(start, depth, duration):
@@ -331,11 +508,14 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
     AXIS_COLOR = "#ccc"
     TICK_COLOR = "#666"
 
-    def _run_viewer(self, records, steps=None, options=None):
-        data_json, events_json, script = _extract_viewer_parts(records)
+    def _run_viewer(self, records, steps=None, options=None, username=None, state_override=None):
+        data_json, events_json, state_json, script = _extract_viewer_parts(records, username=username)
+        if state_override is not None:
+            state_json = state_override if isinstance(state_override, str) else json.dumps(state_override)
         payload = {
             "dataJson": data_json,
             "eventsJson": events_json,
+            "stateJson": state_json,
             "script": script,
             "options": options or {},
             "steps": steps or [],
@@ -619,6 +799,7 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
             "criteriaLevel": "88",
             "pulseDropBpm": "6",
             "pulseMinimumTime": "8",
+            "disabled": False,
         })
 
         self.assertEqual(len(_fill_rects(snaps["drop_3"]["ops"], self.RED_BAND)), 2)
@@ -683,6 +864,150 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
             "styleWidth": "900px",
             "styleHeight": "420px",
         })
+
+    def test_username_live_edit_title_sync_and_edited_round_trip(self):
+        records = _make_sample_recording()
+        steps = [
+            {"action": "set_value", "id": "userNameInput", "value": "  Dr. Bob / 2  "},
+            {"action": "set_value", "id": "dropPercent", "value": "3"},
+            {"action": "set_value", "id": "criteriaLevel", "value": "94"},
+            {"action": "set_value", "id": "pulseDropBpm", "value": "4"},
+            {"action": "set_checked", "id": "showPulseEvents", "checked": False},
+            {"action": "snapshot", "name": "edited_live"},
+            {"action": "dispatch", "target": "saveEditedButton", "type": "click"},
+            {"action": "snapshot", "name": "after_save_edited"},
+        ]
+        snaps = self._run_viewer(records, steps=steps, username="Alice")
+        self.assertEqual(snaps["initial"]["title"], "Recording - Alice")
+        self.assertEqual(snaps["initial"]["userNameStatic"], "Alice")
+        self.assertEqual(snaps["initial"]["bodyClasses"], [])
+
+        self.assertEqual(snaps["edited_live"]["title"], "Recording - Dr. Bob / 2")
+        self.assertEqual(snaps["edited_live"]["userNameStatic"], "Dr. Bob / 2")
+
+        downloads = snaps["after_save_edited"]["savedDownloads"]
+        self.assertEqual(len(downloads), 1)
+        self.assertEqual(downloads[0]["via"], "blob")
+        self.assertEqual(downloads[0]["filename"], "Dr._Bob_2_2026-10-20T220000_edited.html")
+        saved_html = downloads[0]["html"]
+        self.assertTrue(saved_html.startswith("<!doctype html>\n"))
+        self.assertIn("<title>Recording - Dr. Bob / 2</title>", saved_html)
+        self.assertNotIn('id="zoomSelection"', saved_html)
+        self.assertIn('<table id="stats"></table>', saved_html)
+
+        state_tag = '<script id="spo2-state" type="application/json">'
+        start = saved_html.index(state_tag) + len(state_tag)
+        saved_state_json = saved_html[start:saved_html.index("</script>", start)]
+        saved_state = json.loads(saved_state_json)
+        self.assertEqual(saved_state["state"], "edited")
+        self.assertFalse(saved_state["frozen"])
+        self.assertEqual(saved_state["user_name"], "Dr. Bob / 2")
+        self.assertEqual(saved_state["parameters"]["drop"], 3)
+        self.assertEqual(saved_state["parameters"]["criteria"], 94)
+        self.assertEqual(saved_state["pulse_parameters"]["drop"], 4)
+        self.assertFalse(saved_state["show"]["pulse_events"])
+
+        # Round-trip reload of the saved _edited.html state restores all edits
+        reloaded = self._run_viewer(records, state_override=saved_state_json)["initial"]
+        self.assertEqual(reloaded["title"], "Recording - Dr. Bob / 2")
+        self.assertEqual(reloaded["userNameInput"], {"value": "Dr. Bob / 2", "disabled": False})
+        self.assertEqual(reloaded["bodyClasses"], [])
+        self.assertEqual(reloaded["inputs"]["dropPercent"], "3")
+        self.assertEqual(reloaded["inputs"]["criteriaLevel"], "94")
+        self.assertEqual(reloaded["inputs"]["pulseDropBpm"], "4")
+        self.assertFalse(reloaded["checked"]["pulse_events"])
+        self.assertEqual(len(_fill_rects(reloaded["ops"], self.RED_BAND)), 2)
+        self.assertEqual(len(_fill_rects(reloaded["ops"], self.AMBER_BAND)), 0)
+        self.assertIn("Events below 94%", reloaded["statsHtml"])
+
+    def test_save_report_and_frozen_read_only_mode(self):
+        records = _make_sample_recording()
+        steps = [
+            {"action": "set_value", "id": "userNameInput", "value": "   "},
+            {"action": "set_value", "id": "dropPercent", "value": "3"},
+            {"action": "dispatch", "target": "saveReportButton", "type": "click"},
+            {"action": "snapshot", "name": "after_save_report"},
+        ]
+        snaps = self._run_viewer(records, steps=steps, username="Alice")
+        downloads = snaps["after_save_report"]["savedDownloads"]
+        self.assertEqual(len(downloads), 1)
+        self.assertEqual(downloads[0]["filename"], "fiedle400_2026-10-20T220000_report.html")
+        saved_html = downloads[0]["html"]
+        state_tag = '<script id="spo2-state" type="application/json">'
+        start = saved_html.index(state_tag) + len(state_tag)
+        saved_state_json = saved_html[start:saved_html.index("</script>", start)]
+        saved_state = json.loads(saved_state_json)
+        self.assertEqual(saved_state["state"], "report")
+        self.assertTrue(saved_state["frozen"])
+        self.assertEqual(saved_state["user_name"], "")
+
+        # Reloading frozen _report.html activates body.frozen, disables edits, keeps zoom/hover active
+        frozen_steps = [
+            {"action": "set_value", "id": "userNameInput", "value": "Hacker"},
+            {"action": "set_value", "id": "dropPercent", "value": "10"},
+            {"action": "dispatch", "target": "chart", "type": "mousemove", "event": {"clientX": 70, "clientY": 160}},
+            {"action": "snapshot", "name": "frozen_after_edit_attempt"},
+        ]
+        frozen_snaps = self._run_viewer(records, steps=frozen_steps, state_override=saved_state_json)
+        init = frozen_snaps["initial"]
+        self.assertEqual(init["bodyClasses"], ["frozen"])
+        self.assertEqual(init["title"], "fiedle400 recording")
+        self.assertEqual(init["userNameStatic"], "fiedle400 recording")
+        self.assertTrue(init["userNameInput"]["disabled"])
+        self.assertTrue(init["inputs"]["disabled"])
+        self.assertIn("Desaturation: fall ≥ 3% over 10–180 s", init["frozenParametersSummary"])
+        self.assertIn("Pulse-rate: fall ≥ 6 bpm over 8–180 s", init["frozenParametersSummary"])
+
+        after = frozen_snaps["frozen_after_edit_attempt"]
+        self.assertEqual(after["title"], "fiedle400 recording")
+        self.assertEqual(len(_fill_rects(after["ops"], self.RED_BAND)), 2)
+        self.assertEqual(after["tooltip"]["display"], "block")
+
+    def test_save_file_picker_handle_reuse_abort_and_security_fallback(self):
+        records = _make_sample_recording()
+        # Picker success + repeat save reuses lastSavedHandle as startIn
+        snaps = self._run_viewer(
+            records,
+            username="Alice",
+            options={"pickerMode": "ok"},
+            steps=[
+                {"action": "dispatch", "target": "saveEditedButton", "type": "click"},
+                {"action": "dispatch", "target": "saveReportButton", "type": "click"},
+                {"action": "snapshot", "name": "done"},
+            ],
+        )
+        self.assertEqual(snaps["done"]["pickerCalls"], [
+            {"suggestedName": "Alice_2026-10-20T220000_edited.html", "hasStartIn": False},
+            {"suggestedName": "Alice_2026-10-20T220000_report.html", "hasStartIn": True},
+        ])
+        self.assertEqual([d["via"] for d in snaps["done"]["savedDownloads"]], ["picker", "picker"])
+
+        # AbortError cancels cleanly without falling back to Blob download
+        aborted = self._run_viewer(
+            records,
+            username="Alice",
+            options={"pickerMode": "abort"},
+            steps=[
+                {"action": "dispatch", "target": "saveEditedButton", "type": "click"},
+                {"action": "snapshot", "name": "done"},
+            ],
+        )
+        self.assertEqual(len(aborted["done"]["pickerCalls"]), 1)
+        self.assertEqual(aborted["done"]["savedDownloads"], [])
+
+        # SecurityError (e.g. file:// restriction) falls back to Blob download
+        fallback = self._run_viewer(
+            records,
+            username="Alice",
+            options={"pickerMode": "security_error"},
+            steps=[
+                {"action": "dispatch", "target": "saveEditedButton", "type": "click"},
+                {"action": "snapshot", "name": "done"},
+            ],
+        )
+        self.assertEqual(len(fallback["done"]["pickerCalls"]), 1)
+        self.assertEqual(len(fallback["done"]["savedDownloads"]), 1)
+        self.assertEqual(fallback["done"]["savedDownloads"][0]["via"], "blob")
 
 
 if __name__ == "__main__":

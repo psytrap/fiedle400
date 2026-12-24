@@ -257,12 +257,43 @@ class TestViewerEventBandLegendMarkup(unittest.TestCase):
 
     def test_title_and_heading_use_escaped_username_or_default(self):
         self.assertIn("<title>fiedle400 recording</title>", self.html)
-        self.assertIn("<h1>fiedle400 recording</h1>", self.html)
+        self.assertIn('id="userNameInput" value="" placeholder="fiedle400 recording"', self.html)
+        self.assertIn('<span id="userNameStatic">fiedle400 recording</span>', self.html)
 
-        named_html = spo2_viewer.build_viewer_html([], username=" Alice <1> & Co ")
-        self.assertIn("<title>Recording - Alice &lt;1&gt; &amp; Co</title>", named_html)
-        self.assertIn("<h1>User: Alice &lt;1&gt; &amp; Co</h1>", named_html)
-        self.assertNotIn("<h1>fiedle400 recording</h1>", named_html)
+        named_html = spo2_viewer.build_viewer_html([], username=' Alice <1> & "Co" ')
+        self.assertIn("<title>Recording - Alice &lt;1&gt; &amp; &quot;Co&quot;</title>", named_html)
+        self.assertIn(
+            'id="userNameInput" value="Alice &lt;1&gt; &amp; &quot;Co&quot;" placeholder="fiedle400 recording"',
+            named_html,
+        )
+        self.assertIn('<span id="userNameStatic">Alice &lt;1&gt; &amp; &quot;Co&quot;</span>', named_html)
+
+    def test_action_bar_state_badge_and_spo2_state_block(self):
+        self.assertIn('<div class="actionBar">', self.html)
+        self.assertIn('id="saveEditedButton"', self.html)
+        self.assertIn('id="saveReportButton"', self.html)
+        self.assertIn('id="printButton"', self.html)
+        self.assertLess(self.html.index('<div class="actionBar">'), self.html.index('<div id="legend">'))
+        self.assertIn('<span id="stateBadge" class="stateBadge">Report (read-only)</span>', self.html)
+        self.assertIn("@page { size: landscape; margin: 10mm; }", self.html)
+
+        named_html = spo2_viewer.build_viewer_html([], username="</script><script>x")
+        tag = '<script id="spo2-state" type="application/json">'
+        start = named_html.index(tag) + len(tag)
+        end = named_html.index("</script>", start)
+        raw_state = named_html[start:end]
+        self.assertNotIn("</script", raw_state.lower())
+        state = json.loads(raw_state)
+        self.assertEqual(state["version"], 1)
+        self.assertEqual(state["state"], "original")
+        self.assertFalse(state["frozen"])
+        self.assertEqual(state["user_name"], "</script><script>x")
+        self.assertEqual(state["parameters"], {"drop": 4, "min_time": 10, "max_time": 180, "criteria": 88})
+        self.assertEqual(state["pulse_parameters"], {"drop": 6, "min_time": 8, "max_time": 180})
+        self.assertEqual(
+            state["show"],
+            {"spo2": True, "heart_rate": True, "desaturation_events": True, "pulse_events": True},
+        )
 
 
 if __name__ == "__main__":
