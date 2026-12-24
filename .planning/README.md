@@ -1,7 +1,7 @@
 # 📋 Planning
 
 - **Stateless `1:1` index:** Open `P<NNN>-<slug>.md` files match `## Open Plans` `1:1` (no `Status:` or `Progress:` fields inside plan files).
-- **Archival:** Log summary in [archive.md](archive.md), delete the finished plan file, and remove its row from `## Open Plans`.
+- **Archival:** Log summary in [archive.md](archive.md), record any new non-obvious "why" decision in [../docs/DECISIONS.md](../docs/DECISIONS.md), delete the finished plan file, and remove its row from `## Open Plans`.
 - **Roadmap:** Active below (sync on close).
 
 ## Roadmap
@@ -11,7 +11,7 @@
 - **Manual-mode & erase protocol:** `P072`, `P073`, `P074`, `P082`, `P085`
 - **SpO2 Assistant validation & decode coverage:** `P021`, `P035`, `P070`
 - **Release / CI infra debt:** `P053`
-- **Process & docs:** `P059`, `P107`, `P126`, `P132`
+- **Process & docs:** `P059`, `P107`, `P132`
 - **Long end:** `P071`, `P078`, `P080`, `P091`, `P119`
 
 ## Open Plans
@@ -47,7 +47,6 @@
 | [P108](P108-po300-bluetooth-support.md) | PO-300 Bluetooth support |
 | [P109](P109-po250-owner-confirmation.md) | An owner of a real PO-250 confirms a download |
 | [P119](P119-hardware-emulator-bluetooth-hid.md) | Hardware emulator over Bluetooth and over USB HID |
-| [P126](P126-evaluate-decisions-log.md) | Decide permanent "why" home (docs/DECISIONS.md vs. docs/ARCHITECTURE.md) |
 | [P132](P132-full-codebase-and-docs-review.md) | Full codebase and docs review (multi-step audit) |
 | `P135` | *(next ID)* |
 

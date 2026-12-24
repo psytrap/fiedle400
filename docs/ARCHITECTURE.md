@@ -52,4 +52,5 @@ USB Serial (serial_port + probe)      ─────────────┘
 | Wizard GUI design & implementation | [WIZARD_UI.md](WIZARD_UI.md) | `fiedle400/wizard.py`, `fiedle400/wizard_gui.py`, `scripts/wizard_gui_mockup.py` |
 | Testing, verification, DoD, reviews | [.agents/supernature.md](../.agents/supernature.md), [.agents/rules/code-review-standards.md](../.agents/rules/code-review-standards.md) | `tests/hwsim.py`, `tests/test_hwsim_realtrace.py` |
 | Packaging, versioning, release gates | [PACKAGING.md](PACKAGING.md), [RELEASE_PLAN.md](RELEASE_PLAN.md) (§1–§2) | `scripts/bump_version.py`, `.github/workflows/build-release.yml` |
+| Non-obvious "why" design decisions | [DECISIONS.md](DECISIONS.md) | — |
 | Active work & roadmap | [.planning/README.md](../.planning/README.md), [.planning/archive.md](../.planning/archive.md) | — |

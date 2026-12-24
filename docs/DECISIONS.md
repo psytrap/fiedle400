@@ -1,0 +1,53 @@
+# 🧭 Architectural & Design Decisions
+
+Append-only record of active, non-obvious "why" decisions. When a decision is superseded, mark the old entry `*(Superseded by D-NN)*` in place and append the new entry at the end — do not delete or rewrite history.
+
+For layer contracts and routing see [ARCHITECTURE.md](ARCHITECTURE.md); for hard contributor guardrails see [AGENTS.md](../AGENTS.md).
+
+## D-01: Standard-Library-Only `hidraw` Default on Linux
+
+- **Decision:** Keep `LinuxHidrawBackend` (`os`, `fcntl`, `select`) as the default Linux USB HID transport, and keep `hidapi` in [pyproject.toml](../pyproject.toml) gated strictly to Windows and macOS.
+- **Why:** Eliminates `pip install` and PEP 668 externally-managed-environment friction on Linux, and avoids `libusb` detaching the kernel `usbhid` driver (which makes `/dev/hidraw*` briefly disappear on close; historical finding `T8`).
+- **Consequence:** Linux runtime has zero third-party dependencies. When testing or mixing `import hid` with `hidraw` on Linux, code must account for `usbhid` reattach delays (see `wait_for_hidraw_reattach()` in [test_device_live.py](../tests/test_device_live.py)).
+
+## D-02: Self-Contained HTML + Inline JS Default Export
+
+- **Decision:** Default download/export output is a self-contained `.html` viewer with inline JavaScript ([spo2_viewer.py](../fiedle400/spo2_viewer.py)), with no `matplotlib` dependency and no external CDN assets.
+- **Why:** Removing `matplotlib` eliminated ~35 MB of frozen-binary bloat, and dropping CDNs ensures exported reports render offline and stay self-contained.
+- **Consequence:** Desaturation/pulse-event analysis logic lives in both Python ([desaturation.py](../fiedle400/desaturation.py)) and inline JS. Every behavioral change must keep both in lockstep and pass [test_desaturation_js_parity.py](../tests/test_desaturation_js_parity.py).
+
+## D-03: Destructive Erase (`clear` / GUI Delete) Gated Strictly to PO-400 (`28E9:028A`)
+
+- **Decision:** Gate `clear` and the GUI Delete action strictly to USB ID `28E9:028A` (PO-400), refusing erase on all other models and transports.
+- **Why:** Erase is unsupported on Protocol B (PO-250) and unverified on PO-300; stored recordings are real user health data with no recovery path.
+- **Consequence:** Shared helper `erase_supported` / `ERASE_USB_ID` in [device_helpers.py](../fiedle400/device_helpers.py) enforces the gate across CLI and GUI. Tests and tooling must never send destructive opcodes (`9D 7F`, `A1`, `AA`, `AE`) to real hardware.
+
+## D-04: Refuse Contec `CMS50*` Models by Model Name
+
+- **Decision:** Explicitly refuse `CMS50D+`, `CMS50E`, `CMS50F`, `CMS50I`, and `CMS50H` at connect time by model name, even when they speak Protocol B.
+- **Why:** These models have unverified/divergent behavior documented in [CMS50_COMPATIBILITY.md](CMS50_COMPATIBILITY.md), and OSCAR already covers the CMS50 family.
+- **Consequence:** Model-name checks run during connection/probing before download or other operations. Support stays scoped to Pulsox PO-x00 hardware.
+
+## D-05: Dual `hid` / `hidapi` Import Compatibility
+
+- **Decision:** Keep `HidBackend` compatible with both the `hid` package (`hid.Device`) and the `hidapi` package (`hid.device()`).
+- **Why:** Both PyPI distributions expose the top-level module name `hid` with incompatible class APIs; CI and frozen binaries install `hidapi`, while users may have `hid` installed locally.
+- **Consequence:** `HidBackend` attempts `hid.Device` and falls back to `hid.device()`. Both code paths remain covered by [test_hwsim_hidbackend.py](../tests/test_hwsim_hidbackend.py).
+
+## D-06: Never Decode Static `0xF2` RTC Bytes; Treat PO-250 as Clockless
+
+- **Decision:** Do not decode PO-400's `0xF2` RTC reply into a date/time, and treat Protocol B PO-250 recordings as clockless (`session.timestamp is None`).
+- **Why:** PO-400 returns fixed static bytes `F2 00 00 02 07 00 0C 07` instead of a real clock, and PO-250 has no RTC (verified in `P130`).
+- **Consequence:** `info` prints `"not reported by the device"` for the PO-400 clock. PO-250 displays `00:00:00` session starts with elapsed `HH:MM:SS` sample timestamps, exports with `fiedle400_download_<YYYY-MM-DDTHHMMSS>.<ext>` default filenames, and preserves two-way zero-date `.SpO2` header round-tripping in [export.py](../fiedle400/export.py) and [recording.py](../fiedle400/recording.py).
+
+## D-07: Desktop `tkinter` GUI Default (TUI Retired) & Local User #1 Username
+
+- **Decision:** Invoking `fiedle400` with no arguments launches the `tkinter` desktop wizard ([wizard_gui.py](../fiedle400/wizard_gui.py)); when headless (no display), it prints a `--help` hint and exits `1` (TUI retired in `P128`). Persist the User #1 username locally in `config.json`.
+- **Why:** `tkinter` ships in the Python stdlib and matches the desktop user workflow without maintaining a separate TUI. PO-400 exposes only a single read-only `ID user` slot with no PC write or user-switch opcode (`P041`/`P093`).
+- **Consequence:** [wizard.py](../fiedle400/wizard.py) must stay free of `tkinter` and `cli.py` imports so controller logic remains headless and testable. Usernames live strictly in local config and export metadata, never written to device flash.
+
+## D-08: Backward-Compatibility Shims
+
+- **Decision:** Retain legacy `PO400_*` environment variables, first-read `po400/config.json` settings migration in [config.py](../fiedle400/config.py), and the [serial_engine.py](../fiedle400/serial_engine.py) re-export module.
+- **Why:** Preserves upgrades and existing scripts from before the `po400` -> `fiedle400` rename and the `engine/` package split without breaking users.
+- **Consequence:** New internal code must import `fiedle400.engine` directly (not `fiedle400.serial_engine`) and prefer `FIEDLE400_*` environment variables.
