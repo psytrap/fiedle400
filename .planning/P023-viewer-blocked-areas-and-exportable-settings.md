@@ -1,7 +1,7 @@
 # P023: Viewer area-exclusion selection
 
 - **Scope & Relevant Files:**
-  - `fiedle400/spo2_viewer.py` (chart, drag-select already used for zoom)
+  - `fiedle400/viewer/` (chart, drag-select already used for zoom)
   - `fiedle400/desaturation.py` (event detection / `summarize()` -- whether
     exclusion feeds into these or is display-only)
   - `.ticket/done/2026-W43/T-007-html-viewer-feature-evaluation.md` (item 14,

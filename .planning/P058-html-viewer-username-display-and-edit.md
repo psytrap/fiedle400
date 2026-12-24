@@ -1,7 +1,7 @@
 # P058: Show and edit a username in the HTML viewer
 
 - **Scope & Relevant Files:**
-  - `fiedle400/spo2_viewer.py` (the generated HTML/JS)
+  - `fiedle400/viewer/` (the generated HTML/JS)
   - `PROTOCOL.md` §3.2, `SPO2_FORMAT.md` (the `0xEC`/username field)
   - [P056](P056-html-viewer-comment-field.md) (shares the same
     "editable field in a static, self-contained HTML file" persistence

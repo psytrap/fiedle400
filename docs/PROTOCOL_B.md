@@ -10,11 +10,11 @@ for the PO-250 (`fiedle400/engine/cms50f37.py::Cms50F37Engine`)**; other protoco
 This is the wire-level sibling of `PROTOCOL.md` (which documents the PO-400's own protocol,
 called "protocol C" below for contrast). See `CMS50_COMPATIBILITY.md` for which real-world
 models (PO-250, PO-300, CMS50F/I/H, ...) speak which protocol -- confirmed as protocol B for the
-PO-250 (`P130`), and still an open question for the PO-300 (findings 6-8 there).
+PO-250 (`P130`), and still an open question for the PO-300 (§2–§3 there).
 
 **Evidence.** *Src* = OSCAR source (`cms50f37_loader.cpp`, gitlab.com/CrimsonNape/OSCAR-code).
-*Wire* = a 2014 third-party serial capture of a real CMS50F 3.7, decoded in
-`CMS50_COMPATIBILITY.md` §6 (local archive, not in git). *RE* = static
+*Wire* = a 2014 third-party serial capture of a real CMS50F 3.7 (`tests/fixtures/cms50f37-download.trace.json`,
+`CMS50_COMPATIBILITY.md` §4; original `.spm` in local archive, not in git). *RE* = static
 analysis of `SpO2.exe` v3.1.0.1, bundled inside the "Smart Device Assistant" installer
 (local archive), done 2026-10-29. *Inferred* = concluded from the
 above, not seen directly.
@@ -37,7 +37,7 @@ above, not seen directly.
 4. **Opcodes are protocol C's opcodes plus 0x80, mostly in a disjoint range.** A protocol-B request
    byte equals `0x80 | op`; the project's `fiedle400/protocol/cms50f37.py::build_command` stores
    the *unmasked* opcode (`A7`, `A8`, ...) and ORs in `0x80` when building the frame, matching how
-   `CMS50_COMPATIBILITY.md` §1/§6 and OSCAR's source name these commands.
+   `CMS50_COMPATIBILITY.md` §1 and OSCAR's source name these commands.
 
 ---
 
@@ -140,7 +140,7 @@ state across frames for its nibble-packed, delta-encoded samples.
 ## 5. Observed Command Sequences
 
 ### 5.1 Wire capture (2014, SpO2 Assistant 2.x downloading a real CMS50F 3.7)
-`CMS50_COMPATIBILITY.md` §6 decodes the full exchange. Command order:
+`tests/fixtures/cms50f37-download.trace.json` (see `CMS50_COMPATIBILITY.md` §4) captures the full exchange. Command order:
 `A7 A2 A8 A9 AA B0`, then `A7 A2 A0 B0 AC B3 AD A3 AB A4 A5 AF A7 A2 A6`. SpO2 Assistant sets
 115200 8N1 before the first request, switches to 19200 8O1 and back once without writing
 anything, and repeats the `A7`/`A2` hello right before `A6`, matching OSCAR's `resetDevice()`.
@@ -162,7 +162,7 @@ byte 1 becomes `0x81` on the wire, matching §1.1's `7D 81` framing rule and the
 
 This function's existence is the mechanical explanation for why a real PO-300 owner's device was
 detected by "Smart Device Assistant" (which bundles this build) but not by plain "SpO2 Assistant"
-(the 3.1.0.4 build, which only has the first function) -- see `CMS50_COMPATIBILITY.md` finding 6.
+(the 3.1.0.4 build, which only has the first function) -- see `CMS50_COMPATIBILITY.md` §3.
 
 ---
 
@@ -221,7 +221,7 @@ real PO-250 in P130).** Every other protocol-B device is refused.
 
 ## 8. Sources
 
-See `CMS50_COMPATIBILITY.md` §7 for the forum/wiki sources behind the PO-250/PO-300 compatibility
+See `CMS50_COMPATIBILITY.md` §4 for the forum/wiki sources behind the PO-250/PO-300 compatibility
 question. This document's own sources are OSCAR's `cms50f37_loader.cpp`, the 2014 CMS50F 3.7
 serial capture (local archive, not in git), and the `SpO2.exe` v3.1.0.1 disassembly
 ("Smart Device Assistant", local archive, not in git).

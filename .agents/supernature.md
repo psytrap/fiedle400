@@ -4,6 +4,7 @@ On-demand practices and verification index for `/supernature` sanity checks and 
 
 ## 🛡️ Core Contract & Rules
 - **Project invariants & source of truth:** [AGENTS.md](../AGENTS.md) (recordings > `docs/PROTOCOL.md` > `docs/ARCHITECTURE.md` / `docs/RELEASE_PLAN.md` > code; never erase device flash in tests/tooling).
+- **Architecture & product decisions:** [docs/DECISIONS.md](../docs/DECISIONS.md).
 - **Naming & style:** [.agents/rules/coding-conventions.md](rules/coding-conventions.md).
 - **Periodic code/test review rubric:** [.agents/rules/code-review-standards.md](rules/code-review-standards.md).
 - **Oximetry data reporting:** [.agents/rules/implausible_data_warning.md](rules/implausible_data_warning.md).
@@ -33,4 +34,4 @@ On-demand practices and verification index for `/supernature` sanity checks and 
 - **Dev toolchain (`.venv`):** Bootstrap via `python3 -m venv --clear .venv && .venv/bin/python -m pip install -e ".[dev]"` (Windows: `py -3 -m venv --clear .venv && .venv\Scripts\python -m pip install -e ".[dev]"`). Keep default `unittest` runs on system `python3` so Gate G4 stays enforced locally.
 - **CI & releases:** [tests.yml](../.github/workflows/tests.yml), [build-release.yml](../.github/workflows/build-release.yml), [docs/PACKAGING.md](../docs/PACKAGING.md), and [docs/RELEASE_PLAN.md](../docs/RELEASE_PLAN.md) (§1 versioning, §2 release gates).
 - **Version bumps:** Only via `scripts/bump_version.py` per `docs/RELEASE_PLAN.md` §1 (once when a plan/release closes, or when explicitly asked).
-- **Definition of Done:** `unittest` green, `ruff` + `mypy` clean, affected docs synced (`README.md`, `docs/PROTOCOL.md`, `docs/RELEASE_PLAN.md`), code/doc disagreements resolved (never left in both), no leftover debug prints, names per `coding-conventions.md`, and `analysis/*.md` CRLF/NUL preserved (`open(p, newline="")`).
+- **Definition of Done:** `unittest` green, `ruff` + `mypy` clean, affected docs synced (`README.md`, `docs/PROTOCOL.md`, `docs/RELEASE_PLAN.md`, plus checking moved paths and rewritten doc cross-references via `git grep`), code/doc disagreements resolved (never left in both), no leftover debug prints, names per `coding-conventions.md`, and `analysis/*.md` CRLF/NUL preserved (`open(p, newline="")`).

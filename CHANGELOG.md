@@ -10,12 +10,15 @@ Notable user-facing changes for `fiedle400` (beta `0.x`). Protocol details live 
 - Split `view` and `convert` subcommands for existing `.spo2`/`.csv`/`.json` recordings.
 - PO-250 / PO-300 USB-serial and Protocol B support (PO-250 verified read-only and clockless on real hardware: `00:00:00` display, elapsed `HH:MM:SS` timestamps, zero-date `.SpO2` round-trip, `fiedle400_download_<timestamp>.<ext>` filenames).
 - Collision-safe default filenames (`_1`/`_2` postfixing).
+- HTML viewer grey no-signal / probe-out bands (`P067`) and independent desaturation/pulse event-band legend toggles (`P076`).
+- Beerware `LICENSE` file (`P059`).
 
 ### Changed
 - `set-time` defaults to current system time when no timestamp is given.
 - Linux desktop launcher runs the GUI directly (`Terminal=false`).
 - Launching `fiedle400` without `tkinter` or a display prints a CLI hint and exits `1`.
 - `Ctrl+C` during `download` aborts cleanly without writing a partial file (exit `130`).
+- Recognized PO-250 `"50D(A)+"` model string in Protocol B output and narrowed PO-300 support scope to CP210x USB-serial (`P143`).
 
 ### Fixed
 - Verified PO-400 recordings longer than `4h 33m` (`16,383 s`) end-to-end on real hardware (`20,175` samples, third `9D 04` offset byte confirmed, removed obsolete warning).

@@ -515,6 +515,16 @@ class TestProbe(unittest.TestCase):
         self.assertIsNone(path)
         self.assertIn("No oximeter answered", message)
         self.assertIn("/dev/ttyUSB0 (10C4:EA60) did not answer like an oximeter", message)
+        self.assertIn("CP210x 10C4:EA60 did not answer at 115200 8N1", message)
+        self.assertIn("docs/CMS50_COMPATIBILITY.md", message)
+        self.assertNotIn("probe_cp210x_port", message)
+
+    def test_no_answering_non_cp210x_port_omits_cp210x_hint(self):
+        ports = {"/dev/ttyACM0": ScriptedPort()}
+        path, backend, message = self.connect(ports, [("/dev/ttyACM0", "0483", "5740")])
+        self.assertIsNone(path)
+        self.assertIn("No oximeter answered", message)
+        self.assertNotIn("CP210x", message)
 
     def test_an_explicit_port_is_used_with_a_warning_if_silent(self):
         ports = {"/dev/ttyUSB5": ScriptedPort()}
@@ -694,21 +704,21 @@ class TestCp210xDiagnosticProbe(unittest.TestCase):
             with mock.patch.object(serial_port, "open_port", fake_open_port):
                 return serial_port.probe_cp210x_port("/dev/ttyUSB0")
 
-        proto_c, model_c, msg_c = run_probe(ScriptedPort(MODEL_REPLY))
-        self.assertEqual((proto_c, model_c), ("po400", "50F"))
-        self.assertIn("Protocol C", msg_c)
+        protocol_c, model_c, message_c = run_probe(ScriptedPort(MODEL_REPLY))
+        self.assertEqual((protocol_c, model_c), ("po400", "50F"))
+        self.assertIn("Protocol C", message_c)
 
-        proto_b, model_b, msg_b = run_probe(Cms50f37Port("50D(A)+"))
-        self.assertEqual((proto_b, model_b), ("cms50f37", "50D(A)+"))
-        self.assertIn("Protocol B", msg_b)
+        protocol_b, model_b, message_b = run_probe(Cms50f37Port("50D(A)+"))
+        self.assertEqual((protocol_b, model_b), ("cms50f37", "50D(A)+"))
+        self.assertIn("Protocol B", message_b)
 
-        proto_a, model_a, msg_a = run_probe(ScriptedPort(), ProtocolAPort(b"\x81\x40\x3c\x62\x00"))
-        self.assertEqual((proto_a, model_a), ("protocol_a", None))
-        self.assertIn("19200 8O1", msg_a)
+        protocol_a, model_a, message_a = run_probe(ScriptedPort(), ProtocolAPort(b"\x81\x40\x3c\x62\x00"))
+        self.assertEqual((protocol_a, model_a), ("protocol_a", None))
+        self.assertIn("19200 8O1", message_a)
 
-        proto_none, model_none, msg_none = run_probe(ScriptedPort(), ProtocolAPort())
-        self.assertEqual((proto_none, model_none), (None, None))
-        self.assertIn("did not answer", msg_none)
+        protocol_none, model_none, message_none = run_probe(ScriptedPort(), ProtocolAPort())
+        self.assertEqual((protocol_none, model_none), (None, None))
+        self.assertIn("did not answer", message_none)
 
 
 def frame_b(code, data):

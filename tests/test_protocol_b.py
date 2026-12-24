@@ -2,7 +2,7 @@
 
 The device here replays a real protocol-B download: SpO2 Assistant 2.x downloading a CMS50F with
 firmware 3.7, captured in 2014 (tests/fixtures/cms50f37-download.trace.json, PROTOCOL_B.md §5.1).
-The PO-250 speaks the same protocol (kaivol/pulox, CMS50_COMPATIBILITY.md finding 10), but its
+The PO-250 speaks the same protocol (kaivol/pulox, CMS50_COMPATIBILITY.md §2, §4), but its
 own `A8` model string is unknown, so the fake answers `A8` with a chosen string or not at all.
 The capture stops before the download ends: 8,202 of the 20,904 announced samples.
 """

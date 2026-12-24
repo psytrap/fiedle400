@@ -1,7 +1,7 @@
 # P056: Comment field in the HTML viewer
 
 - **Scope & Relevant Files:**
-  - `fiedle400/spo2_viewer.py` (the generated HTML/JS)
+  - `fiedle400/viewer/` (the generated HTML/JS)
 
 ---
 

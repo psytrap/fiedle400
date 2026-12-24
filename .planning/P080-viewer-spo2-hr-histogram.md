@@ -1,7 +1,7 @@
 # P080: SpO2/HR histogram in the HTML viewer
 
 - **Scope & Relevant Files:**
-  - `fiedle400/spo2_viewer.py`
+  - `fiedle400/viewer/`
 
 ---
 

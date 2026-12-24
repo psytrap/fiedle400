@@ -1090,7 +1090,7 @@ them with `WriteFile` (`0x41e608`). A serial model under SpO2 Assistant therefor
 document's protocol. OSCAR's CMS50F v3.7 loader (`cms50f37_loader.cpp`) shares only the `7D 81`
 prefix, the `0x80` padding and the `A7`/`A2` hello with it; its storage commands and its reply
 format are different, so it is a separate protocol (corrected again 2026-10-29, T-103;
-`CMS50_COMPATIBILITY.md` §2).
+`CMS50_COMPATIBILITY.md` §1, §3).
 
 **`fiedle400`'s serial backend** (`fiedle400/serial_port.py`, T-101): 115200 baud, 8N1, no flow
 control, DTR/RTS on. It writes each command without the HID report padding (`0x80` after a

@@ -2,10 +2,10 @@
 
 fiedle400 downloads from a PO-250 in this protocol (T-105) and refuses every device that names
 itself CMS50* (CMS50F FW 3.7, CMS50I, CMS50H; `is_refused_model`). A different protocol from the
-PO-400's (CMS50_COMPATIBILITY.md §2), taken from OSCAR's `cms50f37_loader.cpp`, Contec's
+PO-400's (CMS50_COMPATIBILITY.md §1), taken from OSCAR's `cms50f37_loader.cpp`, Contec's
 "Communication Protocol of Pulse Oximeter V7.0" and kaivol/pulox (written against a PO-250), and
 checked byte for byte against a real CMS50F 3.7 download by SpO2 Assistant 2.x
-(CMS50_COMPATIBILITY.md §6, `tests/fixtures/cms50f37-download.trace.json`):
+(CMS50_COMPATIBILITY.md §4, `tests/fixtures/cms50f37-download.trace.json`):
 
 - Requests are always 9 bytes: `7D 81 [op] [user] [session] 80 80 80 80`, every byte after the
   prefix with bit 7 set, no checksum.

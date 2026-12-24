@@ -677,8 +677,9 @@ class SerialBackend:
             hint = ""
             if any((vid.upper(), pid.upper()) == CP210X_USB_ID for _, vid, pid in candidates):
                 hint = (
-                    " (CP210x 10C4:EA60 did not answer at 115200 8N1; for an unconfirmed "
-                    "PO-300, use probe_cp210x_port() to check legacy 19200 8O1 Protocol A)"
+                    " (CP210x 10C4:EA60 did not answer at 115200 8N1; if this is an older "
+                    "legacy 19200 8O1 Protocol A device or an unconfirmed PO-300, see "
+                    "docs/CMS50_COMPATIBILITY.md)"
                 )
             raise RuntimeError("No oximeter answered on the serial port(s) found: " + "; ".join(skipped) + hint)
         other, port, vid, pid, model, found = chosen

@@ -1,7 +1,7 @@
 """Export module for Pulsox PO-400 session data.
 
 Supports exporting session records to:
-- HTML viewer page (default since T-012: a self-contained chart page, see spo2_viewer.py)
+- HTML viewer page (default since T-012: a self-contained chart page, see fiedle400/viewer/)
 - Contec .SpO2 binary format (compatible with SpO2 Assistant and OSCAR)
 - CSV (Comma-Separated Values)
 - JSON (JavaScript Object Notation)

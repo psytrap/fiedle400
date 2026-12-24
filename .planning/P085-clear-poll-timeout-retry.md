@@ -81,7 +81,7 @@ loop around the post-erase re-list, just increase the settle delay
 before that one check, and keep reporting a single pass/fail -- no
 retry logic at all.
 
-Implemented in [`fiedle400/engine/device.py`](../../fiedle400/engine/device.py):
+Implemented in [`fiedle400/engine/device.py`](../fiedle400/engine/device.py):
 added `ERASE_SETTLE_SECONDS = 3.0` (up from the prior implicit 0.5s used
 only for the erase-command-accepted check) and a new
 `self._sleep(ERASE_SETTLE_SECONDS)` right before `after =

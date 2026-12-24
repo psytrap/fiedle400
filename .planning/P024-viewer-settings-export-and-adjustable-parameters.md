@@ -1,7 +1,7 @@
 # P024: Viewer export/save settings button
 
 - **Scope & Relevant Files:**
-  - `fiedle400/spo2_viewer.py` (statistics panel)
+  - `fiedle400/viewer/` (statistics panel)
   - `.planning/P023-viewer-blocked-areas-and-exportable-settings.md`
     (exclusion-selection interaction this ticket would persist)
   - `.ticket/done/2026-W43/T-025-viewer-configurable-saturation-parameters.md`
@@ -23,7 +23,7 @@ itself) and this ticket, now just the persistence mechanism.
 
 **T-025 is done** (2026-10-20): drop %, min duration and criteria level are
 now adjustable inputs in the viewer, recomputed client-side
-(`recomputeEvents()` in `fiedle400/spo2_viewer.py`), verified against the
+(`recomputeEvents()` in `fiedle400/viewer/spo2_viewer.js`), verified against the
 real SpO2 Assistant numbers from T-019. This ticket now has a concrete
 first thing to persist. **T-023 (area exclusion) is still open/deferred.**
 

@@ -14,7 +14,7 @@ Desktop GUI and CLI tool for **Pulox PO-400**, **PO-250**, and **PO-300** pulse 
 | :--- | :--- | :--- |
 | **Pulox PO-400** | USB HID | Verified on real hardware (Windows & Linux) |
 | **Pulox PO-250** | USB-serial | Verified on real hardware (Linux, read-only, no device clock) |
-| **Pulox PO-300** | USB HID / USB-serial | Untested on real hardware (simulated only, read-only) |
+| **Pulox PO-300** | USB-serial | Untested on real hardware (simulated only, read-only) |
 | **Contec CMS50\*** (`CMS50D+`, `CMS50E`, `CMS50F`, `CMS50I`, `CMS50H`) | Any | Untested and not supported ([docs/CMS50_COMPATIBILITY.md](docs/CMS50_COMPATIBILITY.md)) |
 
 ---
