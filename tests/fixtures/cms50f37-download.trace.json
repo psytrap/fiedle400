@@ -1,5 +1,5 @@
 {
- "source": "SleepyHead bug #207 (sourceforge.net/p/sleepyhead/bugs/207), COM3_SPo2Assistant.spm by DLy, 2014-08-03: SpO2 Assistant 2.x downloading a CMS50F with firmware 3.7. Extracted with archive/capture/cms50f37-2014/decode_spm.py's record layout (T-103). The capture stops before the download ends.",
+ "source": "SleepyHead bug #207 (sourceforge.net/p/sleepyhead/bugs/207), COM3_SPo2Assistant.spm by DLy, 2014-08-03: SpO2 Assistant 2.x downloading a CMS50F with firmware 3.7. Extracted data (T-103). The capture stops before the download ends.",
  "exchanges": [
   {
    "out": [
