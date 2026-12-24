@@ -538,7 +538,7 @@ class Emulator {
       f[1] = sequence & 0x7F;
       f[2] = (sequence >> 7) & 0x7F;
       f[3] = f[4] = 0;
-      f[5] = previous ? previous : (spo2 ? 0x7F : 0xFF);
+      f[5] = previous ? previous : 0xFF;
       for (uint8_t i = 0; i < 26; i++) {
         uint8_t value = manual_value(spo2, first + 1 + i), nibble = 0x0F;
         if (previous && value) {
@@ -550,6 +550,12 @@ class Emulator {
         previous = value;
         if (i % 2 == 0) f[6 + i / 2] = nibble << 4;
         else f[6 + i / 2] |= nibble;
+      }
+      for (uint8_t i = 0; i < 7; i++) {
+        if (f[5 + i] & 0x80) f[3] |= (uint8_t)(1u << i);
+        f[5 + i] &= 0x7F;
+        if (f[12 + i] & 0x80) f[4] |= (uint8_t)(1u << i);
+        f[12 + i] &= 0x7F;
       }
       uint8_t sum = 0;
       for (uint8_t i = 0; i < 19; i++) sum += f[i];

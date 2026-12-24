@@ -13,7 +13,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_hwsim_linux as base  # noqa: E402
-from hwsim import FakeOximeter, Trace, command_key  # noqa: E402
+from hwsim import FakeOximeter, Trace, command_key, manual_data_subframe  # noqa: E402
 
 from fiedle400.protocol import manual  # noqa: E402
 
@@ -51,18 +51,58 @@ class TestFrames(unittest.TestCase):
 
     def test_spo2_decodes_like_spo2_exe_27_values_per_subframe(self):
         spo2_values = [manual.decode_subframe(frame) for frame in reply((0xA3, 0, 0, 0))]
-        self.assertEqual(spo2_values[0], [0x7F] * 27)                      # no finger
-        self.assertEqual(spo2_values[1], [96] * 5 + [97] * 9 + [0x7F] * 13)  # ends on the 0xF nibble
+        self.assertEqual(spo2_values[0], [0x7F] * 27)                      # no finger (all 0xFF after MSB)
+        self.assertEqual(spo2_values[1], [96] * 5 + [95] * 9 + [0x7F] * 13)  # b3=0x08 -> b8=0x90 (-1); ends on 0xF
         self.assertEqual(spo2_values[2], [0x7F] * 27)
 
     def test_pulse_decodes_like_spo2_exe(self):
         pulse_values = [manual.decode_subframe(frame) for frame in reply((0xA2, 0, 0, 0))]
-        self.assertEqual(pulse_values[1][:15], [57, 63, 69] + [71] * 11 + [0xFF])
-        # A pulse of 0x7F (127) is in range, so the no-finger subframes decode to noise (127, 134,
-        # then 0xFF + 7 wrapping to 6): records() takes pulse only where SpO2 is valid.
-        self.assertEqual(pulse_values[0][:4], [127, 134, 0xFF, 6])
+        self.assertEqual(pulse_values[0], [0xFF] * 27)                      # no finger (all 0xFF after MSB)
+        self.assertEqual(pulse_values[1], [57, 63, 69] + [67] * 11 + [0xFF] * 13)  # b3=0x04 -> b7=0xA0 (-2)
+        self.assertEqual(pulse_values[2], [0xFF] * 27)
         self.assertEqual(manual.records(*[sum(values, []) for values in (
             [manual.decode_subframe(frame) for frame in reply((0xA3, 0, 0, 0))], pulse_values)], 59)[:2], [(None, None)] * 2)
+
+    def test_negative_high_nibble_deltas_restore_bit7_from_bytes_3_and_4(self):
+        # Negative deltas in high nibbles across both byte 3 (bytes 6..11) and byte 4 (bytes 12..18).
+        spo2_expected = [98, 97, 97, 95, 95, 92, 92, 90, 90, 88, 88, 86, 86, 84, 84] + [None] * 12
+        frame = manual_data_subframe(manual.SPO2_DATA, 0, spo2_expected)
+        self.assertTrue(all(b < 0x80 for b in frame[1:]))  # 7-bit-safe wire bytes
+        self.assertNotEqual(frame[3], 0)
+        self.assertNotEqual(frame[4], 0)
+        decoded = manual.decode_subframe(frame)
+        self.assertEqual(decoded, [v if v is not None else manual.NO_SPO2 for v in spo2_expected])
+
+    def test_pulse_base_at_or_above_128_bpm_does_not_wrap(self):
+        # Base pulse >= 128 bpm sets bit 0 of byte 3 (restoring bit 7 of byte 5).
+        pulse_expected = [128, 130, 129, 135, 134] + [134] * 22
+        frame = manual_data_subframe(manual.PULSE_DATA, 0, pulse_expected)
+        self.assertEqual(frame[3] & 0x01, 0x01)
+        self.assertEqual(frame[5], 0x00)
+        self.assertEqual(manual.decode_subframe(frame), pulse_expected)
+
+        high_pulse = [200] * 27
+        high_frame = manual_data_subframe(manual.PULSE_DATA, 1, high_pulse)
+        self.assertEqual(high_frame[3] & 0x01, 0x01)
+        self.assertEqual(manual.decode_subframe(high_frame), high_pulse)
+
+    def test_all_ff_pulse_subframe_decodes_to_probe_out(self):
+        frame = manual_data_subframe(manual.PULSE_DATA, 0, [None] * 27)
+        self.assertEqual(frame[3:5], bytes([0x7F, 0x7F]))
+        self.assertEqual(frame[5:19], bytes([0x7F] * 14))
+        self.assertEqual(manual.decode_subframe(frame), [manual.NO_PULSE] * 27)
+
+    def test_d0_header_preserves_kind_0_1_and_4(self):
+        (template,) = reply((0xA0, 0))
+        for kind in (0x00, 0x01, 0x04):
+            body = bytearray(template[:13])
+            body[1] = kind
+            frame = bytes(body) + bytes([sum(body) & 0x7F])
+            header = manual.parse_header(frame)
+            self.assertIsNotNone(header)
+            assert header is not None
+            self.assertEqual(header.kind, kind)
+            self.assertEqual(header.samples, 59)
 
     def test_the_commands_are_byte_for_byte_what_spo2_assistant_sends(self):
         self.assertEqual(manual.header_query(), sent_by_vendor(0xA0)[0])
@@ -107,8 +147,8 @@ class TestManualDownload(ManualFlow):
         self.assertEqual(records[-1]["timestamp"], "2026-10-15T19:35:14")
         valid = [i for i, record in enumerate(records) if record["spo2"] is not None]
         self.assertEqual(valid, list(range(27, 41)))
-        self.assertEqual([records[i]["spo2"] for i in valid], [96] * 5 + [97] * 9)
-        self.assertEqual([records[i]["heart_rate"] for i in valid], [57, 63, 69] + [71] * 11)
+        self.assertEqual([records[i]["spo2"] for i in valid], [96] * 5 + [95] * 9)
+        self.assertEqual([records[i]["heart_rate"] for i in valid], [57, 63, 69] + [67] * 11)
         self.assertTrue(all(record["flags"] == "probe-out" and record["heart_rate"] is None
                             for i, record in enumerate(records) if i not in valid))
 

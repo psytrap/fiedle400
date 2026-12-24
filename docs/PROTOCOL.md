@@ -781,10 +781,10 @@ Request: `A0 00 20` (sub-command `0x00`, checksum `0x20`).
 | Offset | Field | Format | Notes |
 | :--- | :--- | :--- | :--- |
 | `0x00` | Opcode | `0xD0` | Manual recording header response |
-| `0x01` | Kind | `0x00` in the capture | `SpO2.exe` maps `0`, `1` and `4` to an internal type; `fiedle400` decodes every kind like `0` |
+| `0x01` | Kind | `0x00` in the capture | `SpO2.exe` (`0x4e92ac` / `0x4b6c46` / `0x4ea145`) maps `0x00` = Pulse Rate (PR), `0x01` = SpO2, `0x04` = PI (Perfusion Index, paired with `A6 04` / `D7`, not implemented in `fiedle400`); PO-400 emits `0x00` in captures and `fiedle400` decodes every kind uniformly |
 | `0x02..0x04` | Date | `YY MM DD` | e.g. `1A 0A 0F` = 2026-10-15 (`0x1A` = 26 -> `2000+26`) |
 | `0x05..0x07` | Time | `HH MM SS` | e.g. `13 22 10` = 19:34:16 |
-| `0x08..0x09` | Unknown | `00 00` in the capture | Not read by `SpO2.exe`'s header parser |
+| `0x08..0x09` | Unknown | `00 00` in the capture | Unread by `SpO2.exe`'s header parser (`0x4e92ac`); *hypothesis:* sub-second / millisecond timestamp field (not confirmed on hardware) |
 | `0x0A..0x0C` | Sample count | 21-bit, 7-bit little-endian: `b0 \| b1<<7 \| b2<<14` | `3B 00 00` = 59. One sample per second (§F); `SpO2.exe` reads exactly this many samples per series. (Earlier drafts read `00 00 3B` at `0x08..0x0A` as a big-endian "duration", which gives the same 59 here only by chance) |
 | `0x0D` | Checksum | `0..127` | `sum(bytes[0x00..0x0C]) % 128` (`0x03` in the capture). The frame is 14 bytes; the rest of the report carries live-stream frames (`EB ...`) |
 
@@ -856,27 +856,31 @@ line by line, but consistent with everything confirmed above):
 
 #### F. Delta-Nibble Decompression (`0xD3` / `0xD2` payload)
 
-**As `SpO2.exe` decodes it** (`0x4e9440` SpO2, `0x4e97ce` pulse; corrected 2026-10-21, T-042).
-Every subframe stands for exactly **27 samples, one per second**, and the series is read until
-the header's sample count is reached (the last subframe is cut there).
+**As `SpO2.exe` decodes it** (`0x4e862e` → `0x4e8ac9..0x4e8b4d` MSB reassembly, then `0x4e9440`
+SpO2 / `0x4e97ce` pulse; MSB reassembly added in `P071` after verifying the pre-decoder pass
+against real captures). Every subframe stands for exactly **27 samples, one per second**, and the
+series is read until the header's sample count is reached (the last subframe is cut there).
 
 | Record offset | Field | Meaning |
 | :--- | :--- | :--- |
 | `0x01..0x02` | Subframe number | `b1 \| b2 << 7` |
-| `0x03..0x04` | Unknown | Not read by the decoder |
-| `0x05` | **First value** | SpO2 in % (valid 1..100), pulse in bpm (valid 1..254). An SpO2 outside that range is `0x7F` and makes the whole subframe "no finger" |
-| `0x06..0x12` | Deltas | 13 bytes, two deltas each, high nibble first: 26 more samples |
-| `0x13` | Checksum | `sum(bytes[0x00..0x12]) % 128` |
+| `0x03..0x04` | MSB bitmasks | Bit 7 of payload bytes `0x05..0x12` (`SpO2.exe` `0x4e8ac9..0x4e8b4d`): for `i = 5..11`, `b[i] \|= (b[3] << (12 - i)) & 0x80` (bit `i - 5` of `b[3]`); for `i = 12..18`, `b[i] \|= (b[4] << (19 - i)) & 0x80` (bit `i - 12` of `b[4]`). Keeps all wire payload bytes 7-bit safe (`< 0x80`), matching `0xED` frames (§3.5) |
+| `0x05` | **First value** | After MSB reassembly: SpO2 in % (valid `1..100`), pulse in bpm (valid `1..254`, including `>= 128` bpm). `0xFF` (wire `0x7F` with bit 0 of `b[3]` set) marks an all-probe-out subframe (`SpO2.exe` `0x4e9871`) |
+| `0x06..0x12` | Deltas | After MSB reassembly: 13 bytes, two deltas each, high nibble first (26 more samples) |
+| `0x13` | Checksum | `sum(bytes[0x00..0x12]) % 128` (computed over the 7-bit wire bytes before MSB reassembly) |
 
-Each nibble is sign (bit 3) and magnitude (bits 0..2), added to the previous sample. There is
-**no terminator**: the nibble `0xF` (negative 7) marks an invalid sample (`0x7F` SpO2, `0xFF`
-pulse), and the deltas after it build on that invalid value, so the rest of the subframe stays
-invalid (`0x7F` filler bytes after the end of a recording do exactly that). After decoding,
-any SpO2 outside 1..100 and any pulse outside 1..254 is invalid.
+Each nibble is sign (bit 3) and magnitude (bits 0..2), added to the previous sample. Because the
+high nibble's sign bit is bit 7 of the byte, every negative high-nibble delta (`-1..-6`, nibbles
+`0x9..0xE`) and every `0xFF` filler byte has bit 7 stripped on the wire and stored in bytes
+`3..4`. There is **no terminator**: the nibble `0xF` (negative 7) marks an invalid sample (`0x7F`
+SpO2, `0xFF` pulse), and trailing `0xFF` filler bytes (wire `0x7F` with their MSB bits set in
+bytes `3..4`) keep the rest of the subframe invalid. After decoding, any SpO2 outside `1..100`
+and any pulse outside `1..254` is invalid.
 
-The pulse decoder accepts a first value of `0x7F` (127 bpm), so the all-`0x7F` subframes decode
-to noise for pulse (127, 134, invalid, 6, ...: `0xFF + 7` wraps to 6). `fiedle400` therefore
-keeps a pulse value only where the SpO2 sample of the same second is valid.
+With MSB reassembly in place, all-`0x7F` no-finger subframes (`b[3]=0x7F, b[4]=0x7F`) restore to
+all-`0xFF`, so both SpO2 and Pulse decode cleanly to probe-out (`0x7F` / `0xFF`) for all 27
+samples without wrapping. `fiedle400` still keeps a pulse value only where the SpO2 sample of the
+same second is valid.
 
 **Reference capture: `bum400_20261015_194301.pcap`** (psytrap, 2026-10-15
 19:43, SpO2 Assistant downloading one manual recording; added to the archive 2026-10-21, not in
@@ -899,36 +903,37 @@ is correct:
 
 | seq | SpO2 (`D3`) | Pulse (`D2`) | bytes 3, 4 (SpO2 / Pulse) |
 | :--- | :--- | :--- | :--- |
-| 0 | no finger (all `7F`) | no finger | `7F 7F` / `7F 7F` |
-| 1 | 96 x5, then 97 x9 (14 samples) | 57, 63, 69, then 71 x11 (14 samples) | `08 7E` / `04 7E` |
+| 0 | no finger (all `7F` → `FF` after MSB) | no finger (all `7F` → `FF` after MSB) | `7F 7F` / `7F 7F` |
+| 1 | 96 ×5, then 95 ×9 (14 samples; `b[3]=08` restores `b[8]: 10→90` = `-1`) | 57, 63, 69, then 67 ×11 (14 samples; `b[3]=04` restores `b[7]: 20→A0` = `-2`) | `08 7E` / `04 7E` |
 | 2 | no finger | no finger | `7F 7F` / `7F 7F` |
 
 Decoded as `SpO2.exe` does (§F), that is 59 one-second samples: 27 without a finger
 (19:34:16-19:34:42), 14 with SpO2 and pulse (19:34:43-19:34:56), and 18 without a finger to the
-end. "One per second" rests on the header count being named a duration and on `SpO2.exe`
-reading exactly that many samples; a stopwatch-timed recording would confirm it.
+end.
 
 > [!WARNING]
-> **Corrected 2026-10-21 against the capture above.** Earlier drafts gave a "decoded reference
-> capture" with 7 subframes per series (SpO2 96-100%, Pulse 62-67, 59 samples with signal over
-> ~140), and quoted byte 4 as `0x7C, 0x00, 0x7F, 0x7F` / `0x7D, 0x00, 0x7F, 0x7F`. None of that
-> is in the only capture there is, which has the same header (19:34:16, 59 s). Where those values
-> came from is unknown. Byte 3 of the one
-> data subframe is `08` for SpO2 and `04` for Pulse, which is what the "channel marker" reading in
-> (a) predicted. The framing question from the docs review (M1) is settled: one 64-byte report
-> holds three 20-byte subframes and 4 padding bytes. The header example (M2) is this recording.
+> **Corrected 2026-10-21 and updated in `P071` against the capture above.** Earlier drafts gave a
+> "decoded reference capture" with 7 subframes per series (SpO2 96-100%, Pulse 62-67, 59 samples
+> with signal over ~140), and quoted byte 4 as `0x7C, 0x00, 0x7F, 0x7F` / `0x7D, 0x00, 0x7F, 0x7F`.
+> None of that is in the only capture there is, which has the same header (19:34:16, 59 s). The
+> 2026-10-21 draft missed `SpO2.exe`'s pre-decoder MSB reassembly (`0x4e8ac9..0x4e8b4d`), which
+> turned negative high-nibble deltas (`-1` on SpO2 `b[8]`, `-2` on Pulse `b[7]`) into positive
+> deltas (`+1`, `+2`, giving `97` and `71` instead of `95` and `67`) and left `b[3]=08`/`04`
+> misread as a channel marker. The framing question from the docs review (M1) is settled: one
+> 64-byte report holds three 20-byte subframes and 4 padding bytes. The header example (M2) is this
+> recording.
 
 > [!NOTE]
 > **Superseded notes (2026-10-15).** Earlier versions of this section carried notes on the
-> wrong base offset (`0x03` instead of `0x05`), on bytes 3..4, on nibble order, on "41 s of real
-> data in a 59-sample stream" and on `0x7F` padding. The decoder in §F settles them: the base is
-> at `0x05`, bytes 3..4 are not read, high nibble first, and the 41 s are the 27 no-finger plus
-> 14 measured seconds of the capture above. See git history for the old text.
+> wrong base offset (`0x03` instead of `0x05`), on nibble order, on "41 s of real data in a
+> 59-sample stream" and on `0x7F` padding. The decoder in §F settles them: the base is at `0x05`,
+> bytes `3..4` are the MSB bitmasks for bytes `5..18`, high nibble first, and the 41 s are the 27
+> no-finger plus 14 measured seconds of the capture above. See git history for the old text.
 
 **2026-10-21, second capture: a 5-minute, 315-sample manual recording** (psytrap, real
 hardware, `fiedle400` CLI `download`, not SpO2 Assistant). One deliberate finger-out partway
-through. Resolves the "one per second" timing question and tests the bytes-3..4 hypothesis
-above against more than one data point:
+through. Resolves the "one per second" timing question and confirms the MSB bitmask layout across
+12 subframes:
 
 - **Timing confirmed.** All 315 downloaded records carry the device's own RTC timestamp,
   incrementing by exactly one second with no gaps or repeats across the whole recording
@@ -936,17 +941,13 @@ above against more than one data point:
   downloaded record count and the first timestamp exactly. This settles "one sample per
   second" without needing an independently-timed stopwatch: the device's own clock already
   shows uniform 1 Hz spacing for 315 consecutive samples.
-- **Bytes 3..4 hypothesis from the single-sample capture above does not hold.** That capture
-  (one `7F 7F` no-finger subframe, one `08 7E`/`04 7E` finger-on subframe) suggested these
-  bytes mark finger-on/off per subframe. Across this recording's 12 subframes, bytes 3..4
-  vary subframe-to-subframe (`20 00`, `10 00`, `40 00`, `20 02`, `00 08`, `00 20`, `02 20`,
-  `00 00`, `02 00`, `40 00`, `02 7a`, SpO2 side) even though every sample in those subframes
-  has the finger on -- so this is not a simple per-subframe finger-status flag. The one
-  subframe spanning the finger-out transition (subframe 9, valid samples followed by invalid
-  ones) comes closest to the old `7F 7F` pattern at `70 7F`, but isn't an exact match either.
-  Still unknown; likely some kind of running counter or checksum rather than a status marker.
-- **`D0` kind byte:** still `0x00` in this capture too; kinds `1` and `4` remain unobserved,
-  with no known way to trigger them.
+- **Bytes `3..4` confirmed as MSB bitmasks (`P071`).** Across this recording's 12 subframes,
+  bytes `3..4` (`20 00`, `10 00`, `40 00`, `20 02`, `00 08`, `00 20`, `02 20`, `00 00`, `02 00`,
+  `40 00`, `02 7a`, SpO2 side) have set bits at the exact positions of negative high-nibble deltas
+  and trailing `0xFF` filler bytes; subframe 9 (valid samples followed by finger-out) has `70 7F`,
+  marking the `0xFF` filler run from `b[9]` through `b[18]`.
+- **`D0` kind byte:** `0x00` in both captures; `SpO2.exe` maps `0x00` = PR, `0x01` = SpO2,
+  `0x04` = PI (kinds `1` and `4` remain unobserved on PO-400 hardware).
 
 #### G. Erase (`0xA1` -> `0xD1`) -- confirmed against real hardware (T-072/T-073)
 

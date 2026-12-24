@@ -790,9 +790,8 @@ def manual_header_frame(start=MANUAL_START, samples: int = MANUAL_SAMPLES) -> by
 def manual_data_subframe(opcode: int, sequence: int, values: list[int | None]) -> bytes:
     """One `D3` (SpO2) / `D2` (pulse) subframe of 27 values (None = invalid): first value, then
     sign/magnitude delta nibbles; an invalid value is the nibble F, and every nibble after it is
-    F too (the inverse of manual.decode_subframe). A first value that is invalid makes the whole
-    subframe invalid (0x7F SpO2, 0xFF pulse)."""
-    bad = 0x7F if opcode == 0xD3 else 0xFF
+    F too (the inverse of manual.decode_subframe). Payload bytes 5..18 are 7-bit-safe on the wire
+    with their bit 7 MSBs packed into bytes 3..4 (PROTOCOL.md §3.14 F)."""
     nibbles, previous = [], values[0]
     for value in values[1:]:
         if previous is None or value is None:
@@ -804,8 +803,16 @@ def manual_data_subframe(opcode: int, sequence: int, values: list[int | None]) -
             raise ValueError(f"delta {delta} does not fit a nibble")
         nibbles.append(delta if delta >= 0 else 0x8 | -delta)
         previous = value
-    body = [opcode, sequence & 0x7F, (sequence >> 7) & 0x7F, 0, 0, bad if values[0] is None else values[0]]
-    body += [(nibbles[i] << 4) | nibbles[i + 1] for i in range(0, 26, 2)]
+    payload = [0xFF if values[0] is None else values[0]]
+    payload += [(nibbles[i] << 4) | nibbles[i + 1] for i in range(0, 26, 2)]
+    msb_lo = 0
+    msb_hi = 0
+    for i in range(7):
+        if payload[i] & 0x80:
+            msb_lo |= 1 << i
+        if payload[i + 7] & 0x80:
+            msb_hi |= 1 << i
+    body = [opcode, sequence & 0x7F, (sequence >> 7) & 0x7F, msb_lo, msb_hi] + [b & 0x7F for b in payload]
     return bytes(body + [sum(body) & 0x7F])
 
 

@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 
-from .checksums import SEVEN_BIT_MASK, SEVEN_BIT_SHIFT, calculate_checksum_7bit
+from .checksums import MSB_BIT, SEVEN_BIT_MASK, SEVEN_BIT_SHIFT, calculate_checksum_7bit
 from .models import HEART_RATE_MAX_STORED, SPO2_MAX, Framing, ResponseHeader
 
 HEADER = 0xD0
@@ -40,8 +40,12 @@ DELTA_SIGN_BIT = 0x08
 DELTA_MAGNITUDE_MASK = 0x07
 DELTA_INVALID_MAGNITUDE = 7
 YEAR_BASE = 2000
+SUBFRAME_MSB_LO_OFFSET = 3
+SUBFRAME_MSB_HI_OFFSET = 4
 SUBFRAME_BASE_OFFSET = 5
 SUBFRAME_DELTA_OFFSET = 6
+SUBFRAME_PAYLOAD_LENGTH = 14
+SUBFRAME_MSB_GROUP_SIZE = 7
 
 # Frame lengths of everything that can share a report with the manual-mode replies.
 _FRAME_LENGTH = {
@@ -140,7 +144,7 @@ def split_frames(stream: bytes) -> tuple[list[bytes], bytes]:
 class ManualHeader:
     start: datetime | None
     samples: int          # one per second
-    kind: int             # byte 1; 0 in the only capture (other values select other decoders in SpO2.exe)
+    kind: int             # byte 1: 0x00=PR, 0x01=SpO2, 0x04=PI in SpO2.exe (0x00 in captures)
 
 
 def parse_header(frame: bytes) -> ManualHeader | None:
@@ -162,21 +166,31 @@ def subframe_sequence(frame: bytes) -> int:
 def decode_subframe(frame: bytes) -> list[int]:
     """Always 27 values, as SpO2.exe decodes them: invalid ones are 0x7F (SpO2) or 0xFF (pulse).
 
-    Byte 5 is the first value; bytes 6..18 each hold two deltas, high nibble first, as sign
-    (bit 3) and magnitude (bits 0..2). A negative 7 (nibble 0xF) marks an invalid sample, and
-    the deltas after it build on that invalid value, so they stay invalid until the subframe
-    ends. That is how a recording ends inside a subframe (0x7F filler bytes).
+    Wire bytes 5..18 are 7-bit safe; bytes 3..4 carry their bit 7 MSBs (SpO2.exe
+    0x4e8ac9..0x4e8b4d): bit (i - 5) of byte 3 restores bit 7 of byte i for i = 5..11, and
+    bit (i - 12) of byte 4 restores bit 7 of byte i for i = 12..18. After MSB reassembly,
+    byte 5 is the first value (0xFF = all probe-out) and bytes 6..18 each hold two deltas,
+    high nibble first, as sign (bit 3) and magnitude (bits 0..2). A negative 7 (nibble 0xF)
+    marks an invalid sample, and trailing 0xFF filler bytes keep the rest of the subframe
+    invalid.
     """
     is_spo2 = frame[0] == SPO2_DATA
     bad, high = (NO_SPO2, SPO2_MAX) if is_spo2 else (NO_PULSE, HEART_RATE_MAX_STORED)
-    base = frame[SUBFRAME_BASE_OFFSET]
+    msb_lo = frame[SUBFRAME_MSB_LO_OFFSET]
+    msb_hi = frame[SUBFRAME_MSB_HI_OFFSET]
+    payload = bytearray(frame[SUBFRAME_BASE_OFFSET:SUBFRAME_BASE_OFFSET + SUBFRAME_PAYLOAD_LENGTH])
+    for i in range(SUBFRAME_MSB_GROUP_SIZE):
+        if msb_lo & (1 << i):
+            payload[i] |= MSB_BIT
+        if msb_hi & (1 << i):
+            payload[i + SUBFRAME_MSB_GROUP_SIZE] |= MSB_BIT
+    base = payload[0]
     if base <= 0 or base > high:
         base = bad
     if base == bad:
         return [bad] * SAMPLES_PER_SUBFRAME
     values = [base]
-    delta_end = SUBFRAME_DELTA_OFFSET + (SAMPLES_PER_SUBFRAME - 1) // 2
-    for byte in frame[SUBFRAME_DELTA_OFFSET:delta_end]:
+    for byte in payload[1:]:
         for nibble in (byte >> DELTA_NIBBLE_SHIFT, byte & DELTA_NIBBLE_MASK):
             magnitude = nibble & DELTA_MAGNITUDE_MASK
             if nibble & DELTA_SIGN_BIT:
@@ -187,11 +201,7 @@ def decode_subframe(frame: bytes) -> list[int]:
 
 
 def records(spo2: list[int], pulse: list[int], samples: int) -> list[tuple[int | None, int | None]]:
-    """(SpO2, pulse) per second; both None where the SpO2 sample is invalid (no finger).
-
-    The pulse decoder keeps "valid" bytes after an invalid sample (0xFF + 7 wraps to 6), so a
-    pulse value only counts where SpO2 has one.
-    """
+    """(SpO2, pulse) per second; both None where the SpO2 sample is invalid (no finger)."""
     out: list[tuple[int | None, int | None]] = []
     for i in range(samples):
         spo2_value = spo2[i] if i < len(spo2) else NO_SPO2
