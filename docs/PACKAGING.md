@@ -23,10 +23,12 @@ Binaries are unsigned (RELEASE_PLAN D1); the release notes explain SmartScreen.
 
 ## Linux
 
-- `install.sh` copies the binary to `~/.local/bin` and warns if that is not on `PATH`.
-  `install.sh --uninstall` removes it and asks before removing the saved settings.
+- `install.sh` copies the binary to `~/.local/bin`, warns if that is not on `PATH`, and creates
+  a desktop launcher (`Terminal=false`) that launches the GUI directly in `~/Documents/fiedle400`.
+  `install.sh --uninstall` removes them and asks before removing the saved settings.
 - Device access needs a one-time root step: `sudo ./fiedle400_setup-udev.sh`. It writes
-  the `99-pulsox*.rules` files in `/etc/udev/rules.d/` (USB `28e9:028a`) and nothing else.
+  the `99-pulsox*.rules` files in `/etc/udev/rules.d/` (USB `28e9:028a`) and offers
+  `[Y/n]` to add your user to the `dialout` group for USB-serial models (`PO-250`, `PO-300`).
   Verify afterwards with `fiedle400 selftest`.
 - Minimum: Ubuntu 22.04 LTS (psytrap, 2026-11-02). CI builds on `ubuntu-22.04` and runs the
   packaged asset in a clean `ubuntu:22.04` container (`--version`, `--help`, `config`; T-050).

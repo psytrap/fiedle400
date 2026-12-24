@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hwsim import scrub_environment, FakeOximeter, Trace, VirtualClock, make_fake_hid_module  # noqa: E402
 import test_hwsim_realtrace as rt  # noqa: E402
 
-from fiedle400 import cli, protocol, serial_port  # noqa: E402
+from fiedle400 import cli, device_helpers, protocol, serial_port  # noqa: E402
 from fiedle400.engine import SerialDeviceEngine  # noqa: E402
 from fiedle400.hid_driver import PulsoxHidDevice, _uevent_matches  # noqa: E402
 
@@ -573,16 +573,16 @@ class TestUnknownModel(unittest.TestCase):
     def test_unknown_model_asks_for_the_info_output(self):
         device = mock.MagicMock(backend_name="hid")
         device.get_descriptor_info.return_value = {"vid_hex": "0483", "pid_hex": "5751"}
-        lines = cli._model_lines(device, "50X")
+        lines = device_helpers.model_lines(device, "50X")
         self.assertIn("0483:5751", lines[0])
         self.assertIn("fiedle400 info", lines[1])
-        self.assertFalse(cli._erase_supported(device))
+        self.assertFalse(device_helpers.erase_supported(device))
 
     def test_po400_usb_id_keeps_erase(self):
         device = mock.MagicMock(backend_name="hidraw")
         device.get_descriptor_info.return_value = {"vid_hex": "28E9", "pid_hex": "028A"}
-        self.assertTrue(cli._erase_supported(device))
-        self.assertEqual(cli._model_lines(device, "50F"), ["Pulox PO-400  (USB HID, 28E9:028A)"])
+        self.assertTrue(device_helpers.erase_supported(device))
+        self.assertEqual(device_helpers.model_lines(device, "50F"), ["Pulox PO-400  (USB HID, 28E9:028A)"])
 
 
 if __name__ == "__main__":

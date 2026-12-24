@@ -2,9 +2,9 @@
 
 Bit- and byte-accurate wire protocol reference for the **second, unrelated** Contec protocol
 documented in this repo ("protocol B" in `CMS50_COMPATIBILITY.md`), used by the CMS50F with
-firmware 3.7, the CMS50I and the CMS50H. **Not implemented for download in `fiedle400`** (T-105
-is on hold); `fiedle400` only probes for it, to tell a protocol-B device apart from a supported
-one and refuse clearly instead of guessing (`fiedle400/serial_port.py::probe_cms50f37`,
+firmware 3.7, the CMS50I, the CMS50H, and the Pulox PO-250. **Read-only download is implemented
+for the PO-250 (`fiedle400/engine/cms50f37.py::Cms50F37Engine`)**; other protocol-B models
+(`CMS50*`) are probed and refused clearly instead of guessing (`fiedle400/serial_port.py::probe_cms50f37`,
 `fiedle400/protocol/cms50f37.py`).
 
 This is the wire-level sibling of `PROTOCOL.md` (which documents the PO-400's own protocol,
@@ -59,9 +59,11 @@ above, not seen directly.
 | `AB` | Username query | `05` | Src; Wire | |
 | `AC` | Perfusion-index-available query | `0E` | Src; Wire | |
 | `AD` | User count | `10` | Src; Wire | |
-| `AE` | **Erase a recording** | -- | Src | **Never sent by `fiedle400`; no code path can reach it (no engine exists)** |
+| `AE` | **Erase a recording** | -- | Src | **Never sent by `fiedle400`; no code path can reach it (`Cms50F37Engine` is read-only)** |
 | `AF` | Unknown | (none) | Wire | Sent in the capture's command sequence; no reply observed |
 | `B0` | Device info | `11` | Src; Wire | Fields unknown |
+| `B1` | Synchronize device time | `0B` | RE | `[hour, minute, second, 0, 0, 0]` (`SpO2.exe` `0x4916da..0x49173a`); **never sent by `fiedle400`** |
+| `B2` | Synchronize device date | `0B` | RE | `[year // 100, year % 100, month, day, weekday, 0]` via `idiv 0x64` (`SpO2.exe` `0x4916da..0x49173a`); **never sent by `fiedle400`** |
 | `B3` | Unknown | `13`, `14` | Wire | Blanks / zeros in the capture |
 
 ### 2.2 Reply Frame Lengths (by code, byte 0)
@@ -79,6 +81,7 @@ From OSCAR's length table, reproduced as `fiedle400.protocol.cms50f37.LENGTHS` (
 | `08` | 8 | Session duration |
 | `09` | 6 | Sample data, CMS50I (1 sample + PI) |
 | `0A` | 4 | Session count |
+| `0B` | 4 | Command feedback (`[cmd, reason_code]`: `0x00` completed, `0x03` device recording, `0x05` feature not supported; RE `0x50ea9d`) |
 | `0C` | 2 | Hello ack |
 | `0E` | 3 | Perfusion-index-available |
 | `0F` | 8 | Sample data, CMS50F (3 samples) |
@@ -152,13 +155,10 @@ smart_device_assistant/`) found **two separate command-send functions**:
   space. Its call sites fire `A7 A2 A0 B0 AC B3` in that exact order, matching the first six
   commands of the 2014 wire capture above almost verbatim.
 
-**One unresolved discrepancy (RE, not explained):** the frame this second function builds starts
-`7D 80 [opcode] ...` -- byte 1 is a literal, never-overwritten `0x80`, not the `0x81` the 2014
-wire capture and OSCAR's source show. Confirmed by direct disassembly (the byte is written once,
-at function entry, and never touched again before the frame is handed to the write call). This
-may be a genuine variant, something resolved in a later encoding step not visible in this
-function, or a different device/mode than the one captured in 2014. Treat as an open question,
-not a correction to §1.1's `7D 81` rule, which rests on the Wire evidence.
+**Framing check (`7D 80` vs `7D 81`, resolved by RE):** `0x4915c5` initially writes `0x80` to
+byte 1, then calls `0x4c0682` (`encode_high_byte`), which packs bit 7 of the 7 payload bytes
+(`[opcode, arg0..arg5]`) into byte 1. Because `opcode >= 0x80` and 7-bit arguments are `< 0x80`,
+byte 1 becomes `0x81` on the wire, matching §1.1's `7D 81` framing rule and the 2014 wire capture.
 
 This function's existence is the mechanical explanation for why a real PO-300 owner's device was
 detected by "Smart Device Assistant" (which bundles this build) but not by plain "SpO2 Assistant"
@@ -201,8 +201,16 @@ PO-250.** Every other protocol-B device is refused.
   until the announced number of samples or 2 s of silence; a warning if fewer came, then `A7`).
   `A4` is a length in bytes, 2 per 1 Hz sample (41,808 → 20,904 samples, 5 h 48 m 24 s in the
   capture; kaivol reads `length / 6` frames of 3 samples).
-- **Refused, never sent:** erase (`AE`), `AA`, clock (`read-time`, `set-time`), live mode
-  (`detect`). `clear` is refused on every serial port anyway (T-104).
+- **Refused, never sent:** erase (`AE`), `AA`, clock (`read-time`, `set-time`, `B1`/`B2`), live
+  mode (`detect`). `clear` is refused on every serial port anyway (T-104).
+- **Clockless PO-250 hardware note:** A real Pulox PO-250 (`10C4:EA60`, `A8` model `"50D(A)+"`)
+  has no hardware RTC or on-device `Clock` menu (confirmed in the official Pulox PO-250 manual,
+  where `Settings` contains only `Alarm`, `Record`, and `Exit`, and batteries are removed when
+  idle >2 hours). Its `A5` start date/time frames return all zeros (`0x07` + `0x12`). Matching
+  SpO2 Assistant (`SpO2.exe` v3.1.0.1), `fiedle400` displays `00:00:00` in session listings,
+  emits relative elapsed `HH:MM:SS` sample timestamps starting at `00:00:00`, writes zero-date
+  `(0, 0, 0, 0, 0, 0)` `.SpO2` headers (see `SPO2_FORMAT.md` §3), and names default downloads
+  `fiedle400_download_<YYYY-MM-DDTHHMMSS>.<ext>`.
 - **Tests:** `tests/test_protocol_b.py` replays the 2014 capture (1 recording, 2014-08-03
   03:18:48, 20,904 announced, 8,202 received, one warning); the serial emulator's default model
   serves the same data over a real pseudo-terminal (`tests/test_serial_emulator.py`).

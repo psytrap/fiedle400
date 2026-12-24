@@ -43,6 +43,9 @@ All multi-byte numeric fields are stored in **Little-Endian** byte order (`<I`).
 | `0x0434` | 4 B | `uint32_le` | **Start Second** | Second of recording start (`0` – `59`). |
 | `0x0438` | 4 B | `uint32_le` | **Sample Count ($N$)** | Total number of 1-second sample records ($1\text{ Hz}$). |
 
+> [!NOTE]
+> **Clockless recordings (`0, 0, 0, 0, 0, 0`):** Devices without a hardware RTC (such as the Pulox PO-250 / CMS50D+) report all-zero `A5` start date/time frames. `SpO2.exe` keeps `(0, 0, 0, 0, 0, 0)` in offsets `0x0420`–`0x0434` instead of substituting the PC clock, OSCAR detects clockless recordings via `00:00`, and `fiedle400`'s writer (`export.build_spo2_binary`) and reader (`recording.read_spo2_file`) preserve `(0, 0, 0, hour, minute, second)` <-> elapsed `"HH:MM:SS"` sample timestamps with `start_date_time = None`.
+
 ---
 
 ## 4. Payload Specification (Starting at Offset `0x043C`)
@@ -83,8 +86,8 @@ T-022), so it never draws a fall across the pause.
      sentinel-padded gap, reported as the correct 6:11 duration). The reverse direction was
      also checked: `fiedle400/recording.py`'s `read_spo2_file` (then in `plot.py`, moved by T-013) correctly decoded a real
      SpO2-Assistant-written capture (`archive/capture/..._joint.SpO2`, 11480 records,
-     timestamp span matching exactly). Full details:
-     `tickets/done/2026-W43/T-011-spo2-assistant-interop-check.md`.
+     timestamp span matching exactly). Historical ticket:
+     `T-011` (see `.planning/archive.md`).
 
 2. **OSCAR (Open Source CPAP Analysis Reporter)**:
    - Imports `.SpO2` files via the **Oximetry Import Wizard**.
@@ -137,8 +140,9 @@ T-022), so it never draws a fall across the pause.
        convention, not something OSCAR's actual importer checks for.
 
 3. **`fiedle400` CLI & Python Library**:
-   - Native export support: `--format spo2` / `-f spo2` (default format).
+   - Native export support: `--format spo2` / `-f spo2` (default format is `html`).
    - File extension: `.spo2` or `.SpO2`.
+   - Zero-date `(0, 0, 0, hour, minute, second)` headers round-trip with `start_date_time = None` and elapsed `"HH:MM:SS"` timestamps through `recording.read_spo2_file` and `export.build_spo2_binary`; default filenames for clockless downloads use the single PC store timestamp `fiedle400_download_<YYYY-MM-DDTHHMMSS>.<ext>`.
 
 ---
 
@@ -341,8 +345,8 @@ previously-undecoded report fields were confirmed from the live UI's German labe
 `Durchschn. niedrige SpO2<88%` (mean nadir of only those sub-criteria events) --
 both matched exactly. The only discrepancy across all three runs: Basal SpO2 read
 +0.8 pts higher than predicted every time (see §7.1's note on excluded ranges, still
-*inferred* not confirmed). Full comparison and raw report files:
-`tickets/done/2026-W43/T-019-validate-desat-algorithm-in-spo2-assistant.md`.
+*inferred* not confirmed). Historical ticket:
+`T-019` (see `.planning/archive.md`).
 
 ### 7.3 Pulse-rate events
 

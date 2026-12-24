@@ -1,0 +1,35 @@
+# 🧭 Engineering Practices (`fiedle400`)
+
+On-demand practices and verification index for `/supernature` sanity checks and diff review. References canonical configs and rules without duplicating them.
+
+## 🛡️ Core Contract & Rules
+- **Project invariants & source of truth:** [AGENTS.md](../AGENTS.md) (recordings > `docs/PROTOCOL.md` > `docs/ARCHITECTURE.md` / `docs/RELEASE_PLAN.md` > code; never erase device flash in tests/tooling).
+- **Naming & style:** [.agents/rules/coding-conventions.md](rules/coding-conventions.md).
+- **Periodic code/test review rubric:** [.agents/rules/code-review-standards.md](rules/code-review-standards.md).
+- **Oximetry data reporting:** [.agents/rules/implausible_data_warning.md](rules/implausible_data_warning.md).
+- **Planning:** [.planning/README.md](../.planning/README.md) (`Compact` stateless plans, minimal archive in `.planning/archive.md`).
+
+## 🧪 Verification Matrix
+
+| Tier | Command | Scope / Gate |
+| :--- | :--- | :--- |
+| **Unit & Simulator** | `python3 -m unittest discover -s tests -t .` | Default suite (system `python3`, no hardware, stdlib only on Linux — enforces Gate G4); enforced in CI across Linux/Windows/macOS ([tests.yml](../.github/workflows/tests.yml)). |
+| **Static Check** | `.venv/bin/python -m pyflakes fiedle400 tests scripts` | Zero warnings, exit code `0` (Windows: `.venv\Scripts\python -m pyflakes ...`); enforced on Linux in CI ([tests.yml](../.github/workflows/tests.yml)). |
+| **Pre-flight Long Sim** | `FIEDLE400_PREFLIGHT=1 python3 -m unittest tests.test_preflight_long_t117` | Opt-in long simulated downloads (release gate G12; system `python3`). |
+| **Binary Build (G5)** | `.venv/bin/python -m PyInstaller --clean -y fiedle400.spec` | Local standalone binary build (bundles `hidapi` + `tkinter`); verify `./dist/fiedle400 --version` and live device `info`. |
+| **Hardware Selftest** | `python3 -m fiedle400 selftest` (or `.venv/bin/python -m fiedle400 selftest` to include `hid`) | Local-only, read-only real-device check (detection, handshake, clock, sessions). |
+| **Live Hardware Suite** | `FIEDLE400_LIVE=1 .venv/bin/python -m unittest tests.test_device_live -v` | Local-only, opt-in real-device tests across both `hidraw` and `hid` backends (serialized via lock file). |
+| **Version Check** | `python3 scripts/bump_version.py show` | Verifies version alignment across manifests (also checked on `v*` tags in CI). |
+
+## 🔧 Test-Harness Standards
+- Every behavior change includes a test that fails without it; prefer [tests/hwsim.py](../tests/hwsim.py) and real-trace fixtures (`tests/fixtures/*.trace.json`) over hand-built bytes and mocks.
+- Tests must be machine-independent: never touch real `/dev`, `/sys`, user config, attached hardware, or `FIEDLE400_*` / `PO400_*` env vars (use `hwsim.scrub_env`).
+- Patch `fiedle400.engine.device.time` with `VirtualClock` in tests so engine sleeps remain real on hardware.
+- Record new fixtures with `tests/capture_tools/record_exchange.py` (read-only) and review for personal data before committing.
+
+## 🚀 Delivery & Definition of Done
+- **Build & dependencies:** [pyproject.toml](../pyproject.toml) (Python >=3.11; `hidapi` on Windows/macOS only; Linux `hidraw` is stdlib-only).
+- **Dev toolchain (`.venv`):** Bootstrap via `python3 -m venv --clear .venv && .venv/bin/python -m pip install -e ".[dev]"` (Windows: `py -3 -m venv --clear .venv && .venv\Scripts\python -m pip install -e ".[dev]"`). Keep default `unittest` runs on system `python3` so Gate G4 stays enforced locally.
+- **CI & releases:** [tests.yml](../.github/workflows/tests.yml), [build-release.yml](../.github/workflows/build-release.yml), [docs/PACKAGING.md](../docs/PACKAGING.md), and [docs/RELEASE_PLAN.md](../docs/RELEASE_PLAN.md) (§1 versioning, §2 release gates).
+- **Version bumps:** Only via `scripts/bump_version.py` per `docs/RELEASE_PLAN.md` §1 (once when a plan/release closes, or when explicitly asked).
+- **Definition of Done:** `unittest` green, `pyflakes` clean, affected docs synced (`README.md`, `docs/PROTOCOL.md`, `docs/RELEASE_PLAN.md`), code/doc disagreements resolved (never left in both), no leftover debug prints, names per `coding-conventions.md`, and `analysis/*.md` CRLF/NUL preserved (`open(p, newline="")`).

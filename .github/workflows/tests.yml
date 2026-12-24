@@ -39,5 +39,20 @@ jobs:
             exit 1
           fi
 
+      - name: Install xvfb (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb
+
       - name: Unit & mock tests (stdlib only, zero-dependency check)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python -m unittest discover -s tests -t . -v
+
+      - name: Unit & mock tests (stdlib only, zero-dependency check)
+        if: runner.os != 'Linux'
         run: python -m unittest discover -s tests -t . -v
+
+      - name: Static check (pyflakes)
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install pyflakes
+          python -m pyflakes fiedle400 tests scripts

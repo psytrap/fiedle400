@@ -11,11 +11,13 @@ against a PO-250), and replayed against a real CMS50F 3.7 download by SpO2 Assis
 """
 
 import time
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
+from ..export import format_elapsed_timestamp
 from ..protocol import DeviceInfo, SessionInfo
 from ..protocol import cms50f37 as protocol_b
+from .device import DownloadCancelledError
 
 REPLY_TIMEOUT = 1.0    # OSCAR waits up to 2 s; the capture answers within about 30 ms
 REPLY_DEADLINE = 5.0   # a short reply never takes longer, even on a line that keeps sending (T-114 #4)
@@ -170,39 +172,64 @@ class Cms50F37Engine:
         return sessions
 
     # --- download --------------------------------------------------------------------------
-    def download_session(self, session_info: SessionInfo, debug: Union[bool, int] = 0) -> List[Dict[str, Any]]:
+    def download_session(
+        self,
+        session_info: SessionInfo,
+        debug: Union[bool, int] = 0,
+        on_progress: Optional[Callable[[int, int], None]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> List[Dict[str, Any]]:
         """`A7`, `A2`, then `A6 [session]`; the device streams data frames and goes quiet at the end."""
         expected = session_info.record_count
-        base_timestamp = session_info.timestamp or datetime.now()
+        base_timestamp = session_info.timestamp
         self._hello(debug=debug)
         self._send(protocol_b.SESSION_DATA, session=session_info.session_id - 1,
                    user=session_info.user_id - 1, debug=debug)
 
         pairs: List[Tuple[Optional[int], Optional[int]]] = []
         next_note = PROGRESS_EVERY
+        cancelled = False
 
         def done(frames: Frames) -> bool:
-            nonlocal next_note
+            nonlocal next_note, cancelled
+            added = False
             while frames:
-                pairs.extend(protocol_b.samples(frames.pop(0)))
+                new_samples = protocol_b.samples(frames.pop(0))
+                if new_samples:
+                    pairs.extend(new_samples)
+                    added = True
+            if added and on_progress is not None:
+                total = expected or len(pairs)
+                on_progress(min(len(pairs), total), total)
+            if cancel_check is not None and cancel_check():
+                cancelled = True
+                return True
             if len(pairs) >= next_note:
                 print(f"  ... {len(pairs):,} of {expected:,} samples")
                 next_note += PROGRESS_EVERY
             return expected > 0 and len(pairs) >= expected
 
         self._read_frames(done, timeout=QUIET_END, debug=debug)
+        if cancelled:
+            self._send(protocol_b.HELLO1, debug=debug)
+            raise DownloadCancelledError("Download cancelled by user.")
         if expected > 0 and len(pairs) >= expected:
             pairs = pairs[:expected]
         self._send(protocol_b.HELLO1, debug=debug)  # stop a stream that may still be running
 
         records = []
         for index, (spo2, pulse) in enumerate(pairs):
+            timestamp_text = (
+                (base_timestamp + timedelta(seconds=index)).isoformat()
+                if base_timestamp is not None
+                else format_elapsed_timestamp(index)
+            )
             records.append({
                 "session_id": session_info.session_id,
                 "user_id": session_info.user_id,
                 "block_id": 1,
                 "sequence": index,
-                "timestamp": (base_timestamp + timedelta(seconds=index)).isoformat(),
+                "timestamp": timestamp_text,
                 "spo2": spo2,
                 "heart_rate": pulse,
                 "flags": "ok" if spo2 is not None else "probe-out",

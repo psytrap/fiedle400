@@ -539,7 +539,7 @@ _TEMPLATE = """<!doctype html>
 """
 
 
-def build_viewer_html(records):
+def build_viewer_html(records, username=None):
     """Builds a self-contained HTML page with `records` injected as inline JSON.
 
     `records` is the list of dicts fiedle400's engine/export already produce
@@ -582,5 +582,7 @@ def build_viewer_html(records):
             "parameters": {"drop": desaturation.PULSE_DROP, "min_time": desaturation.PULSE_MIN_TIME},
         },
     }
+    if isinstance(username, str) and username.strip():
+        analysis["username"] = username.strip()
     events_json = json.dumps(analysis).replace("<", "\\u003c")
     return _TEMPLATE.replace("%%DATA%%", data_json).replace("%%EVENTS%%", events_json)

@@ -1,8 +1,8 @@
-# Rule: Pending-Steps Checklist While Working on a Ticket
+# Rule: Pending-Steps Checklist
 
 ## Trigger
-- Always active for every ticket, however small, while an agent (local or cloud) works on
-  it, and for any other task with more than one step. Also part of the ticket lifecycle (`tickets/README.md`, step 2).
+- Always active for every plan, however small, while an agent works on
+  it, and for any other task with more than one step (see `.planning/README.md`).
 
 ## Guidelines
 1. Keep the pending-steps checklist (the agent's status panel the user sees while it
@@ -18,11 +18,11 @@
 Example:
 
 ```
-Patch 0023 for T-017
+P017
 
 ✓ Synced against the device
 ✱ Writing SPO2_FORMAT.md §7
-○ Build patch 0023
+○ Run tests
 ```
 
 ## Why

@@ -59,8 +59,28 @@ class Finding03SessionOrder(unittest.TestCase):
                 SessionInfo(session_id=3, user_id=1, record_count=60, timestamp=datetime(2026, 11, 3, 22, 0))]
 
     def test_picked_sessions_are_joined_oldest_first(self):
-        picked = cli.parse_session_selection("3,1", self.sessions())
-        self.assertEqual([session.session_id for session in picked], [1, 3])
+        from fiedle400 import wizard
+
+        picked = self.sessions()
+        download_order = []
+        fake_engine = mock.MagicMock(protocol="po400", download_warnings=[])
+
+        def fake_download(session, debug=0, on_progress=None, cancel_check=None):
+            download_order.append(session.session_id)
+            return records_at(session.timestamp, 2)
+
+        fake_engine.download_session.side_effect = fake_download
+        controller = wizard.WizardController(
+            device_factory=lambda **_kwargs: mock.MagicMock(),
+            engine_factory=lambda device, background_reader=True: fake_engine,
+            snapshot_function=lambda _backend: (),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            outcome = controller.download_sessions(
+                [picked[2], picked[0]], os.path.join(directory, "ordered.csv")
+            )
+        self.assertTrue(outcome.ok)
+        self.assertEqual(download_order, [1, 3])
 
     def test_a_record_earlier_than_the_one_before_is_a_warning(self):
         later = records_at(START + timedelta(hours=3), 5)
@@ -109,11 +129,11 @@ class Finding05NoEmptyFileOnError(TempDirectory):
         page = os.path.join(self.directory, "night.html")
         with open(page, "w", encoding="utf-8") as old:
             old.write("old page")
-        args = types.SimpleNamespace(file=source, convert=True, output=None)
+        args = types.SimpleNamespace(file=source, output=None)
         with mock.patch.object(spo2_viewer, "build_viewer_html", side_effect=RuntimeError("boom")), \
                 mock.patch("builtins.print"):
             with self.assertRaises(RuntimeError):
-                cli.command_view(args)
+                cli.command_convert(args)
         with open(page, encoding="utf-8") as kept:
             self.assertEqual(kept.read(), "old page")
 

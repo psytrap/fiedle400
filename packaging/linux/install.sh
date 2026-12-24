@@ -90,11 +90,11 @@ Comment=Pulsox PO-400 pulse oximeter: download and view recordings
 Exec=$BIN_DIR/fiedle400
 Path=$WORK_DIR
 Icon=utilities-system-monitor
-Terminal=true
+Terminal=false
 Categories=Utility;
 EOF
 chmod +x "$DESKTOP_FILE"
-echo "Installed desktop launcher: $DESKTOP_FILE (opens a terminal in $WORK_DIR)"
+echo "Installed desktop launcher: $DESKTOP_FILE (launches GUI in $WORK_DIR)"
 command -v update-desktop-database >/dev/null 2>&1 && \
     update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
 

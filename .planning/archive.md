@@ -1,0 +1,181 @@
+# 📦 Planning Archive
+
+Minimal archive of completed plans (and historical `T-NNN` tickets migrated from `.ticket/DONE.md`), grouped by ISO week (`%G-W%V`, Monday start). Plan files are deleted on close; add a one-line summary here and remove the row from `.planning/README.md`.
+
+## Completed Plans & Historical Tickets
+
+### 2026-W52 (Mon 2026-12-21 to Sun 2026-12-27)
+
+| Plan | Summary |
+| :---: | :--- |
+| `P041` | Closed as Won't Do after real PO-400 (`28E9:028A`, `50F`) hardware check: on-device System menu `ID user` is read-only (long-press does nothing), no PC opcode switches users, and live `0xEC` headers only ever emit `user_id = 1`; documented in `docs/PROTOCOL.md` §3.2 |
+| `P131` | Refactored CLI subcommands and helpers: removed `read-time`, `detect`, `download -a/--all/--debug`, and partial `Ctrl+C` saves (`exit 130`); split `view` / `convert`; kept `set-time [TIMESTAMP]` (default system time) and `clear -s` (marked future/unsupported); fixed serial `selftest` HID sysfs skip & `-v` forwarding; embedded `username` and record-based default filenames in CLI exports; extracted `fiedle400/browser.py` and `fiedle400/device_helpers.py` (zero `wizard.py -> cli.py` imports); updated `fiedle400.spec`, `fiedle400.iss`, tests, `README.md`, and `docs/ARCHITECTURE.md` |
+| `P128` | Retired the interactive terminal wizard (`run_interactive_wizard`, TUI prompt helpers, `readline`, `--tui`/`--gui` flags), TUI-only `console.py` shims (`enlarge_owned_console`, `pause_before_exit_if_owned`), and `RUNNING_FIEDLE400_TESTS`; switched `install.sh` desktop entry to `Terminal=false`, replaced TUI tests with GUI-launch/headless-hint tests, and synced `README.md`, `docs/ARCHITECTURE.md`, and `docs/PACKAGING.md` |
+| `P048` | Retired (superseded by `P128`): the interactive terminal `input()` wizard and `builtins.input` mocking tests were removed |
+| `P130` | Aligned clockless PO-250 recordings (`session.timestamp is None`) with SpO2 Assistant: `00:00:00` session start display, elapsed `HH:MM:SS` sample timestamps, zero-date `.SpO2` header `(0, 0, 0, hour, minute, second)` two-way round-trip (`export.py`/`recording.py`), `fiedle400_download_<YYYY-MM-DDTHHMMSS>.<ext>` default filenames, tests, and `PROTOCOL_B.md`/`SPO2_FORMAT.md` sync |
+| `P129` | Standardized split dev `.venv` toolchain (`pyproject.toml` `[dev]`, `.venv/bin/python -m`), zero-exception `pyflakes` (`cli.py` `_ = readline`), CI `pyflakes` step in `tests.yml`, and two-interpreter docs |
+| `P054` | Embedded static `tkinter` wizard screenshot (`docs/images/wizard-screen-device.png`) in `README.md` |
+| `P040` | Implemented headless `fiedle400/wizard.py`, `tkinter.ttk` `fiedle400/wizard_gui.py`, engine progress/cancel hooks, `--gui`/`--tui` fallback, Windows owned-console `FreeConsole()`, `fiedle400.spec` hidden imports, CI `xvfb-run -a`, and tests |
+| `P093` | Added local User #1 username persistence in `fiedle400/config.py`, `config --username`, HTML viewer export metadata, wizard `Set username` dialog, and `docs/PROTOCOL.md` §3.2 note |
+| `P057` | Consolidated `generate_iso_filename` and `get_next_available_filename` in `fiedle400/export.py` (with `YYYYMMDD_HHMMSS` guard) and auto-postfixed colliding filenames in `export_records` |
+| `P127` | Settled tkinter wizard UI spec (`docs/WIZARD_UI.md` + rendered `docs/images/wizard-screen-*.png`), updated clickable prototype `scripts/wizard_gui_mockup.py` + `tests/test_wizard_gui_mockup.py`, and synced `P040` |
+| `P120` | Added pre-flight gate G13 in `docs/RELEASE_PLAN.md` §2 prompting user to run `/supernature` comprehensive check before tagging |
+| `P125` | Slimmed root `AGENTS.md` from 97 lines to ~28 lines of always-on guardrails and routing pointers |
+| `P124` | Anchored remaining CLI contracts in `docs/ARCHITECTURE.md` and removed stale cloud-workflow banner from `docs/RELEASE_PLAN.md` |
+| `P121` | Merged `docs/AGENTS.md` into root `AGENTS.md`; remaining refactor split into `P123` (done), `P124`, and `P125` |
+| `P123` | Created `.agents/supernature.md` on-demand practices and verification index |
+| `P122` | Removed cloud/local split, patch-sync workflow (`scripts/sync_patch.py`, `tests/test_sync_patch.py`), `to_local/`, and `handoff/` |
+
+### 2026-W45 (Mon 2026-11-02 to Sun 2026-11-08)
+
+| Ticket | Title | Owner |
+| :---: | :--- | :---: |
+| `T-110` | Fix the code-review findings in the PO-250 protocol-B engine | Cloud |
+| `T-117` | Long-recording pre-flight tests on the hardware simulator (PO-400 over HID, PO-250 over serial) | Cloud |
+| `T-116` | Arduino emulator accepts an erase and reports no recordings until the model string is read again | Cloud |
+| `T-115` | Fix the code-review findings in export, viewer, recording and config | Cloud |
+| `T-114` | Fix the code-review findings in the HID and serial transports | Cloud |
+| `T-113` | Fix the code-review findings in the frame detector and protocol decoders | Cloud |
+| `T-112` | Fix the code-review findings in the PO-400 download engine | Cloud |
+| `T-111` | Fix the code-review findings in the CLI | Cloud |
+| `T-097` | Verify the real Windows installer upgrades a pre-existing install cleanly | Local |
+| `T-077` | Check why the Linux release asset is `tar.gz.zip` | Either |
+| `T-049` | CI/release-workflow debt (Ubuntu 26, Actions Node 20 warnings, macOS Gatekeeper) | Either |
+| `T-095` | Beta rollout -- advertise `fiedle400` and find users | Local |
+| `T-065` | Installer should only offer English, not German | Either |
+| `T-050` | Check the Linux binary against an older Ubuntu LTS in CI (minimum: 22.04) | Either |
+| `T-043` | Write down coding conventions, starting with identifier names | Either |
+| `T-106` | Rename short identifiers that break the naming rule | Cloud |
+| `T-046` | Repo clean-up -- deep pass (decisions needed) | Either |
+| `T-105` | PO-250 download (protocol B) -- ships marked experimental | Cloud |
+
+### 2026-W44 (Mon 2026-10-26 to Sun 2026-11-01)
+
+| Ticket | Title | Owner |
+| :---: | :--- | :---: |
+| `T-084` | Checksum-failed frames dropped silently on long session downloads, no retry | Local |
+| `T-088` | Evaluate a continuously-running background reader thread for the serial engine | Local |
+| `T-089` | Finish cleaning up request/response sequencing (remaining single-shot reads, erase status, flush/watermark race) | Local |
+| `T-090` | Unify the "flush stale reports" idiom into `_flush_before_command()` | Local |
+| `T-092` | `clear_memory()` should not early-return when nothing matches the erase target | Local |
+| `T-083` | Arduino + servo mechanical test fixture for the PO-400 sensor | Local |
+| `T-068` | Legend entry for desaturation/pulse event markers in the HTML viewer (Won't Do -- superseded by T-076) | Either |
+| `T-081` | Group backlog tickets by AI judgment | Either |
+| `T-094` | Manual-mode download of a long recording loses almost all samples -- resume budget exhausted | Local |
+| `T-079` | Final beta testing before Phase 2 (the minor version bump) | Local |
+| `T-096` | Ship the next release (v0.5.x) -- re-run the Runbook Checklist | Local |
+| `T-098` | Identify the PO-250 / PO-300 hardware and their PC software | Either |
+| `T-100` | Map `SpO2.exe`'s device table and its serial path | Cloud |
+| `T-099` | Read the other vendor oximetry files (Won't Do -- psytrap: download from the device is the task) | Cloud |
+| `T-104` | Detect PO-250 / PO-300 / PO-400 for the wizard and `info` | Either |
+| `T-101` | Download stored recordings from PO-250/PO-300 (no live/realtime mode) | Either |
+| `T-103` | CMS50 family download compatibility matrix (SpO2 Review installer unavailable) | Either |
+
+### 2026-W43 (Mon 2026-10-19 to Sun 2026-10-25)
+
+| Ticket | Title | Owner |
+| :---: | :--- | :---: |
+| `T-001` | Adopt a ticket strategy to replace `handoff/` | Local |
+| `T-002` | Standing code-review checklist | Local |
+| `T-003` | Worked example -- one real download, start to finish | Local |
+| `T-004` | Synchronize SpO2/Pulse sentinels in `.spo2` export | Local |
+| `T-005` | HTML viewer for `.spo2` files, offered from the wizard | Cloud |
+| `T-007` | Evaluate further features for the HTML `.spo2` viewer | Cloud |
+| `T-008` | HTML viewer extras adopted from the T-007 evaluation | Cloud |
+| `T-009` | Evaluate making the HTML viewer the default output | Cloud |
+| `T-010` | Group `.ticket/done/` by ISO week; project timeline in `DONE.md` | Local |
+| `T-014` | Script to apply and generate the local/cloud sync patches | Local |
+| `T-015` | Context-hygiene hint and model check as an advisory rule | Local |
+| `T-017` | Research the vendor's desaturation-event and "Basal SpO2" definitions | Cloud |
+| `T-018` | Show desaturation events, event index and Basal SpO2 in the HTML viewer | Cloud |
+| `T-019` | Validate the decoded desaturation algorithm in SpO2 Assistant | Local |
+| `T-020` | Multi-session `.spo2` export silently discards the gap between sessions | Cloud |
+| `T-011` | Check `.spo2` export compatibility against the real SpO2 Assistant | Local |
+| `T-016` | Add save-as-PNG and a smooth trend overlay to the HTML viewer | Cloud *(Won't Do)* |
+| `T-022` | HTML viewer draws a false desaturation event across a multi-session gap | Cloud |
+| `T-025` | Configurable desaturation analysis parameters in the viewer | Local |
+| `T-026` | HTML viewer design and format feedback | Local |
+| `T-006` | Remove `fiedle400 plot` once the HTML viewer supersedes it | Cloud |
+| `T-012` | Make the HTML viewer the default download output | Cloud |
+| `T-013` | `fiedle400 view FILE` opens the HTML viewer for an existing recording | Cloud |
+| `T-027` | Automated test coverage for the viewer's ported JS detection logic | Cloud |
+| `T-029` | Decode and validate the pulse-rate desaturation detector | Cloud |
+| `T-031` | Confirm the exact Basal SpO2 calculation rule | Cloud |
+| `T-030` | Implement the pulse-rate desaturation detector | Cloud |
+| `T-036` | Reusable procedure for confirming a decoded algorithm in SpO2 Assistant | Cloud |
+| `T-033` | Evaluate migrating the interactive wizard from a terminal TUI to tkinter | Cloud |
+| `T-039` | Clarify "User" vs "Session" in the device protocol | Cloud |
+| `T-042` | Download Manual-mode recordings | Cloud |
+| `T-038` | fiedle400 and the vendor SpO2 Assistant differ on auto-erase after download | Either |
+| `T-037` | `fiedle400 clear` sends the vendor's erase commands | Either |
+| `T-032` | Review the desaturation-event algorithm against the decoded spec | Local or Cloud |
+| `T-044` | Viewer shows a different "artifact"/"time below" than it computes | Cloud |
+| `T-034` | Repo clean-up -- basic pass (duplicate file, launcher wording, stale build artifacts) | Either |
+| `T-052` | Re-check findings T1-T8 against this release's hardware testing | Local |
+| `T-055` | Ship a synthetic demo recording in the Windows installer | Local |
+| `T-062` | `TestViewerTmpDir` fails on real Windows -- tests mock the wrong thing | Local |
+| `T-063` | `pyproject.toml` declares the wrong `hid`-family package | Local |
+| `T-064` | Windows installer UX fixes found during manual install testing | Local |
+| `T-051` | Local inspection -- G7 visual confirmation and Manual-mode protocol questions | Local |
+| `T-066` | Decode `0xEC` byte 1, bits 0..3 (third data series; `clear -s` sends the whole delete sequence) | Cloud |
+| `T-075` | Auto-mode session duration/record count reads ~half the real recording time (the count is seconds; T3 reversed) | Either |
+| `T-047` | Ship the next release (v0.4.x) -- re-run the Runbook Checklist | Local |
+| `T-086` | Clean up `fiedle400/desat.py` | Either |
+| `T-087` | Device's on-unit "51 Seg" display vs. `fiedle400 sessions` listing only 31 | Local |
+
+Tickets closed before W44 all fall in W43, giving it one folder. The week of each was taken from
+the commit that closed it (the commit subjects in the git reflog), not guessed; check with
+`git log --follow --format=%ad --date=format:%G-W%V -- <path>` if in doubt.
+
+## Project timeline, reconstructed from the git history
+
+One-time digest of the 121 reflog entries from the first commit (2026-09-03) to 2026-10-20, in UTC.
+It lists what each week did, not every commit; `CHANGELOG.md` stays the live record. Weeks without a
+commit (W38, W39, W41) are left out. Built from commit subjects only, so it says what a commit
+announced, not everything it touched.
+
+### 2026-W36 (09-03 to 09-06): protocol library and first CLI
+- Protocol library split into Commands and Parsers, with RTC set-time.
+- Protocol and engine packages modularised; `PROTOCOL.md` made byte-accurate (storage command layout
+  tables, MSB framing, 7-to-8 bit reassembly, delta-nibble envelope).
+- CLI streamlined: download warmup removed, duration decoding fixed; interactive wizard added.
+
+### 2026-W37 (09-07 to 09-11): drivers and packaging
+- Packaging strategy documented, live sub-frame framing clarified, capture artifacts tracked.
+- Two HID backends (hidraw and hid) with cross-platform packaging and USB descriptor handling;
+  invented fallback values purged.
+
+### 2026-W40 (09-30): recordings you can open
+- Native `.SpO2` binary export, the first plotting tool and a better interactive CLI.
+
+### 2026-W42 (10-15 to 10-17): the big week, 0.1.1 to 0.4.4
+- **10-15, from testing to a release candidate.** Live tests made opt-in and serialised;
+  plotting made an optional extra that fails gracefully; cloud/local division of labour and the
+  `handoff/` briefs introduced. Windows bring-up (console encoding, hidapi bundled, installer with
+  Inno Setup, remembered save folder, `--workdir`) and releases 0.1.1 to 0.1.3. Project renamed to
+  fiedle400. Simulated hardware (`hwsim`) and a replay of a real device trace found findings T6 and
+  T7; T1 to T7 fixed in one patch; `selftest` added; Linux `install.sh` and udev script; 0.2.0 opened;
+  matplotlib bundled and the first alpha released. A real multi-window download confirmed T6's fix and
+  G7 passed. Manual recording mode found, with its own protocol (0xA0/0xA2/0xA3/0xA7), and its
+  delta-nibble decoding solved. 0.3.0 opened; the clean-audit brief written.
+- **10-16, audit and polish.** Clean audit applied (patch 0014), `RELEASE_PLAN.md` split with the
+  investigation history moved to `CHANGELOG.md`, docs review (0015). Wizard output-format prompt
+  (0.3.8), README rewrite, Windows G5/G6 verified, promoted from alpha to beta (0.3.9), published asset
+  audited, repository made public, 0.4.0 opened, wizard offers to open the plot and shows the project
+  page (0.4.2).
+- **10-17.** Uninstall documented for every Linux install type; the uninstaller asks about settings (0.4.4).
+
+### 2026-W43 (10-19 to 10-20): tickets and the HTML viewer
+- Ticket process adopted (T-001) in place of `handoff/`; review checklist and worked download example
+  (T-002, T-003); `SPO2_FORMAT.md` checked against OSCAR's source (T-004, T-005 opened).
+- HTML viewer for `.spo2` files implemented (T-005, v0.4.12), then upgraded with gridlines, tooltip,
+  zoom and statistics; width fix for wide displays; fix for a snap browser install.
+- Viewer feature evaluation against SpO2 Assistant's own strings and manual (T-007); channel switches,
+  print and an adjustable time-below level (T-008, v0.4.18); HTML-as-default question settled (T-009,
+  T-012); `.spo2` export keeps SpO2 and pulse sentinels in step (T-004, v0.4.19).
+- This ticket's own housekeeping (T-010), the patch sync script (T-014) and the advisory rule (T-015).
+- Vendor desaturation-event and Basal SpO2 definitions decoded from `SpO2.exe` and the manual,
+  written up in `SPO2_FORMAT.md` §7 (T-017); probe recording script and its validation against the real program (T-019), events and
+  report values in the HTML viewer (T-018, v0.4.20), multi-session `.spo2` export keeps the
+  pause between sessions (T-020) and the viewer pads it the same way, so no false event across it
+  (T-022, v0.4.22).

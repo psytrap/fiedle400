@@ -242,6 +242,18 @@ class TestMultiSessionGap(unittest.TestCase):
     def test_empty_records(self):
         self.assertEqual(parse_header(build_spo2_binary([]))["sample_count"], 0)
 
+    def test_clockless_elapsed_records_write_zero_date_header(self):
+        records = [
+            {"timestamp": "00:00:00", "spo2": 97, "heart_rate": 64, "flags": "ok"},
+            {"timestamp": "00:00:01", "spo2": 96, "heart_rate": 65, "flags": "ok"},
+            {"timestamp": "00:00:02", "spo2": None, "heart_rate": None, "flags": "probe-out"},
+            {"timestamp": "00:00:03", "spo2": 95, "heart_rate": 66, "flags": "ok"},
+        ]
+        data = build_spo2_binary(records)
+        header_fields = struct.unpack_from("<7I", data, 0x0420)
+        self.assertEqual(header_fields, (0, 0, 0, 0, 0, 0, 4))
+        self.assertIsNone(parse_header(data)["start_time"])
+
 
 class TestPadRecords(unittest.TestCase):
     """T-022: callers that read records by list index need index == second."""
@@ -255,6 +267,18 @@ class TestPadRecords(unittest.TestCase):
         self.assertEqual(len(output), 5)
         self.assertEqual([record["flags"] for record in output], ["ok", "probe-out", "probe-out", "probe-out", "ok"])
         self.assertEqual(output[2]["timestamp"], "2026-10-16T08:00:02")
+        self.assertIsNone(output[2]["spo2"])
+        self.assertIs(output[4], records[1])
+
+    def test_elapsed_gap_becomes_probe_out_records_with_elapsed_timestamps(self):
+        records = [self._record("00:00:00"), self._record("00:00:04")]
+        output = pad_records(records)
+        self.assertEqual(len(output), 5)
+        self.assertEqual([record["flags"] for record in output], ["ok", "probe-out", "probe-out", "probe-out", "ok"])
+        self.assertEqual(
+            [record["timestamp"] for record in output],
+            ["00:00:00", "00:00:01", "00:00:02", "00:00:03", "00:00:04"],
+        )
         self.assertIsNone(output[2]["spo2"])
         self.assertIs(output[4], records[1])
 

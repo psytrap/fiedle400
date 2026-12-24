@@ -4,6 +4,23 @@ Bit- and byte-accurate wire protocol reference for the Pulox PO-400 (`VID_28E9&P
 
 ---
 
+## 0. Quick Walkthrough: One Real Download
+
+Real, already-verified wire data chained start-to-finish (invents nothing; sources cited per step):
+
+1. **Unlock.** One 64-byte write: `7D 81 A7` + six `0x80` key bytes, then immediately `7D 81 A2` (storage-negotiation half), padded with `0x80` to 64 bytes total — not two separate writes, and not `0x00` padding (§3.1; the wrong padding/split gets silence). Reply: `F0 70` (`COMMAND_ACK`).
+2. **Query the session index.** Request `9C 01` (opcode, user slot 1; checksum `0x1D` would be `(0x9C + 0x01) % 128`, though real traffic omits it — §3.2). Real 21-byte `0xEC` reply from the vendor capture:
+   `EC 40 01 01 1A 09 06 0A 00 2E 73 01 00 00 75 73 65 72 00 00 42`.
+   Decoded: flags `0x40` (data ready), date `1A 09 06` = 2026-09-06, time `0A 00 2E` = 10:00:46, sample count `73 01 00 00` (28-bit LE) = 243 samples, one per second: 243 one-second records, 4m 03s (§1.4, T-075; earlier code read it as 2 Hz).
+3. **Read the SpO2 series.** Request `9D 04 01 01 01 [offset] 00 [chk]` — mode "read block", type `0x01` (SpO2), offset starting at 0. The device replies with 30-byte `0xED` subframes until stored data runs out. A real boundary probe (`tests/fixtures/probe.trace.json`, 214 raw samples) showed the offset is a **sliding window into the whole series, not a page number**: requesting offset `k` returns `window(0)[k:]`. Because each record is one stored sample (T-075), `SerialDeviceEngine` advances with `offset = records_so_far` (pre-T-075 code averaged pairs as 2 Hz and stepped by `2 * records_so_far`, treating 214 samples as 107 two-sample records; CHANGELOG.md T6). At `offset == stored_samples` the device sends one filler frame decoding to the `0xFF 0xFF` terminator; past that, nothing.
+4. **Read the pulse series.** Same shape, type `0x02`.
+5. **Decode each `0xED` frame.** Reassemble the 21 compressed data bytes (`0x08..0x1C`, each masked to 7 bits) with their separated MSBs (`0x05..0x07`, 7 bits each): `byte[i] = (msb_i << 7) | payload[i]` (§3.5). Each reassembled byte holds two delta nibbles. A decoded value outside 1..100 (SpO2) or 1..254 (pulse) marks a finger-out second — a path never yet seen on real hardware (T1; `cli._probe_out_alert` warns loudly if it fires).
+6. **Merge and export.** SpO2 and pulse records pair up by sequence index into `{timestamp, spo2, heart_rate, flags}` dicts and go to `export.export_records` as `.html`/`.spo2`/`.csv`/`.json`.
+
+Manual-mode recordings use separate commands (`0xA0`/`0xA3`/`0xA2`/`0xA7`, §3.14): `list_sessions` queries the Manual header only when the Auto list is empty, and `download_session` dispatches to `download_manual` (`fiedle400/protocol/manual.py`).
+
+---
+
 ## 1. Core Framing Rules
 
 1. **7-Bit Payload Restriction**: Data bytes carried in payloads must not set bit 7 (`0x00`..`0x7F` / 0..127) for UART backward compatibility and opcode avoidance. In `0xED` subframes, Bit 7 of the 21 payload bytes is stripped and stored across separated MSB bytes 5, 6, and 7 (`m0`, `m1`, `m2`).
@@ -167,7 +184,7 @@ checksum form above is unrecorded.
 | `0x08` | Minute | `0..59` | Start minute |
 | `0x09` | Second | `0..59` | Start second |
 | `0x0A..0x0D` | Sample Count | 28-bit LE | `B0 \| (B1<<7) \| (B2<<14) \| (B3<<21)`. Stored samples, **one per second** = duration in seconds (T-075, below). Until 0.4.40 read as 2 Hz samples and halved (CHANGELOG.md T3, wrong). |
-| `0x0E..0x13` | Username | ASCII | `"user"` + `00 00` in every recording |
+| `0x0E..0x13` | Username | ASCII | `"user"` + `00 00` in every recording. `SpO2.exe` sends no command opcode to write this field on the device, so `fiedle400` persists the User #1 username locally in `config.json` (`P093`). |
 | `0x14` | Checksum | `0..127` | `sum(bytes[0..0x13]) % 128` (`0x42` in the vendor capture, `0x03` in the CLI recording) |
 | `0x15..0x3F` | Padding | `0x00...` | Zero padding |
 
@@ -226,8 +243,12 @@ T3 (2026-10-15) had read the count as 2 Hz and averaged pairs, on the strength o
 `analysis/bum400_20260906_100516.md`'s "243 values = 122 s". That was an assumption, not a timed
 recording, and every duration `fiedle400` reported up to 0.4.40 was half the real one.
 
-Still open: whether any PO-400 ever reports more than one user or entry. The "User 1..6" that
-§3.13 once gave for `0x91`..`0x96` has no support (T-037).
+**Single-user hardware confirmation (`P041`, 2026-12-24, real Pulox PO-400 `28E9:028A` / `"50F"`):**
+the on-device System menu displays `ID user` as read-only (no user selector; long-press does nothing),
+`SpO2.exe` has no user-switch or username-write opcode on the `0x9C`/`0x9D` path, and all captured
+`0xEC` headers (including live `/dev/hidraw10` reads: `ec 00 01 01 ...` and `ec 40 01 02 ...`)
+use `user_id = 1` with sequential entries (`1..N`). The "User 1..6" that §3.13 once gave for
+`0x91`..`0x96` has no support (`T-037`).
 
 Correction: `analysis/bum400_20260906_100516.md` §A.2 places this handler at `0x004c587a` with
 fields `[this+0x1e8]`/`[this+0x1ec]` named "Total Segments" / "Segment Index". The binary does

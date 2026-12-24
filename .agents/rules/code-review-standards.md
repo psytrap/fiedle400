@@ -4,8 +4,7 @@
 - Before a release tag, after a batch of patches, or whenever explicitly
   asked for a "clean code" / "clean docs" / "clean test" pass. Not on
   every commit -- this is a periodic audit, not a per-change gate.
-- Usable by either side (local or cloud): it is a rubric, not
-  hardware-gated work.
+- A code and test review rubric, not hardware-gated work.
 
 ## Clean code
 - Dead code: unused functions, imports, or branches that can never run

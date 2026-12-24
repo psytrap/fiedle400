@@ -33,6 +33,8 @@ LEGACY_ENVIRONMENT_PREFIX = "PO400_"
 CONFIG_FILENAME = "config.json"
 WORKDIR_KEY = "workdir"
 WORKDIR_ENVIRONMENT = "FIEDLE400_WORKDIR"
+USERNAME_KEY = "username"
+DEFAULT_USERNAME = "user"
 
 
 class WorkdirError(ValueError):
@@ -150,6 +152,19 @@ def set_workdir(path: str) -> Optional[str]:
     """Store the working directory, preserving any other settings."""
     data = load_config()
     data[WORKDIR_KEY] = path
+    return save_config(data)
+
+
+def get_username() -> str:
+    """Return the configured local username, or DEFAULT_USERNAME when unset or blank."""
+    value = load_config().get(USERNAME_KEY)
+    return value.strip() if isinstance(value, str) and value.strip() else DEFAULT_USERNAME
+
+
+def set_username(username: Optional[str]) -> Optional[str]:
+    """Store the local username (resetting blanks to DEFAULT_USERNAME), preserving other settings."""
+    data = load_config()
+    data[USERNAME_KEY] = (username or "").strip() or DEFAULT_USERNAME
     return save_config(data)
 
 

@@ -1,0 +1,55 @@
+# fiedle400 — Architecture
+
+High-level architecture, layer contracts, device/protocol dispatch, and doc router. For rules that bind contributors (human or AI) see [AGENTS.md](../AGENTS.md); for verification and DoD see [.agents/supernature.md](../.agents/supernature.md).
+
+```
+cli.py / wizard_gui.py ──> wizard.py (controller) ─┐
+USB HID    (hid_driver: hidraw | hid) ─────────────┼─> engine (SerialDeviceEngine | Cms50F37Engine, detector)
+USB Serial (serial_port + probe)      ─────────────┘      │
+                                                          ├──> export ──> .html (default) / .spo2 / .csv / .json
+                                                          └──> recording (read back) ──> spo2_viewer (HTML + JS)
+```
+
+## 1. Layer Contracts
+
+| Layer | Files | Owns | Forbidden / Contract |
+| :--- | :--- | :--- | :--- |
+| **CLI** | `cli.py`, `console.py` | argparse (`info`, `sessions`, `download`, `clear`, `set-time`, `selftest`, `config`, `view`, `convert`), `command_*` handlers, no-subcommand GUI launch + headless CLI hint, `run_guarded` (one-line error + exit 1; Ctrl+C -> 130; `FIEDLE400_DEBUG=1` re-raises; missing `hid` on Windows/macOS prints install hint); `console.py` owns Windows owned-console detachment for GUI launch | **No protocol knowledge**; tool/package is `fiedle400`, generic oximeter text on multi-model paths; print `"not reported by the device"` (never fabricate unreported fields) |
+| **Shared CLI/GUI Helpers** | `browser.py`, `device_helpers.py` | `browser.py`: OS default-browser resolution and temporary HTML viewer launching; `device_helpers.py`: `ERASE_USB_ID`, `ERASE_REFUSED`, `erase_supported`, `model_lines`, `probe_out_alert` | Shared by `cli.py` and `wizard.py` with zero `wizard.py -> cli.py` imports |
+| **Wizard Controller** | `wizard.py` | UI-agnostic wizard controller: passive snapshot polling, worker-thread download/cancel, erase/time/username/convert actions | **Zero `tkinter` import**; zero `cli.py` import; no raw wire protocol knowledge |
+| **Wizard GUI** | `wizard_gui.py` | `tkinter.ttk` GUI front-end matching [WIZARD_UI.md](WIZARD_UI.md) | Presentation only; delegates device and export actions to `wizard.py` |
+| **Transports & Probing** | `hid_driver.py`, `serial_port.py` | `LinuxHidrawBackend`, `HidBackend`, `SerialBackend`, 0.3 s read-only connect probe (PO-x00 first, then protocol B) | Linux `hidraw` is **stdlib-only**; skip non-oximeter serial boards |
+| **Protocol** | `protocol/` | Stateless command builders, checksums, decoders (Auto, `manual.py`, `cms50f37.py`) | No I/O or device state |
+| **Engine** | `engine/` | Stateful conversations (`SerialDeviceEngine`, `Cms50F37Engine`), framing (`SerialPacketDetector`), buffer | `clear` allowed **only** on PO-400 (`28E9:028A`); never run in tests |
+| **Compat shim** | `serial_engine.py` | Re-export of `engine` + `make_engine` | Deprecated; import `fiedle400.engine` in new code |
+| **Recording / Export / Viewer** | `recording.py`, `export.py`, `desaturation.py`, `spo2_viewer.py` | Stdlib-only `.html`/`.spo2`/`.csv`/`.json` I/O, desaturation analysis | Inline JS in `spo2_viewer.py` must match `desaturation.py` (`tests/test_desaturation_js_parity.py`); multi-session gaps sentinel-padded |
+| **Config** | `config.py` | Settings path (`%APPDATA%\fiedle400` / `$XDG_CONFIG_HOME/fiedle400`) & working-directory precedence | Legacy `PO400_*` env vars and `po400` settings migration are intentional shims |
+
+## 2. Device × Transport × Protocol Matrix
+
+| Device / Mode | Transport & USB IDs | Protocol / Engine | `clear` | Status & Evidence |
+| :--- | :--- | :--- | :---: | :--- |
+| **PO-400 (Auto)** | HID `28E9:028A` (`hidraw` / `hid`) | Protocol A (`SerialDeviceEngine`) | Yes (all; `-s N` unsupported) | Real-hardware verified (`cli-exchange.trace.json`, `probe.trace.json`, `analysis/bum400_*.pcap`) |
+| **PO-400 (Manual)** | HID `28E9:028A` | `protocol/manual.py` (fallback when Auto list empty) | Yes (`A1`/`D1`, unverified) | Partial capture (`manual-download.trace.json`; `PROTOCOL.md` §3.14 unverified) |
+| **PO-300 / generic HID** | HID `0483:5751` or Serial (`10C4:EA60`, `1CBE:0002`, `0483:5740`) | Protocol A (`SerialDeviceEngine`) | Disabled | Untested on real hardware (simulated only) |
+| **PO-250** | Serial (same VID:PIDs) | Protocol B (`Cms50F37Engine`, `PROTOCOL_B.md`) | Disabled | Experimental (`cms50f37-download.trace.json`, CMS50F relative) |
+| **Contec CMS50\*** | Any | Refused by model name | No | Unsupported (`CMS50_COMPATIBILITY.md`) |
+
+## 3. Platform & Repo Traps
+
+- Linux `hid` (libusb) detaches kernel `usbhid`, making `/dev/hidraw*` briefly vanish on close; `hidraw` is default.
+- Windows/macOS PyPI trap: code supports `hid.Device` (`hid`) and falls back to `hid.device()` (`hidapi`); CI and frozen binaries install `hidapi`.
+- PO-400 `0xF2` clock reply is static fixed bytes; never decode into a fabricated date (stored sessions carry valid timestamps).
+- `PROTOCOL.md` §3.14 and `analysis/po400_bytemap_reference.md` contain unverified Manual-mode notes (flag problems, do not silently rewrite); `analysis/*.md` use CRLF line endings and a NUL byte (`open(p, newline="")`).
+
+## 4. Task -> Read Next
+
+| Task | Primary Doc / Spec | Key Fixtures / Tests |
+| :--- | :--- | :--- |
+| PO-400 Auto/Manual wire protocol | [PROTOCOL.md](PROTOCOL.md) (§0 walkthrough, §2 registry, §3.14 Manual) | `tests/fixtures/cli-exchange.trace.json`, `probe.trace.json`, `manual-download.trace.json` |
+| PO-250 protocol B / CMS50 matrix | [PROTOCOL_B.md](PROTOCOL_B.md), [CMS50_COMPATIBILITY.md](CMS50_COMPATIBILITY.md) | `tests/fixtures/cms50f37-download.trace.json`, `tests/test_protocol_b.py` |
+| `.SpO2` format, desaturation, HTML viewer | [SPO2_FORMAT.md](SPO2_FORMAT.md), [SPO2_ASSISTANT_CHECKS.md](SPO2_ASSISTANT_CHECKS.md) | `tests/test_desaturation_js_parity.py`, `tests/test_export_spo2.py` |
+| Wizard GUI design & implementation | [WIZARD_UI.md](WIZARD_UI.md) | `fiedle400/wizard.py`, `fiedle400/wizard_gui.py`, `scripts/wizard_gui_mockup.py` |
+| Testing, verification, DoD, reviews | [.agents/supernature.md](../.agents/supernature.md), [.agents/rules/code-review-standards.md](../.agents/rules/code-review-standards.md) | `tests/hwsim.py`, `tests/test_hwsim_realtrace.py` |
+| Packaging, versioning, release gates | [PACKAGING.md](PACKAGING.md), [RELEASE_PLAN.md](RELEASE_PLAN.md) (§1–§2) | `scripts/bump_version.py`, `.github/workflows/build-release.yml` |
+| Active work & roadmap | [.planning/README.md](../.planning/README.md), [.planning/archive.md](../.planning/archive.md) | — |

@@ -4,7 +4,7 @@ import queue
 import threading
 import time
 from datetime import datetime, timedelta
-from typing import List, Optional, Dict, Any, Union
+from typing import List, Optional, Dict, Any, Union, Callable
 
 from ..protocol import (
     SessionInfo,
@@ -57,6 +57,10 @@ SIMULATED_DEVICE_ACTIVE = False
 
 class DeviceDisconnectedError(ConnectionError):
     """The device stopped answering reads (unplugged, or the driver failed), T-112."""
+
+
+class DownloadCancelledError(Exception):
+    """The caller cancelled an active session download."""
 
 
 class SerialDeviceEngine:
@@ -302,10 +306,21 @@ class SerialDeviceEngine:
 
         return eb_count
 
-    def download_session(self, session_info: SessionInfo, debug: Union[bool, int] = 0) -> List[Dict[str, Any]]:
+    def download_session(
+        self,
+        session_info: SessionInfo,
+        debug: Union[bool, int] = 0,
+        on_progress: Optional[Callable[[int, int], None]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> List[Dict[str, Any]]:
         """Downloads stored oximetry session records using SerialPacketDetector engine."""
         if session_info.manual:
-            return self.download_manual(session_info, debug=debug)
+            return self.download_manual(
+                session_info,
+                debug=debug,
+                on_progress=on_progress,
+                cancel_check=cancel_check,
+            )
         session_id = session_info.session_id
         duration_seconds = session_info.duration_seconds
         base_timestamp = session_info.timestamp or datetime.now()
@@ -383,15 +398,26 @@ class SerialDeviceEngine:
             block_spo2_packets.clear()
             block_heart_rate_packets.clear()
 
+        def send_segment_ack():
+            ack_command = Commands.segment_ack()
+            if int(debug) >= 1:
+                print(f"[DEBUG OUT] Serial Engine Non-Destructive Segment Ack (0x9D 0x02): {ack_command[:16].hex()}")
+            self._write_report(ack_command, "Segment Ack (0x9D 0x02)")
+            self._sleep(0.05)
+
         # The "page" argument of a 0x9D 0x04 read is the sample offset at which the reply starts
         # (RELEASE_PLAN.md T6): each request continues where the records so far end. One record
         # is one stored sample (T-075), so the offset is the record count. A reply that adds no record
         # (the end marker at offset == stored samples, or silence past it) ends the download.
         dropped_before = self.buffer.dropped_bytes
         warned_long_offset = False
+        last_reported_progress = -1
         for _window in range(4096):
             if len(session_records) >= target_records:
                 break
+            if cancel_check is not None and cancel_check():
+                send_segment_ack()
+                raise DownloadCancelledError("Download cancelled by user.")
             page_index = len(session_records)
             if page_index > LARGEST_CAPTURED_OFFSET and not warned_long_offset:
                 warned_long_offset = True
@@ -559,6 +585,14 @@ class SerialDeviceEngine:
 
             flush_block_buffers()
 
+            if on_progress is not None and (page_received_packets or len(session_records) > records_before):
+                current_progress = min(len(session_records), target_records)
+                on_progress(current_progress, target_records)
+                last_reported_progress = current_progress
+            if cancel_check is not None and cancel_check():
+                send_segment_ack()
+                raise DownloadCancelledError("Download cancelled by user.")
+
             if not int(debug) >= 1 and page_received_packets:
                 print(f"\r[Serial Engine] Downloaded {total_packets} pkts for Session #{session_id} ({len(session_records)}/{target_records} records)...", end="", flush=True)
 
@@ -568,13 +602,13 @@ class SerialDeviceEngine:
                 break
 
         flush_block_buffers()
+        if on_progress is not None:
+            current_progress = min(len(session_records), target_records)
+            if current_progress != last_reported_progress:
+                on_progress(current_progress, target_records)
 
         # Step 3: Non-destructive segment acknowledgment (0x9D 0x02 0x7F 0x7F 0x7F 0x00 0x00 0x00 0x1C)
-        ack_command = Commands.segment_ack()
-        if int(debug) >= 1:
-            print(f"[DEBUG OUT] Serial Engine Non-Destructive Segment Ack (0x9D 0x02): {ack_command[:16].hex()}")
-        self._write_report(ack_command, "Segment Ack (0x9D 0x02)")
-        self._sleep(0.05)
+        send_segment_ack()
 
         print(f"\nSession #{session_id} download complete ({len(session_records)} records, {total_packets} packets, {total_sequence_gaps} sequence gaps).")
         dropped = self.buffer.dropped_bytes - dropped_before
@@ -771,7 +805,15 @@ class SerialDeviceEngine:
 
     MAX_CONSECUTIVE_STALLS = 20  # T-094: give up only after this many *consecutive* no-progress resumes
 
-    def _manual_series(self, opcode: int, reply: int, samples: int, debug: Union[bool, int] = 0) -> List[int]:
+    def _manual_series(
+        self,
+        opcode: int,
+        reply: int,
+        samples: int,
+        debug: Union[bool, int] = 0,
+        on_progress: Optional[Callable[[int, int], None]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> List[int]:
         """One series, 27 values per subframe. A missing subframe is asked for again from where
         the series broke off, as SpO2 Assistant does (`9N 7F`, then `9N 00` from that subframe).
 
@@ -800,6 +842,8 @@ class SerialDeviceEngine:
         consecutive_stalls = 0
         pending: Dict[int, List[int]] = {}  # subframe seq -> decoded values, received ahead of `expected`
         def enough(frames) -> bool:
+            if cancel_check is not None and cancel_check():
+                return True
             # T-112: count each needed subframe once; stale repeats (seq < expected) and
             # duplicates used to count too and ended the round early.
             expected = len(values) // manual.SAMPLES_PER_SUBFRAME
@@ -808,7 +852,13 @@ class SerialDeviceEngine:
             return len(values) + manual.SAMPLES_PER_SUBFRAME * len(new) >= samples
 
         while len(values) < samples:
+            if cancel_check is not None and cancel_check():
+                self._write_report(manual.series_end(opcode), f"Manual series stop (0x{opcode:02X} 7F)")
+                raise DownloadCancelledError("Download cancelled by user.")
             got = self._manual_frames(enough, timeout=2.0, debug=debug)
+            if cancel_check is not None and cancel_check():
+                self._write_report(manual.series_end(opcode), f"Manual series stop (0x{opcode:02X} 7F)")
+                raise DownloadCancelledError("Download cancelled by user.")
             progressed = False
             for frame in (frame for frame in got if frame[0] == reply):
                 expected = len(values) // manual.SAMPLES_PER_SUBFRAME
@@ -824,6 +874,8 @@ class SerialDeviceEngine:
                 values.extend(pending.pop(expected))
                 progressed = True
                 expected = len(values) // manual.SAMPLES_PER_SUBFRAME
+            if progressed and on_progress is not None:
+                on_progress(min(len(values), samples), samples)
             if len(values) >= samples:
                 break
             if progressed:
@@ -842,7 +894,13 @@ class SerialDeviceEngine:
                 self._sleep(0.05)
         return values[:samples]
 
-    def download_manual(self, session_info: SessionInfo, debug: Union[bool, int] = 0) -> List[Dict[str, Any]]:
+    def download_manual(
+        self,
+        session_info: SessionInfo,
+        debug: Union[bool, int] = 0,
+        on_progress: Optional[Callable[[int, int], None]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> List[Dict[str, Any]]:
         """Downloads the Manual-mode recording: SpO2 (`A3`), ack (`A7 01`), pulse (`A2`), ack (`A7 00`),
         then `A3 7F` / `A2 7F` to end. Read-only: nothing here erases the recording."""
         samples = session_info.record_count
@@ -851,10 +909,27 @@ class SerialDeviceEngine:
         self._write_report(bytes([0x80]) + bytes(63), "Stop live stream (0x80)")
         self._manual_frames(lambda frames: False, timeout=0.1, quiet=0.05)
 
-        spo2 = self._manual_series(manual.SPO2_REQUEST, manual.SPO2_DATA, samples, debug=debug)
+        spo2_progress = (lambda current, total: on_progress(min(current // 2, samples), samples)) if on_progress is not None else None
+        pulse_progress = (lambda current, total: on_progress(min((samples + current) // 2, samples), samples)) if on_progress is not None else None
+
+        spo2 = self._manual_series(
+            manual.SPO2_REQUEST,
+            manual.SPO2_DATA,
+            samples,
+            debug=debug,
+            on_progress=spo2_progress,
+            cancel_check=cancel_check,
+        )
         self._write_report(manual.block_ack(True), "Manual SpO2 done (0xA7 01)")
         self._manual_frames(lambda frames: any(frame[0] == manual.BLOCK_ACK for frame in frames), timeout=0.3)
-        pulse = self._manual_series(manual.PULSE_REQUEST, manual.PULSE_DATA, samples, debug=debug)
+        pulse = self._manual_series(
+            manual.PULSE_REQUEST,
+            manual.PULSE_DATA,
+            samples,
+            debug=debug,
+            on_progress=pulse_progress,
+            cancel_check=cancel_check,
+        )
         self._write_report(manual.block_ack(False), "Manual pulse done (0xA7 00)")
         self._manual_frames(lambda frames: any(frame[0] == manual.BLOCK_ACK for frame in frames), timeout=0.3)
         self._write_report(manual.series_end(manual.SPO2_REQUEST), "Manual end (0xA3 7F)")

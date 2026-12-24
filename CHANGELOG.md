@@ -335,7 +335,7 @@ Frame detector and decoder review fixes (T-113):
 ## 0.4.29 (2026-10-21)
 
 - **T-040** (deferred): psytrap decided the wizard's erase default stays `[Y/n]` (default yes),
-  and the planned GUI follows it. Removed from the open questions in `tickets/INDEX.md`.
+  and the planned GUI follows it. Removed from the open questions in `.ticket/INDEX.md`.
 - **T-038** done: psytrap decided `fiedle400` never erases after a download (SpO2 Assistant does
   by default); erasing stays a step the user confirms. Noted in PROTOCOL.md §3.13.
 - **T-037** done, `clear` changed: it now erases with SpO2 Assistant's own commands,
@@ -343,9 +343,9 @@ Frame detector and decoder review fixes (T-113):
   `0xAA`/`0xAB`/`0xAC`, which the vendor never sends. It lists the recordings afterwards and says
   whether they are gone; `clear` exits 1 if not. The wizard's erase reports the same.
 - **T-041** deferred; the second-user question moved into it.
-- `tickets/INDEX.md`: the commit-message question is dropped (psytrap: no additions to commit
+- `.ticket/INDEX.md`: the commit-message question is dropped (psytrap: no additions to commit
   messages).
-- `tickets/INDEX.md`: new "Before next beta release" group (proposed list, psytrap to confirm).
+- `.ticket/INDEX.md`: new "Before next beta release" group (proposed list, psytrap to confirm).
 
 ---
 
@@ -364,8 +364,8 @@ Frame detector and decoder review fixes (T-113):
   the fallback. `scripts/wizard_gui_mockup.py` is a clickable mockup of the proposed screens
   (`tests/test_wizard_gui_mockup.py`).
 - **T-040** (new, deferred): implement it, after psytrap picks from the mockup.
-- `tickets/INDEX.md` lists deferred tickets in a separate "Backlog (deferred)" table.
-- `tickets/INDEX.md` gets an "Open questions" section: what waits on psytrap or a local check,
+- `.ticket/INDEX.md` lists deferred tickets in a separate "Backlog (deferred)" table.
+- `.ticket/INDEX.md` gets an "Open questions" section: what waits on psytrap or a local check,
   each linked to its source.
 - PROTOCOL.md §3.14 (Manual mode) checked against psytrap's capture
   `archive/capture/bum400_20261015_194301.pcap`: the exchange is written out, the framing (three

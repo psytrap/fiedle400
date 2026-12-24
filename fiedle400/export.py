@@ -11,6 +11,7 @@ import csv
 import io
 import json
 import os
+import re
 import struct
 import warnings
 from datetime import datetime, timedelta
@@ -36,6 +37,28 @@ MAX_GAP_FILL_S = 12 * 3600
 
 # Formats export_records writes; the first is the download default (T-012).
 EXPORT_FORMATS = ("html", "spo2", "csv", "json")
+
+_ELAPSED_TIMESTAMP_RE = re.compile(r"^(\d{2,}):([0-5]\d):([0-5]\d)$")
+
+
+def format_elapsed_timestamp(total_seconds: int) -> str:
+    """Format an unclocked elapsed offset in seconds as HH:MM:SS (e.g., 00:00:00)."""
+    clamped = max(0, int(total_seconds))
+    hours = clamped // 3600
+    minutes = (clamped % 3600) // 60
+    seconds = clamped % 60
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+def parse_elapsed_seconds(timestamp_value: Any) -> Optional[int]:
+    """Parse an unclocked elapsed HH:MM:SS timestamp into total seconds, or None."""
+    if not isinstance(timestamp_value, str):
+        return None
+    match = _ELAPSED_TIMESTAMP_RE.match(timestamp_value.strip())
+    if not match:
+        return None
+    hours, minutes, seconds = match.groups()
+    return int(hours) * 3600 + int(minutes) * 60 + int(seconds)
 
 
 def parse_record_datetime(timestamp_value: Any) -> Optional[datetime]:
@@ -76,18 +99,30 @@ def _sample_positions(records: List[Dict[str, Any]]) -> List[int]:
     padded: one probe-out second marks it, the records after it follow on, and a
     warning is issued, because the timestamps after it no longer match real time.
     """
-    first = parse_record_datetime(records[0].get("timestamp")) if records else None
+    first_datetime = parse_record_datetime(records[0].get("timestamp")) if records else None
+    first_elapsed = (
+        parse_elapsed_seconds(records[0].get("timestamp"))
+        if (records and first_datetime is None)
+        else None
+    )
     positions: List[int] = []
     unpadded = 0  # seconds of over-long pauses left out of the file so far
     warned_earlier = False
     for i, record in enumerate(records):
         position = positions[-1] + 1 if i else 0
-        timestamp = parse_record_datetime(record.get("timestamp")) if first is not None and i else None
-        if timestamp is not None:
-            try:
-                real = int((timestamp - first).total_seconds()) - unpadded
-            except TypeError:  # naive vs aware datetimes
-                real = position
+        real: Optional[int] = None
+        if first_datetime is not None and i:
+            timestamp = parse_record_datetime(record.get("timestamp"))
+            if timestamp is not None:
+                try:
+                    real = int((timestamp - first_datetime).total_seconds()) - unpadded
+                except TypeError:  # naive vs aware datetimes
+                    real = position
+        elif first_elapsed is not None and i:
+            record_elapsed = parse_elapsed_seconds(record.get("timestamp"))
+            if record_elapsed is not None:
+                real = (record_elapsed - first_elapsed) - unpadded
+        if real is not None:
             if real - position > MAX_GAP_FILL_S:
                 warnings.warn(
                     f"Pause of {real - position} s before record {i + 1} is longer than "
@@ -128,24 +163,41 @@ def pad_records(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     positions = _sample_positions(records)
     if not records or positions[-1] + 1 == len(records):
         return list(records)
-    first = parse_record_datetime(records[0].get("timestamp"))
+    first_datetime = parse_record_datetime(records[0].get("timestamp"))
+    first_elapsed = parse_elapsed_seconds(records[0].get("timestamp")) if first_datetime is None else None
     out: List[Dict[str, Any]] = []
     # Fillers are dated from the last real record before them, so a break left out of the file
     # (over MAX_GAP_FILL_S) does not date the fillers after it too early (T-115 #2).
-    anchor_position, anchor_time = 0, first
+    if first_datetime is not None:
+        anchor_position, anchor_time = 0, first_datetime
+        for position, record in zip(positions, records):
+            while len(out) < position:
+                second = len(out)
+                out.append({
+                    "timestamp": (anchor_time + timedelta(seconds=second - anchor_position)).isoformat(),
+                    "spo2": None,
+                    "heart_rate": None,
+                    "flags": "probe-out",
+                })
+            out.append(record)
+            record_time = parse_record_datetime(record.get("timestamp"))
+            if record_time is not None:
+                anchor_position, anchor_time = position, record_time
+        return out
+    anchor_position, anchor_elapsed = 0, first_elapsed if first_elapsed is not None else 0
     for position, record in zip(positions, records):
         while len(out) < position:
             second = len(out)
             out.append({
-                "timestamp": (anchor_time + timedelta(seconds=second - anchor_position)).isoformat(),
+                "timestamp": format_elapsed_timestamp(anchor_elapsed + (second - anchor_position)),
                 "spo2": None,
                 "heart_rate": None,
                 "flags": "probe-out",
             })
         out.append(record)
-        record_time = parse_record_datetime(record.get("timestamp"))
-        if record_time is not None:
-            anchor_position, anchor_time = position, record_time
+        record_elapsed = parse_elapsed_seconds(record.get("timestamp"))
+        if record_elapsed is not None:
+            anchor_position, anchor_elapsed = position, record_elapsed
     return out
 
 
@@ -163,10 +215,13 @@ def build_spo2_binary(
         bytes: Complete binary .SpO2 file payload (1084-byte header + N * 2 bytes, where N
             covers the elapsed seconds, gaps between sessions included).
     """
+    elapsed_start: Optional[int] = None
     if start_date_time is None:
         if records and records[0].get("timestamp"):
             start_date_time = parse_record_datetime(records[0]["timestamp"])
-        if start_date_time is None:
+            if start_date_time is None:
+                elapsed_start = parse_elapsed_seconds(records[0]["timestamp"])
+        if start_date_time is None and elapsed_start is None:
             start_date_time = datetime.now()
 
     positions = _sample_positions(records)
@@ -182,17 +237,32 @@ def build_spo2_binary(
     # 0x0360: Protocol tag "BLE\0" (UTF-16LE)
     header[0x0360:0x0366] = SPO2_TAG_BLE
 
-    # 0x0420: Datetime block and total 1 Hz sample count
+    # 0x0420: Datetime block and total 1 Hz sample count.
+    # Clockless recordings (e.g. PO-250) store (0, 0, 0) for year/month/day to match SpO2.exe / OSCAR.
+    if start_date_time is not None:
+        header_fields = (
+            start_date_time.year,
+            start_date_time.month,
+            start_date_time.day,
+            start_date_time.hour,
+            start_date_time.minute,
+            start_date_time.second,
+        )
+    else:
+        assert elapsed_start is not None
+        header_fields = (
+            0,
+            0,
+            0,
+            (elapsed_start // 3600) % 24,
+            (elapsed_start % 3600) // 60,
+            elapsed_start % 60,
+        )
     struct.pack_into(
         "<7I",
         header,
         0x0420,
-        start_date_time.year,
-        start_date_time.month,
-        start_date_time.day,
-        start_date_time.hour,
-        start_date_time.minute,
-        start_date_time.second,
+        *header_fields,
         sample_count,
     )
 
@@ -225,11 +295,82 @@ def build_spo2_binary(
     return bytes(header + payload)
 
 
+def generate_iso_filename(selected_sessions: List[Any], extension: str = "spo2") -> str:
+    """Generates a uniform filename with ISO start and end datetimes.
+
+    Format (clocked sessions): fiedle400_{start_iso}_{end_iso}.{ext}
+    Format (clockless sessions, e.g. PO-250): fiedle400_download_{now_iso}.{ext}
+    """
+    clean_extension = extension.lower().lstrip(".")
+    valid_starts = [session.timestamp for session in selected_sessions if session.timestamp]
+    if not valid_starts:
+        download_iso = datetime.now().strftime("%Y-%m-%dT%H%M%S")
+        return f"fiedle400_download_{download_iso}.{clean_extension}"
+
+    start_date_time = min(valid_starts)
+    valid_ends = [
+        (session.timestamp + timedelta(seconds=session.duration_seconds))
+        for session in selected_sessions if session.timestamp
+    ]
+    end_date_time = max(valid_ends)
+    start_iso = start_date_time.strftime("%Y-%m-%dT%H%M%S")
+    end_iso = end_date_time.strftime("%Y-%m-%dT%H%M%S")
+    return f"fiedle400_{start_iso}_{end_iso}.{clean_extension}"
+
+
+def default_filename_for_records(records: List[Dict[str, Any]], extension: str = "html") -> str:
+    """Generate a default export filename directly from downloaded records.
+
+    Clocked records: fiedle400_{first_iso}_{last_iso}.{ext}
+    Clockless records (e.g. PO-250 elapsed HH:MM:SS): fiedle400_download_{now_iso}.{ext}
+    """
+    clean_extension = extension.lower().lstrip(".")
+    timestamps = [
+        parsed
+        for record in records
+        if (parsed := parse_record_datetime(record.get("timestamp"))) is not None
+    ]
+    if not timestamps:
+        download_iso = datetime.now().strftime("%Y-%m-%dT%H%M%S")
+        return f"fiedle400_download_{download_iso}.{clean_extension}"
+    start_iso = min(timestamps).strftime("%Y-%m-%dT%H%M%S")
+    end_iso = max(timestamps).strftime("%Y-%m-%dT%H%M%S")
+    return f"fiedle400_{start_iso}_{end_iso}.{clean_extension}"
+
+
+def get_next_available_filename(filepath: str, max_attempts: int = 10000) -> str:
+    """Generate next available filename by appending a counter suffix (_1, _2, etc.) that does not yet exist on disk."""
+    if not os.path.exists(filepath):
+        return filepath
+    base, extension = os.path.splitext(filepath)
+    if re.search(r"_\d{8}_\d{6}$", base):
+        # Do not treat the HHMMSS part of a YYYYMMDD_HHMMSS timestamp as a collision counter.
+        prefix = base
+        index = 1
+    else:
+        match = re.search(r"^(.*)_(\d+)$", base)
+        if match:
+            prefix = match.group(1)
+            index = int(match.group(2)) + 1
+        else:
+            prefix = base
+            index = 1
+
+    for _ in range(max_attempts):
+        candidate = f"{prefix}_{index}{extension}"
+        if not os.path.exists(candidate):
+            return candidate
+        index += 1
+
+    return f"{prefix}_{index}{extension}"
+
+
 def export_records(
     records: List[Dict[str, Any]],
     output_filename: Optional[str] = None,
     format: str = "spo2",
     output_directory: Optional[str] = None,
+    username: Optional[str] = None,
 ) -> str:
     """Save extracted records into the requested file format (.html, .spo2, .csv, or .json).
 
@@ -239,6 +380,7 @@ def export_records(
         format: Target format ('html', 'spo2', 'csv', or 'json'). Ignored if output_filename has a recognized extension.
         output_directory: Directory for the generated name. Ignored when output_filename is given;
             omitted means the current directory, preserving the plain-CLI behaviour.
+        username: Optional local username label to embed in HTML viewer output.
 
     Returns:
         str: Absolute path of the saved output file.
@@ -254,9 +396,10 @@ def export_records(
 
     if not output_filename:
         timestamp_text = datetime.now().strftime("%Y%m%d_%H%M%S")
-        output_filename = f"fiedle400_all_sessions_{timestamp_text}.{clean_format}"
+        candidate = f"fiedle400_all_sessions_{timestamp_text}.{clean_format}"
         if output_directory:
-            output_filename = os.path.join(output_directory, output_filename)
+            candidate = os.path.join(output_directory, candidate)
+        output_filename = get_next_available_filename(os.path.abspath(candidate))
 
     if clean_format not in EXPORT_FORMATS:  # before any directory is made (T-115 #8)
         raise ValueError(f"Unsupported export format '{clean_format}'. Supported: {', '.join(EXPORT_FORMATS)}.")
@@ -266,7 +409,10 @@ def export_records(
     # emptied (T-115 #5).
     if clean_format == "html":
         from fiedle400 import spo2_viewer  # imports this module, so not at the top
-        content = spo2_viewer.build_viewer_html(records).encode("utf-8")
+        if username is not None:
+            content = spo2_viewer.build_viewer_html(records, username=username).encode("utf-8")
+        else:
+            content = spo2_viewer.build_viewer_html(records).encode("utf-8")
     elif clean_format == "spo2":
         content = build_spo2_binary(records)
     elif clean_format == "csv":

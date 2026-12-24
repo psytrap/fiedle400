@@ -540,7 +540,7 @@ class SerialBackend:
         except PermissionError as error:
             raise PermissionError(
                 f"Permission denied accessing '{path}'. On Linux, add your user to the "
-                "'dialout' group (then log out and in again)."
+                "'dialout' group via sudo ./fiedle400_setup-udev.sh (then log out and in again)."
             ) from error
         except Exception as error:
             raise RuntimeError(f"Failed to open serial port '{path}': {error}") from error

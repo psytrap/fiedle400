@@ -3,10 +3,10 @@
 A reusable procedure for checking something decoded from `SpO2.exe` (`SPO2_FORMAT.md` §7)
 against the real Windows program, the way T-019 did for the desaturation events. Static
 analysis gives a hypothesis; this turns it into a validated fact or a documented
-difference. Each check gets its own ticket (`Owner: Local`) that links here and fills in the
+difference. Each check gets its own plan in `.planning/` that links here and fills in the
 specifics.
 
-## 1. Before the run (cloud or local)
+## 1. Before the run
 
 1. **State the hypothesis** in `SPO2_FORMAT.md`, with disassembly addresses, and mark it as
    not yet checked against the program.
@@ -25,10 +25,9 @@ specifics.
      that the program opens a fiedle400 file), `<name>.csv` with the same series, and
      `expected.json` (summary values, values for changed parameters, per-case outcome).
 3. **Pin the predictions in a test** (`tests/test_desaturation.py`) so they stay reproducible.
-4. **Generate the files**: `python3 scripts/<script>.py OUTDIR`. The cloud keeps a copy in
-   the project files under `probe-spo2/<ticket>/`.
+4. **Generate the files**: `python3 scripts/<script>.py OUTDIR` (for example under `output/<plan>-probe/`).
 
-## 2. The run (local, Windows)
+## 2. The run (Windows)
 
 Use the real SpO2 Assistant on the Windows 8.1 laptop (setup and access as in T-011), not Wine
 or a VM. Never touch the oximeter for this: the probe is a file, and no device or flash
@@ -65,25 +64,24 @@ operation is needed.
   python3 scripts/check_spo2_assistant_report.py report.xml expected.json --variant drop=3
   ```
 
-  It prints a Markdown table for the ticket and exits 1 on any difference. A prediction that
+  It prints a Markdown table and exits 1 on any difference. A prediction that
   has no place in the report (for example a rule the decode ruled out) is not compared; read
   those off the report by hand.
 
 ## 4. Recording the outcome
 
-- In the check's ticket: Execution Notes with the tables, the parameters of each run, the
-  report files' names and where they are kept (T-019 kept them locally under
-  `output/<ticket>-probe/windows-result/`, which is gitignored; commit only what is free of
-  personal data).
-- In `SPO2_FORMAT.md` §7: mark the hypothesis validated (name the ticket), or correct it and
+- Keep the raw report files locally under `output/<plan>-probe/windows-result/` (gitignored;
+  commit only what is free of personal data), and log the summary in `.planning/archive.md`
+  when closing the plan.
+- In `SPO2_FORMAT.md` §7: mark the hypothesis validated (name the plan), or correct it and
   say what the program did instead.
-- If a prediction was wrong: open a cloud ticket to fix `fiedle400/desaturation.py` and the viewer's
+- If a prediction was wrong: open a plan in `.planning/` to fix `fiedle400/desaturation.py` and the viewer's
   JS port together (the parity test, `tests/test_desaturation_js_parity.py`, keeps them in step),
   and update the probe's assertions.
 
 ## Checks so far
 
-| Ticket | What | Probe script | Result |
+| ID | What | Probe script | Result |
 | :---: | :--- | :--- | :--- |
 | T-019 | SpO2 desaturation events (§7.2) | `make_desat_probe.py` | Validated (3 runs); Basal SpO2 differed, later decoded in T-031 |
-| T-035 | Pulse-rate events (§7.3), Basal SpO2 rule (§7.1) | `make_pulse_basal_probe.py` | Deferred |
+| P035 | Pulse-rate events (§7.3), Basal SpO2 rule (§7.1) | `make_pulse_basal_probe.py` | Deferred |

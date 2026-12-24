@@ -64,6 +64,27 @@ class TestConfigPaths(ConfigTestBase):
         self.assertEqual(config.load_config().get("unrelated"), "keep me")
 
 
+class TestUsernamePersistence(ConfigTestBase):
+    def test_get_username_defaults_to_user(self):
+        self.assertEqual(config.get_username(), "user")
+
+    def test_set_username_round_trips_and_preserves_workdir(self):
+        workdir_path = os.path.join(self.temporary_directory.name, "recordings")
+        config.set_workdir(workdir_path)
+        saved_path = config.set_username("Alice")
+        self.assertIsNotNone(saved_path)
+        self.assertEqual(config.get_username(), "Alice")
+        self.assertEqual(config.get_workdir(), workdir_path)
+
+    def test_set_username_blank_resets_to_default(self):
+        config.set_username("Alice")
+        config.set_username("")
+        self.assertEqual(config.get_username(), "user")
+        config.set_username("Bob")
+        config.set_username("   ")
+        self.assertEqual(config.get_username(), "user")
+
+
 class TestEnsureUsableDir(ConfigTestBase):
     def test_creates_a_missing_directory(self):
         target = os.path.join(self.temporary_directory.name, "a", "b")

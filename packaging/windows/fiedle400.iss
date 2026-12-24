@@ -6,8 +6,8 @@
 ;
 ; DESIGN DECISION (psytrap, 2026-10-15) -- do not "improve" this back:
 ;   The Start Menu entry runs fiedle400.exe DIRECTLY. Launched with no arguments the
-;   binary starts its interactive wizard (cli.py: `handler = args.func if
-;   args.command else run_interactive_wizard`), so clicking the icon just works.
+;   binary starts its interactive GUI (cli.py: `handler = args.func if
+;   args.command else run_default_ui`), so clicking the icon just works.
 ;
 ;   Therefore this installer deliberately does NOT:
 ;     * write a PATH entry (no registry Environment key, no session PATH),
@@ -94,7 +94,7 @@ Name: "{group}\View Demo Recording"; Filename: "{app}\fiedle400.exe"; \
 Name: "{group}\Uninstall fiedle400"; Filename: "{uninstallexe}"
 
 [Tasks]
-Name: "contextmenu"; Description: "Add ""Open fiedle400 Console here"" to the Explorer right-click menu"; GroupDescription: "Integration:"
+Name: "contextmenu"; Description: "Add ""Open fiedle400 here"" to the Explorer right-click menu"; GroupDescription: "Integration:"
 
 [Registry]
 ; Remove the pre-rename context-menu keys, whether or not the task is chosen now.

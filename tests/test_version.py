@@ -40,12 +40,15 @@ class TestVersionInOutput(unittest.TestCase):
         line = cli.tool_version_line()
         self.assertTrue(line.startswith(fiedle400.__version__ + " ("), line)
 
-    def test_wizard_header_shows_version(self):
+    def test_sessions_header_shows_version(self):
         output = io.StringIO()
-        with mock.patch.object(cli, "PulsoxHidDevice") as device_class, redirect_stdout(output):
-            device_class.return_value.connect.side_effect = RuntimeError("no device")
-            exit_code = cli.run_interactive_wizard(mock.Mock(device=None, backend=None, verbose=0))
-        self.assertEqual(exit_code, 1)
+        fake_engine = mock.MagicMock()
+        fake_engine.list_sessions.return_value = []
+        with mock.patch.object(cli, "_connect", return_value=(mock.MagicMock(), "/dev/hidraw_test")), \
+                mock.patch.object(cli.serial_engine, "make_engine", return_value=fake_engine), \
+                redirect_stdout(output):
+            exit_code = cli.command_sessions(mock.Mock(device=None, backend=None, verbose=0))
+        self.assertEqual(exit_code, 0)
         self.assertIn(f"fiedle400 v{fiedle400.__version__}", output.getvalue())
 
     def test_no_stale_hardcoded_version_in_cli(self):

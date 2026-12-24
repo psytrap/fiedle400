@@ -281,24 +281,16 @@ class TestCli(Po250Case):
         self.assertEqual(exit_code, 1, output)
         self.assertIn("not supported for the PO-250", output)
 
-    def test_live_mode_is_refused(self):
-        exit_code, output = run_cli(["detect", "-d", "/dev/ttyUSB0"])
-        self.assertEqual(exit_code, 1, output)
-        self.assertIn("Live mode is not supported for the PO-250", output)
-
-    def test_read_time_is_refused_and_exits_1_like_detect_and_set_time(self):
-        """T-110 #8: `read-time` used to exit 0 for the same unsupported case `set-time` and
-        `detect` exit 1 for."""
-        exit_code, output = run_cli(["read-time", "-d", "/dev/ttyUSB0"])
-        self.assertEqual(exit_code, 1, output)
-        self.assertIn("not read", output)
+    def test_removed_subcommands_are_rejected(self):
+        for command in ("detect", "read-time"):
+            exit_code, _ = run_cli([command, "-d", "/dev/ttyUSB0"])
+            self.assertEqual(exit_code, 2, command)
 
     def test_selftest_passes_on_the_replay_without_a_model_string(self):
-        """T-110 #2: selftest used to report the device-info check as failed whenever the
-        device sent no `A8` model string, and the clock-query check as failed because the
-        PO-250 has none; neither is a real failure."""
+        """T-110 #2 and P131: serial selftest skips the Linux HID sysfs check, so it
+        passes without mocking find_pulsox_hid_devices even when no HID PO-400 is attached."""
         with mock.patch("fiedle400.hid_driver.find_pulsox_hid_devices",
-                         return_value=[("/dev/hidraw0", "", True)]):
+                        side_effect=AssertionError("HID sysfs check must not run for -b serial")):
             exit_code, output = run_cli(["selftest", "-d", "/dev/ttyUSB0", "-b", "serial"])
         self.assertEqual(exit_code, 0, output)
         self.assertIn("All checks passed", output)
@@ -429,6 +421,49 @@ class TestEngineDetails(unittest.TestCase):
         self.assertIsNone(engine.read_model())
         self.assertIsNone(engine.read_model())
         self.assertEqual(calls.count(protocol_b.MODEL), 1)
+
+
+class TestClocklessPo250(Po250Case):
+    """PO-250 has no hardware RTC: A5 returns all-zero 0x07 + 0x12 frames."""
+
+    model = "50D(A)+"
+
+    def setUp(self):
+        super().setUp()
+        zero_start = bytes([0x07, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+                            0x12, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80])
+        zero_length = bytes([0x08, 0x80, 0x80, 0x80, 0x86, 0x80, 0x80, 0x80])  # 6 bytes = 3 samples
+        three_samples = bytes([0x0F, 0x80, 97 | 0x80, 60 | 0x80, 96 | 0x80, 61 | 0x80, 95 | 0x80, 62 | 0x80])
+        original_replies = dict(self.port.REPLIES)
+        original_replies[protocol_b.SESSION_TIME] = zero_start
+        original_replies[protocol_b.SESSION_LENGTH] = zero_length
+        original_replies[protocol_b.SESSION_DATA] = three_samples
+        patcher = mock.patch.object(self.port, "REPLIES", original_replies)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_sessions_prints_zero_clock_instead_of_na(self):
+        exit_code, output = run_cli(["sessions", "-d", "/dev/ttyUSB0"])
+        self.assertEqual(exit_code, 0, output)
+        self.assertIn("00:00:00", output)
+        self.assertNotIn("N/A", output)
+
+    def test_download_emits_elapsed_timestamps_starting_at_zero(self):
+        engine = serial_engine.make_engine(self.connect())
+        with contextlib.redirect_stdout(io.StringIO()):
+            records = engine.download_all_sessions()
+        self.assertEqual([record["timestamp"] for record in records], ["00:00:00", "00:00:01", "00:00:02"])
+        self.assertEqual([record["spo2"] for record in records], [97, 96, 95])
+        self.assertEqual([record["heart_rate"] for record in records], [60, 61, 62])
+
+    def test_cli_download_default_filename_uses_download_prefix(self):
+        with tempfile.TemporaryDirectory() as directory:
+            exit_code, output = run_cli(["download", "-d", "/dev/ttyUSB0", "--workdir", directory])
+            self.assertEqual(exit_code, 0, output)
+            files = os.listdir(directory)
+        self.assertEqual(len(files), 1)
+        self.assertTrue(files[0].startswith("fiedle400_download_"), files)
+        self.assertTrue(files[0].endswith(".html"), files)
 
 
 if __name__ == "__main__":

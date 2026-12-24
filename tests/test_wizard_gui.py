@@ -1,0 +1,192 @@
+"""Real tkinter GUI tests for fiedle400/wizard_gui.py (P040).
+
+Needs tkinter and a display (XWayland locally, xvfb-run -a on Ubuntu CI); skips cleanly otherwise.
+"""
+
+from datetime import datetime
+import os
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from hwsim import scrub_environment  # noqa: E402
+from test_wizard import FakeDevice, FakeEngine, _make_sessions  # noqa: E402
+
+from fiedle400 import config, export, wizard, wizard_gui  # noqa: E402
+
+try:
+    import tkinter as tk
+    from tkinter import ttk
+except ImportError:
+    tk = None
+
+
+def _make_root():
+    if tk is None:
+        raise unittest.SkipTest("tkinter is not installed")
+    try:
+        root = tk.Tk()
+    except tk.TclError as error:
+        raise unittest.SkipTest(f"no display for tkinter: {error}")
+    root.withdraw()
+    return root
+
+
+def _widgets(widget, widget_class):
+    for child in widget.winfo_children():
+        if isinstance(child, widget_class):
+            yield child
+        yield from _widgets(child, widget_class)
+
+
+def _button(widget, label):
+    return next(button for button in _widgets(widget, ttk.Button) if button.cget("text") == label)
+
+
+class TestWizardGui(unittest.TestCase):
+    def setUp(self):
+        self.root = _make_root()
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        environment = {
+            "APPDATA": self.temp_dir.name,
+            "XDG_CONFIG_HOME": self.temp_dir.name,
+        }
+        patcher = mock.patch.dict(os.environ, environment)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for key in [name for name in os.environ if name.startswith(("FIEDLE400_", "PO400_"))]:
+            del os.environ[key]
+        scrub_environment()
+
+    def tearDown(self):
+        self.root.destroy()
+
+    def _wait_until(self, predicate, timeout_seconds=3.0):
+        deadline = time.time() + timeout_seconds
+        while time.time() < deadline:
+            self.root.update()
+            if predicate():
+                return True
+            time.sleep(0.02)
+        return predicate()
+
+    def test_connected_window_and_checkbox_toggle(self):
+        controller = wizard.WizardController(
+            device_factory=lambda **_kwargs: FakeDevice(),
+            engine_factory=lambda device, background_reader=True: FakeEngine(device),
+            snapshot_function=lambda _backend: (),
+        )
+        app = wizard_gui.WizardApp(self.root, controller, enable_polling=False)
+        self.assertTrue(app.state.connected)
+        self.assertIsNone(app.scan_button)
+        self.assertEqual(str(app.download_button.cget("state")), "normal")
+        app.toggle_session(1)
+        app.toggle_session(2)
+        self.assertEqual(str(app.download_button.cget("state")), "disabled")
+
+    def test_disconnected_window_and_scan_reconnect(self):
+        attempts = {"count": 0}
+
+        def device_factory(**_kwargs):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                return FakeDevice(connect_error=RuntimeError("no device"))
+            return FakeDevice()
+
+        controller = wizard.WizardController(
+            device_factory=device_factory,
+            engine_factory=lambda device, background_reader=True: FakeEngine(device),
+            snapshot_function=lambda _backend: (),
+        )
+        app = wizard_gui.WizardApp(self.root, controller, enable_polling=False)
+        self.assertFalse(app.state.connected)
+        self.assertIsNotNone(app.scan_button)
+        self.assertEqual(str(app.download_button.cget("state")), "disabled")
+        self.assertEqual(str(app.convert_button.cget("state")), "normal")
+        app.scan_button.invoke()
+        self.assertTrue(self._wait_until(lambda: app.state.connected))
+
+    def test_download_worker_thread_and_browser_checkbox(self):
+        opened_paths = []
+        save_path = os.path.join(self.temp_dir.name, "downloaded.html")
+        controller = wizard.WizardController(
+            device_factory=lambda **_kwargs: FakeDevice(),
+            engine_factory=lambda device, background_reader=True: FakeEngine(device),
+            snapshot_function=lambda _backend: (),
+            browser_opener=lambda path: opened_paths.append(path) or True,
+        )
+        app = wizard_gui.WizardApp(
+            self.root,
+            controller,
+            enable_polling=False,
+            ask_save_as=lambda **_kwargs: save_path,
+        )
+        app.download_button.invoke()
+        self.assertTrue(self._wait_until(lambda: app.completed_dialog is not None))
+        self.assertTrue(os.path.exists(save_path))
+        self.assertFalse(app.open_browser_var.get())
+        app.open_browser_var.set(True)
+        _button(app.completed_dialog, "OK").invoke()
+        self.assertEqual(opened_paths, [os.path.abspath(save_path)])
+
+    def test_set_username_and_delete_recordings(self):
+        sessions = _make_sessions()
+        captured_delete = {}
+
+        def fake_yes_no(title, message, **kwargs):
+            captured_delete.update(kwargs)
+            return True
+
+        controller = wizard.WizardController(
+            device_factory=lambda **_kwargs: FakeDevice(),
+            engine_factory=lambda device, background_reader=True: FakeEngine(device, sessions=sessions),
+            snapshot_function=lambda _backend: (),
+        )
+        app = wizard_gui.WizardApp(
+            self.root,
+            controller,
+            enable_polling=False,
+            ask_string=lambda *_args, **_kwargs: "Alice",
+            ask_yes_no=fake_yes_no,
+            ask_ok_cancel=lambda *_args, **_kwargs: True,
+        )
+        app.set_username_button.invoke()
+        self.assertEqual(config.get_username(), "Alice")
+        self.assertEqual(app.state.username, "Alice")
+
+        app.delete_button.invoke()
+        self.assertEqual(captured_delete["default"], "no")
+        self.assertEqual(captured_delete["icon"], "warning")
+
+    def test_convert_spo2_creates_html_when_disconnected(self):
+        spo2_path = os.path.join(self.temp_dir.name, "input.spo2")
+        html_path = os.path.join(self.temp_dir.name, "output.html")
+        export.export_records(
+            [{"timestamp": datetime(2026, 10, 18, 22, 0, 0).isoformat(), "spo2": 98, "heart_rate": 64, "flags": "ok"}],
+            output_filename=spo2_path,
+            format="spo2",
+        )
+        controller = wizard.WizardController(
+            device_factory=lambda **_kwargs: FakeDevice(connect_error=RuntimeError("offline")),
+            snapshot_function=lambda _backend: (),
+        )
+        app = wizard_gui.WizardApp(
+            self.root,
+            controller,
+            enable_polling=False,
+            ask_open_spo2=lambda **_kwargs: spo2_path,
+            ask_save_html=lambda **_kwargs: html_path,
+        )
+        app.convert_button.invoke()
+        self.assertTrue(os.path.exists(html_path))
+        self.assertIsNotNone(app.completed_dialog)
+        self.assertFalse(app.open_browser_var.get())
+        _button(app.completed_dialog, "OK").invoke()
+
+
+if __name__ == "__main__":
+    unittest.main()

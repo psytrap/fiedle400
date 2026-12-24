@@ -2,18 +2,21 @@
 
 A lightweight Python Command-Line Interface (CLI) to communicate with the **Pulsox PO-400** (and compatible Contec CMS-50 series) pulse oximeter over USB HID. Runs on **Windows and Linux**, verified against real hardware on both (macOS support is present but not yet verified).
 
+![Fiedle400 Downloader](docs/images/wizard-screen-device.png)
+
 > **Status: beta.** Verified against real hardware, including a real finger-on-probe session with a plausible SpO2/heart-rate trace. See [RELEASE_PLAN.md](docs/RELEASE_PLAN.md).
 
-For the code architecture see [DESIGN.md](docs/DESIGN.md); for the byte-level protocol see [PROTOCOL.md](docs/PROTOCOL.md).
+For the code architecture see [ARCHITECTURE.md](docs/ARCHITECTURE.md); for the byte-level protocol see [PROTOCOL.md](docs/PROTOCOL.md).
 
 ---
 
 ## Features
 
 **Get your data off the device -- the main reason this tool exists**
-- **`fiedle400 download`**: extracts stored recordings and saves them, by default as a **self-contained HTML page** (`.html`: chart, desaturation and pulse-rate event report with adjustable parameters, print button; open it in any browser, now or later, no install). `-f spo2` (SpO2 Assistant / OSCAR), `-f csv` and `-f json` are still available. Since 0.4.26 no `.spo2` is written unless you ask for it; `-o name.spo2` (or any `.html`/`.csv`/`.json`) also picks the format by extension. The command never opens a browser. Non-destructive: device memory is untouched unless you separately choose to clear it.
-- **`fiedle400 view [FILE]`**: shows a `.spo2`/`.csv`/`.json` recording already on disk in the HTML viewer, without leaving a file behind (a temporary page is opened in your default browser and removed). Without FILE it takes the latest recording in the current directory, then in the working directory. `--convert [-o OUT]` instead writes the page as `<recording>.html` (or OUT) and does not open a browser. Standard library only. (This replaces the old `plot` command, which needed matplotlib and drew a PNG; see RELEASE_PLAN B1b and T-006.)
-- **Interactive wizard (`fiedle400`, no arguments)**: the guided way to do both of the above in one pass -- a menu to inspect device status, download sessions, and manage device memory. The download flow asks for an output format (`html` (default) / `spo2` / `csv` / `json`) as its own prompt before the filename. After saving an `html` page it asks "Open it in your browser now? [y/N]" (default no); for `spo2` it offers to open a temporary viewer page. It saves into the working directory (same precedence as `download`, below; a typed relative name goes there too, an absolute path is kept). Erase after a download defaults to Yes; when only some recordings were downloaded, or the download raised warnings, it first says what the erase would lose, because the device erases all recordings at once. The wizard header and `--help` show the project page.
+- **`fiedle400 download`**: extracts stored recordings and saves them, by default as a **self-contained HTML page** (`.html`: chart, desaturation and pulse-rate event report with adjustable parameters, print button; open it in any browser, now or later, no install), embedding the configured User #1 username. Default filenames match the GUI (`fiedle400_<start>_<end>.<ext>` on clocked devices, `fiedle400_download_<timestamp>.<ext>` on clockless devices such as the PO-250, with `_1`/`_2` collision postfixing). `-f spo2` (SpO2 Assistant / OSCAR), `-f csv` and `-f json` are still available; `-o name.spo2` (or any `.html`/`.csv`/`.json`) also picks the format by extension. The command never opens a browser. Non-destructive: device memory is untouched unless you separately choose to clear it. `Ctrl+C` aborts cleanly without writing a partial file (exit `130`).
+- **`fiedle400 view [FILE]`**: shows a `.spo2`/`.csv`/`.json` recording already on disk in the HTML viewer, without leaving a file behind (a temporary page is opened in your default browser and removed). Without FILE it takes the latest recording in the current directory, then in the working directory.
+- **`fiedle400 convert [FILE] [-o OUT]`**: converts a `.spo2`/`.csv`/`.json` recording on disk to a standalone HTML report (`<recording>.html` next to the recording, or `OUT`), embedding the configured User #1 username, without opening a browser. Standard library only.
+- **Interactive GUI wizard (`fiedle400`, no arguments)**: opens the `tkinter` GUI to inspect device status, download recordings, convert `.spo2` recordings to `.html`, set the device clock, set a local User #1 username, and manage device memory. It saves into the working directory (same precedence as `download`, below). When `tkinter` or a display is unavailable, it prints a hint to run `fiedle400 --help` for the CLI subcommands and exits `1`. `--help` shows the project page.
 
 **Driver**
 - **Dual-backend**: Linux defaults to `hidraw` -- 100% standard library, zero external dependencies (`pip install` is NOT required). Windows and macOS default to `hid` (`import hid`, pulled in automatically on those platforms). Pass `--backend hid` on Linux to develop and test the cross-platform path locally.
@@ -23,14 +26,13 @@ For the code architecture see [DESIGN.md](docs/DESIGN.md); for the byte-level pr
 - **`fiedle400 selftest`**: a one-command, read-only hardware check (detection, connect, handshake, clock, sessions) against the real device -- no env var needed, unlike the test suite's opt-in live tests; running this command is itself the signal that a check is wanted. Automatically probes every backend this platform supports (e.g. both `hidraw` and `hid` on Linux) in one run; only the primary backend's result affects the exit code, so a known-flaky secondary backend never masks an otherwise-healthy device.
 - **`fiedle400 info`**: auto-detects the connected oximeter (the PO-400 is `VID 0x28E9`, `PID 0x028A`; other models see below), names the model from the device's own model string, and reports its hardware model, firmware version, serial number, user profile, and storage geometry -- printing "not reported by the device" rather than guessing at whatever it doesn't actually answer (most likely a device firmware limitation, not something more reverse-engineering would fix -- see `PROTOCOL.md` §3.3).
 - **`fiedle400 sessions`**: lists every recorded session in device memory from the stored index table. A session recorded in the PO-400's Manual mode (as opposed to its default Auto/flash-storage mode) is tagged `(Manual mode)`; `download` picks it up automatically, no separate flag needed.
-- **`fiedle400 clear`**: deletes stored sessions from device flash memory -- the only destructive command, confirmed by default. Erases Auto-mode and Manual-mode recordings alike; either way, it re-checks the device afterward and reports if a recording is still listed instead of claiming success blindly. Erasing a single Auto-mode session with `-s N` is not currently supported by this device's firmware (T-074): `clear` says so and that `clear` without `-s` erases all sessions instead.
+- **`fiedle400 clear`**: deletes stored sessions from device flash memory -- the only destructive command, confirmed by default. Erases Auto-mode and Manual-mode recordings alike; either way, it re-checks the device afterward and reports if a recording is still listed instead of claiming success blindly. `-s N` is kept for future/experimental single-session erasure (not currently supported by PO-400 Auto-mode firmware, `T-074`).
 
 **Clock**
-- **`fiedle400 read-time` / `fiedle400 set-time`**: sends the clock read (`0x82`) / set (`0x83`) commands. The PO-400's clock reply never varies, so `read-time` shows it raw and says the clock isn't reported rather than decoding it into a fabricated date; `set-time` is unverified against real hardware. Stored sessions carry their own correct timestamps regardless.
+- **`fiedle400 set-time [TIMESTAMP]`**: sends the clock set (`0x83`) command, defaulting to the current system time when no `'YYYY-MM-DD HH:MM:SS'` timestamp is given (`set-time` is unverified against real hardware and refused on the clockless PO-250). Stored sessions on clocked devices carry their own timestamps regardless; `info` and `selftest` still probe `0x82` read-only.
 
 **Other**
-- **`fiedle400 config`**: shows or changes where recordings are saved.
-- **`fiedle400 detect`**: a live, low-level view of the raw USB HID packet stream as the device sends it -- a debugging tool, not needed for normal use.
+- **`fiedle400 config`**: shows or changes where recordings are saved (`--workdir`) and the local User #1 username (`--username`, persisted in `config.json`; empty resets to `"user"`).
 
 ---
 
@@ -81,11 +83,12 @@ fiedle400 selftest      # verify: detection, connect, handshake, RTC, sessions
 
 `install.sh` never touches anything outside your home directory and never
 invokes `sudo` itself. `fiedle400_setup-udev.sh` is the opposite -- small,
-standalone, and dedicated only to writing the udev rules the PO-400 needs for
-non-root HID access, worth reading top to bottom before running it as root
-(see `packaging/linux/`). `fiedle400 selftest` likewise never invokes `sudo`;
-if it reports the device as "found but not readable/writable", it names that
-script as the fix rather than trying to elevate on its own.
+standalone, and dedicated to writing the udev rules the PO-400 needs for
+non-root HID access (and offering `[Y/n]` to add your user to `dialout` for
+USB-serial `PO-250` / `PO-300` models), worth reading top to bottom before
+running it as root (see `packaging/linux/`). `fiedle400 selftest` likewise never
+invokes `sudo`; if it reports the device as "found but not readable/writable",
+it names that script as the fix rather than trying to elevate on its own.
 
 #### Uninstall on Linux
 
@@ -190,8 +193,8 @@ Assistant's own code and only tested against a simulated device (T-101, T-104; `
   with its raw model string and a request to send the `info` output to the project.
 - `sessions` and `download` work on these models; **`clear` and the wizard's erase are only
   enabled for the PO-400** (USB `28E9:028A`). Erase recordings on the device itself.
-- On Linux a serial port needs your user in the `dialout` group (log out and in again after
-  `sudo usermod -aG dialout $USER`).
+- On Linux a serial port needs your user in the `dialout` group (`sudo ./fiedle400_setup-udev.sh`
+  offers this with `[Y/n]`, or run `sudo usermod -aG dialout $USER`; then log out and in again).
 
 - **PO-250: download support is experimental (T-105, T-109).** `fiedle400` itself has never
   talked to a real PO-250 -- this is built from Contec's own protocol spec, a third-party
@@ -219,36 +222,33 @@ for the compatibility matrix.
 # 1. Read device information
 fiedle400 info
 
-# 1b. Watch the live stream (decoded packets)
-fiedle400 detect
-
-# 2. Read & synchronize device Real-Time Clock (RTC)
-fiedle400 read-time
+# 2. Synchronize device Real-Time Clock (RTC) to current system time (or explicit timestamp)
 fiedle400 set-time
 
 # 3. List all stored recording sessions
 fiedle400 sessions
 
 # 4. Download all sessions (default: an HTML viewer page you can open later)
-fiedle400 download                            # fiedle400_all_sessions_<timestamp>.html
+fiedle400 download                            # fiedle400_<start>_<end>.html (or fiedle400_download_<timestamp>.html on PO-250)
 fiedle400 download -f spo2 -o all_sessions.spo2   # Contec .SpO2 binary (SpO2 Assistant / OSCAR)
 
-# 4b. Choose where recordings go
+# 4b. Choose where recordings go and set local User #1 username
 fiedle400 config --workdir ~/Recordings          # stored setting (asked once on first interactive run)
+fiedle400 config --username alice                # local User #1 username in config.json (empty resets to "user")
 fiedle400 download --workdir /tmp/run1           # this run only, not saved
 FIEDLE400_WORKDIR=/tmp/run1 fiedle400 download       # same, for scripts and CI
 # Precedence: -o > --workdir > FIEDLE400_WORKDIR > stored setting > current directory
-# The wizard (fiedle400 with no command) saves there too: FIEDLE400_WORKDIR > stored setting > current directory
+# The GUI wizard (fiedle400 with no command) saves there too: FIEDLE400_WORKDIR > stored setting > current directory
 # -d/-b/-v work before or after the command: fiedle400 -d /dev/hidraw3 sessions
 
 # 5. Download a specific session to CSV or JSON
 fiedle400 download -s 1 -o session_1.csv -f csv
 fiedle400 download -s 1 -o session_1.json -f json
 
-# 6. Look at a recording that is already on disk
+# 6. Look at or convert a recording that is already on disk
 fiedle400 view                           # latest recording in the current directory (then the working directory)
 fiedle400 view session_1.spo2            # explicit file (.spo2, .csv, or .json); opens a temporary page
-fiedle400 view session_1.spo2 --convert  # write session_1.html next to it instead, open nothing
+fiedle400 convert session_1.spo2         # write session_1.html next to it instead, open nothing
 
 # 7. Format / delete stored recording sessions from device flash memory
 fiedle400 clear -y
@@ -297,8 +297,8 @@ python3 tests/capture_tools/record_exchange.py --no-download --probe-firmware --
 ## Documentation & Protocol References
 
 - **[SPO2_FORMAT.md](docs/SPO2_FORMAT.md)**: Full binary format specification for Contec / Pulsox `.SpO2` files.
-- **[DESIGN.md](docs/DESIGN.md)**: Code architecture, module map, download flow, test layout.
-- **[AGENTS.md](docs/AGENTS.md)**: Rules for contributors, human or AI: commands, patch workflow, invariants.
+- **[ARCHITECTURE.md](docs/ARCHITECTURE.md)**: Code architecture, layer contracts, device/protocol matrix, doc router.
+- **[AGENTS.md](AGENTS.md)**: Rules for contributors, human or AI: commands, invariants, delivery.
 - **[PROTOCOL.md](docs/PROTOCOL.md)**: Bit-accurate protocol specification and packet byte maps.
 - **[PACKAGING.md](docs/PACKAGING.md)**: How the binaries, the Windows installer and the Linux tarball are built.
 - **[RELEASE_PLAN.md](docs/RELEASE_PLAN.md)**: Release gates, version-bump strategy, open findings.
