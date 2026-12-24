@@ -2,12 +2,52 @@
 
 High-level architecture, layer contracts, device/protocol dispatch, and doc router. For rules that bind contributors (human or AI) see [AGENTS.md](../AGENTS.md); for verification and DoD see [.agents/supernature.md](../.agents/supernature.md).
 
-```
-cli.py / wizard_gui.py ──> wizard.py (controller) ─┐
-USB HID    (hid_driver: hidraw | hid) ─────────────┼─> engine (SerialDeviceEngine | Cms50F37Engine, detector)
-USB Serial (serial_port + probe)      ─────────────┘      │
-                                                          ├──> export ──> .html (default) / .spo2 / .csv / .json
-                                                          └──> recording (read back) ──> spo2_viewer (HTML + JS)
+```mermaid
+flowchart TD
+    subgraph UI["Front-Ends"]
+        CLI["cli.py + console.py"]
+        GUI["wizard_gui.py (tkinter.ttk)"]
+    end
+
+    subgraph Shared["Controller & Shared Helpers"]
+        WIZ["wizard.py (headless controller)"]
+        HLP["device_helpers.py + browser.py + config.py"]
+    end
+
+    subgraph Core["Engine & Stateless Wire Protocol"]
+        ENG["engine/ (SerialDeviceEngine | Cms50F37Engine, detector)"]
+        PROTO["protocol/ (Auto, manual.py, cms50f37.py)"]
+    end
+
+    subgraph IO["Transports"]
+        HID["hid_driver.py (hidraw | hid)"]
+        SER["serial_port.py (115200 baud + 0.3s probe)"]
+    end
+
+    subgraph Data["Export, Readback & Offline Viewer"]
+        EXP["export.py (.html | .spo2 | .csv | .json)"]
+        REC["recording.py (read .spo2 | .csv | .json)"]
+        DESAT["desaturation.py"]
+        VIEW["spo2_viewer.py (self-contained HTML + inline JS)"]
+    end
+
+    CLI -->|no args| GUI
+    GUI --> WIZ
+    CLI --> HLP
+    WIZ --> HLP
+    CLI --> ENG
+    WIZ --> ENG
+    ENG --> PROTO
+    ENG --> HID
+    ENG --> SER
+    CLI --> EXP
+    WIZ --> EXP
+    CLI --> REC
+    WIZ --> REC
+    EXP --> VIEW
+    REC --> VIEW
+    EXP --> DESAT
+    DESAT -.->|JS parity test| VIEW
 ```
 
 ## 1. Layer Contracts
