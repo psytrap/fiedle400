@@ -5,11 +5,26 @@
 - **Roadmap:** Active below (sync on close).
 
 ## Roadmap
-- **HTML viewer features:** `P023`
-- **Manual-mode & erase protocol:** `P072`, `P073`, `P074`, `P082`, `P085`
-- **SpO2 Assistant validation & decode coverage:** `P021`, `P035`, `P070`
-- **Other PO-x00 models:** `P102`
-- **Long end:** `P071`, `P078`, `P080`, `P091`, `P108`, `P119`
+- **HTML viewer features:**
+  - `P023` — Viewer area-exclusion selection
+- **Manual-mode & erase protocol:**
+  - `P072` — Investigate `fiedle400 clear` against a Manual-mode recording
+  - `P073` — Validate `fiedle400 clear`'s Manual-mode `A1`/`D1` erase against real hardware
+  - `P074` — `fiedle400 clear -s N` (single Auto-mode session) does not erase anything on real hardware
+  - `P082` — Wizard reports erase succeeded, but the session is still there afterward
+  - `P085` — `clear_memory` should poll with a timeout/retry, not a single immediate re-list
+- **SpO2 Assistant validation & decode coverage:**
+  - `P021` — Broader real SpO2 Assistant `.spo2` decode coverage
+  - `P035` — Validate the decoded pulse-rate events and Basal SpO2 rule in SpO2 Assistant
+  - `P070` — Fresh real SpO2 Assistant run of the desaturation-event probe
+- **Other PO-x00 models:**
+  - `P102` — The PO-300 owner (psytrap) runs fiedle400 on their device
+- **Long end:**
+  - `P071` — Manual-mode subframe bytes 3..4, `D0` bytes 8..9, and `D0` kinds 1/4
+  - `P078` — First command after idle occasionally fails to find/reach the device, succeeds on retry
+  - `P080` — SpO2/HR histogram in the HTML viewer
+  - `P108` — PO-300 Bluetooth support
+  - `P119` — Hardware emulator over Bluetooth and over USB HID
 
 ## Open Plans
 
@@ -27,7 +42,6 @@
 | [P080](P080-viewer-spo2-hr-histogram.md) | SpO2/HR histogram in the HTML viewer |
 | [P082](P082-wizard-erase-reports-success-but-sessions-persist.md) | Wizard reports erase succeeded, but the session is still there afterward |
 | [P085](P085-clear-poll-timeout-retry.md) | `clear_memory` should poll with a timeout/retry, not a single immediate re-list |
-| [P091](P091-synchronized-flush-watermark.md) | Make "flush before command" an actual synchronization point, not a racy snapshot |
 | [P102](P102-po300-owner-test-run.md) | The PO-300 owner (psytrap) runs fiedle400 on their device |
 | [P108](P108-po300-bluetooth-support.md) | PO-300 Bluetooth support |
 | [P119](P119-hardware-emulator-bluetooth-hid.md) | Hardware emulator over Bluetooth and over USB HID |

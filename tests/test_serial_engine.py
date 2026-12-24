@@ -1,7 +1,10 @@
 import contextlib
 import io
 import os
+import queue
 import sys
+import threading
+import time
 import unittest
 from datetime import datetime, timedelta
 from unittest.mock import patch
@@ -1086,6 +1089,149 @@ class TestSetDeviceIdEngine(unittest.TestCase):
         self.assertEqual([event.packet_type for event in events], ["SET_DEVICE_INFO_ACK", "SERIAL_PROFILE"])
         self.assertEqual(events[0].status_flags, 0)
         self.assertEqual(events[1].device_info.device_id, "Bob")
+
+
+class TestBackgroundReaderFlushBarrier(unittest.TestCase):
+    """P091: deterministic synchronization tests for `_flush_before_command()` with the
+    background HID reader thread active."""
+
+    def test_in_flight_stale_report_is_discarded_across_flush_barrier(self):
+        stale_report = bytes([0xF1]) + b"STALE000".ljust(63, b"\x00")
+        fresh_report = bytes([0xF1]) + b"FRESH001".ljust(63, b"\x00")
+        read_started = threading.Event()
+        release_stale = threading.Event()
+        post_flush: queue.Queue[bytes] = queue.Queue()
+
+        class BlockingFirstReadDevice:
+            def __init__(self):
+                self._first = True
+
+            def read_report(self, size=64):
+                if self._first:
+                    self._first = False
+                    read_started.set()
+                    release_stale.wait(timeout=2.0)
+                    return stale_report
+                try:
+                    return post_flush.get_nowait()
+                except queue.Empty:
+                    return None
+
+            def write_report(self, data):
+                return len(data)
+
+            def close(self):
+                release_stale.set()
+
+        engine = SerialDeviceEngine(BlockingFirstReadDevice(), background_reader=True)
+        self.addCleanup(engine.close)
+        self.assertTrue(engine._use_background_reader)
+        self.assertTrue(read_started.wait(timeout=2.0))
+
+        flush_done = threading.Event()
+
+        def run_flush():
+            engine._flush_before_command()
+            flush_done.set()
+
+        flush_thread = threading.Thread(target=run_flush)
+        flush_thread.start()
+
+        # Wait until _flush_before_command() has bumped _flush_gen and entered the barrier.
+        deadline = time.monotonic() + 2.0
+        while engine._flush_gen < 1 and time.monotonic() < deadline:
+            time.sleep(0.001)
+        self.assertEqual(engine._flush_gen, 1)
+        self.assertFalse(flush_done.is_set())
+
+        # Release the stale report that was already in flight before the flush started.
+        release_stale.set()
+        self.assertTrue(flush_done.wait(timeout=2.0))
+        flush_thread.join(timeout=2.0)
+
+        # Stale report must be discarded; only the fresh post-flush report may be delivered.
+        self.assertIsNone(engine.read_raw_report())
+        post_flush.put(fresh_report)
+        self.assertEqual(engine.read_raw_report(timeout=1.0), fresh_report)
+
+    def test_back_to_back_flush_and_reply_cycles_never_leak_stale_reports(self):
+        class TaggedReplyDevice:
+            def __init__(self):
+                self._lock = threading.Lock()
+                self._inbound: list[bytes] = []
+
+            def inject_stale(self, report: bytes):
+                with self._lock:
+                    self._inbound.append(report)
+
+            def write_report(self, data):
+                tx_id = data[0]
+                reply = bytes([0xF1, tx_id]) + bytes(62)
+                with self._lock:
+                    self._inbound.append(reply)
+                return len(data)
+
+            def read_report(self, size=64):
+                with self._lock:
+                    return self._inbound.pop(0) if self._inbound else None
+
+            def close(self):
+                pass
+
+        device = TaggedReplyDevice()
+        engine = SerialDeviceEngine(device, background_reader=True)
+        self.addCleanup(engine.close)
+        self.assertTrue(engine._use_background_reader)
+
+        stale = bytes([0xEE, 0xFF]) + bytes(62)
+        for tx_id in range(1, 51):
+            # Queue stale reports right before flushing.
+            device.inject_stale(stale)
+            device.inject_stale(stale)
+            engine._flush_before_command()
+            engine._write_report(bytes([tx_id]) + bytes(63))
+            reply = engine.read_raw_report(timeout=1.0)
+            self.assertIsNotNone(reply, f"missing reply on tx {tx_id}")
+            assert reply is not None
+            self.assertEqual(reply[:2], bytes([0xF1, tx_id]), f"cross-transaction leak on tx {tx_id}")
+
+    def test_disconnect_during_flush_wakes_barrier_and_raises_on_next_dequeue(self):
+        read_started = threading.Event()
+        release_error = threading.Event()
+
+        class DisconnectMidReadDevice:
+            def read_report(self, size=64):
+                read_started.set()
+                release_error.wait(timeout=2.0)
+                raise OSError(19, "No such device")
+
+            def write_report(self, data):
+                return len(data)
+
+            def close(self):
+                release_error.set()
+
+        engine = SerialDeviceEngine(DisconnectMidReadDevice(), background_reader=True)
+        self.addCleanup(engine.close)
+        self.assertTrue(read_started.wait(timeout=2.0))
+
+        def trigger_disconnect():
+            deadline = time.monotonic() + 2.0
+            while engine._flush_gen < 1 and time.monotonic() < deadline:
+                time.sleep(0.001)
+            release_error.set()
+
+        releaser = threading.Thread(target=trigger_disconnect)
+        releaser.start()
+
+        started = time.monotonic()
+        engine._flush_before_command()
+        elapsed = time.monotonic() - started
+        releaser.join(timeout=2.0)
+
+        self.assertLess(elapsed, engine_device.FLUSH_BARRIER_TIMEOUT)
+        with self.assertRaises(engine_device.DeviceDisconnectedError):
+            engine._dequeue_report()
 
 
 if __name__ == "__main__":

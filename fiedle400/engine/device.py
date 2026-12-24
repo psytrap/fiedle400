@@ -58,6 +58,7 @@ PAGE_REPLY_MAX_SECONDS = 120.0
 # Background reader thread pacing
 READER_IDLE_SLEEP = 0.001
 READER_JOIN_TIMEOUT = 1.0
+FLUSH_BARRIER_TIMEOUT = 0.2
 
 # Command pacing, retry, and timeout constants
 COMMAND_PACE_SECONDS = 0.05
@@ -145,7 +146,13 @@ class SerialDeviceEngine:
         # `background_reader=True` explicitly. Nothing else may call `self.device.read_report()`
         # directly once this is on -- everything goes through `_dequeue_report()` instead, so
         # the fd only ever has one reader.
-        self._report_queue: queue.Queue[bytes] = queue.Queue()
+        self._report_queue: queue.Queue[tuple[int, bytes]] = queue.Queue()
+        self._sync_cond = threading.Condition()
+        self._flush_gen = 0
+        self._flushing = False
+        self._flush_dropped = 0
+        self._last_empty_gen = 0
+        self._reader_cycle = 0
         self._reader_error: BaseException | None = None  # why the reader thread stopped, T-112
         self._manual_carry = b""  # a Manual-mode frame cut off at the end of the last read, T-112
         self._reader_thread: threading.Thread | None = None
@@ -161,20 +168,37 @@ class SerialDeviceEngine:
 
     def _reader_loop(self):
         while not self._reader_stop.is_set():
+            with self._sync_cond:
+                gen_before_read = self._flush_gen
+                flushing_before_read = self._flushing
             try:
                 report = self.device.read_report(Framing.REPORT_LENGTH)
             except Exception as error:
-                self._reader_error = error  # raised by _dequeue_report once the queue is empty
+                with self._sync_cond:
+                    self._reader_error = error  # raised by _dequeue_report once the queue is empty
+                    self._reader_cycle += 1
+                    self._sync_cond.notify_all()
                 break
-            if report:
-                self._report_queue.put(report)
-            else:
-                time.sleep(READER_IDLE_SLEEP)  # avoid busy-spinning the CPU while genuinely idle
+            with self._sync_cond:
+                if report:
+                    if not self._flushing and not flushing_before_read and gen_before_read == self._flush_gen:
+                        self._report_queue.put((gen_before_read, report))
+                    else:
+                        self._flush_dropped += 1
+                else:
+                    self._last_empty_gen = gen_before_read
+                self._reader_cycle += 1
+                self._sync_cond.notify_all()
+                if not report and not self._reader_stop.is_set() and gen_before_read == self._flush_gen:
+                    # Wait on the condition instead of time.sleep so a flush or stop wakes immediately.
+                    self._sync_cond.wait(timeout=READER_IDLE_SLEEP)
 
     def _stop_reader_thread(self):
         if self._reader_thread is None:
             return
         self._reader_stop.set()
+        with self._sync_cond:
+            self._sync_cond.notify_all()
         self._reader_thread.join(timeout=READER_JOIN_TIMEOUT)
         self._reader_thread = None
 
@@ -192,27 +216,73 @@ class SerialDeviceEngine:
         opts in."""
         if not getattr(self, "_use_background_reader", False):
             return self.device.read_report(Framing.REPORT_LENGTH)
-        try:
-            return self._report_queue.get(block=True, timeout=timeout) if timeout > 0 else self._report_queue.get_nowait()
-        except queue.Empty:
-            if self._reader_error is not None:
-                # T-112: a failed read (unplug) used to look like a silent device.
-                raise DeviceDisconnectedError(
-                    f"The device stopped answering (unplugged?): {self._reader_error}") from self._reader_error
-            return None
+        deadline = time.monotonic() + timeout if timeout > 0 else 0.0
+        while True:
+            try:
+                if timeout > 0:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise queue.Empty
+                    gen, report = self._report_queue.get(block=True, timeout=remaining)
+                else:
+                    gen, report = self._report_queue.get_nowait()
+            except queue.Empty:
+                if self._reader_error is not None:
+                    # T-112: a failed read (unplug) used to look like a silent device.
+                    raise DeviceDisconnectedError(
+                        f"The device stopped answering (unplugged?): {self._reader_error}"
+                    ) from self._reader_error
+                return None
+            if gen < self._flush_gen:
+                continue
+            return report
 
     def _flush_before_command(self, debug: bool | int = 0):
-        """Drains whatever is already queued/buffered before writing a new command (T-090).
+        """Synchronizes with the background reader (if active) and drains stale reports before
+        writing a new command (T-090, P091).
 
-        Unifies what was ~9 separate `while self._dequeue_report(): pass` copies into one
-        helper -- same behavior as before (just drains until nothing is immediately available),
-        no retry budget or timing changed. Does NOT make this a true synchronization point
-        against the T-088 background reader thread still filling the queue concurrently --
-        that race is tracked separately (T-091), deferred rather than solved here.
+        When the background reader thread is active, bumps `_flush_gen`, marks `_flushing`, and
+        waits for the reader to finish any in-flight `read_report()` and observe an empty read
+        at the new generation (bounded by `FLUSH_BARRIER_TIMEOUT`) so stale reports already in
+        flight or buffered in the OS cannot bleed into the next command's reply.
         """
         drained = 0
-        while self._dequeue_report():
-            drained += 1
+        if getattr(self, "_use_background_reader", False) and self._reader_thread is not None:
+            with self._sync_cond:
+                self._flush_gen += 1
+                current_gen = self._flush_gen
+                self._flushing = True
+                self._flush_dropped = 0
+                self._sync_cond.notify_all()
+                try:
+                    self._sync_cond.wait_for(
+                        lambda: (
+                            self._last_empty_gen >= current_gen
+                            or self._reader_error is not None
+                            or self._reader_stop.is_set()
+                        ),
+                        timeout=FLUSH_BARRIER_TIMEOUT,
+                    )
+                finally:
+                    self._flushing = False
+                    drained += self._flush_dropped
+                    self._flush_dropped = 0
+                    kept: list[tuple[int, bytes]] = []
+                    while True:
+                        try:
+                            gen, report = self._report_queue.get_nowait()
+                        except queue.Empty:
+                            break
+                        if gen < current_gen:
+                            drained += 1
+                        else:
+                            kept.append((gen, report))
+                    for item in kept:
+                        self._report_queue.put(item)
+                    self._sync_cond.notify_all()
+        else:
+            while self._dequeue_report():
+                drained += 1
         # T-112: a partial frame left from an earlier read would otherwise be glued to the
         # front of the next command's first reply.
         self.buffer.clear()
