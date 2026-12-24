@@ -563,11 +563,11 @@ Earlier drafts gave one 11-byte layout with an 8-character string at `0x02..0x09
 session it then downloads is intact, so these are queries, not erase commands (compare the different
 claim in `analysis/bum400_20260906_100516.md` §A.6, which is unverified).
 
-#### Write Device ID Request (`0x8F 0x03`, *RE only — uncaptured on real hardware*)
+#### Write Device ID Request (`0x8F 0x03`, live-verified on PO-400)
 Decoded from static analysis of `SpO2.exe` (`Options -> Set Device Info`:
 `0x004ae5c3..0x004ae8e6`, `0x004e8f43..0x004e91ec`, `0x004eaa6e..0x004eab3b`; character validator at
-`0x0045393d` + `0x00453e2c`). **Not yet captured on a real PO-400 wire trace** — treat as a static-analysis
-specification until live-verified.
+`0x0045393d` + `0x00453e2c`) and **live-verified** on a real PO-400 (`28E9:028A`, `50F`, `v0.6.3` pre-flight:
+`"user"` → `"Tst063"` → `"user"` round-trip with read-back confirmation and stored sessions untouched).
 
 - **Allowed characters (`0x0045393d` + `0x00453e2c`):** 1–7 ASCII characters from `A–Z`, `a–z`, `0–9`,
   space (`0x20`), `_`, `-`, `+` (`^[A-Za-z0-9 _+-]{1,7}$`; `fiedle400` also requires at least 1 non-space character).
