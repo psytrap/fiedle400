@@ -2,7 +2,7 @@
 
 Notable user-facing changes for `fiedle400` (beta `0.x`). Protocol details live in [docs/PROTOCOL.md](docs/PROTOCOL.md) and release gates in [docs/RELEASE_PLAN.md](docs/RELEASE_PLAN.md).
 
-## 0.6.3 (Unreleased)
+## 0.6.3 (2026-12-25)
 
 ### Added
 - PO-400 Device ID read/write via `0x8F 0x03` (`set-id`, `config --device-id`, GUI **ID** / **Set ID**) replacing the local-only username (`P146`).
