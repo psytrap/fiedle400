@@ -5,7 +5,7 @@
 - **Roadmap:** Active below (sync on close).
 
 ## Roadmap
-- **HTML viewer features & architecture:** `P023`, `P024`, `P045`, `P056`, `P058`, `P060`, `P067`, `P069`, `P076`
+- **HTML viewer features & architecture:** `P023`, `P024`, `P056`, `P058`, `P060`, `P069`
 - **Manual-mode & erase protocol:** `P072`, `P073`, `P074`, `P082`, `P085`
 - **SpO2 Assistant validation & decode coverage:** `P021`, `P035`, `P070`
 - **Other PO-x00 models:** `P102`
@@ -19,18 +19,15 @@
 | [P023](P023-viewer-blocked-areas-and-exportable-settings.md) | Viewer area-exclusion selection |
 | [P024](P024-viewer-settings-export-and-adjustable-parameters.md) | Viewer export/save settings button |
 | [P035](P035-validate-pulse-events-and-basal-spo2-in-spo2-assistant.md) | Validate the decoded pulse-rate events and Basal SpO2 rule in SpO2 Assistant |
-| [P045](P045-pulse-max-time-and-sentinel-index-quirks.md) | Pulse row reads the wrong channel's max_time; a sentinel-index quirk is shared by both implementations |
 | [P056](P056-html-viewer-comment-field.md) | Comment field in the HTML viewer |
 | [P058](P058-html-viewer-username-display-and-edit.md) | Show and edit a username in the HTML viewer |
 | [P060](P060-reevaluate-spo2-viewer-architecture.md) | Re-evaluate `spo2_viewer.py`'s architecture |
-| [P067](P067-viewer-grey-out-no-signal-periods.md) | HTML viewer should grey out no-signal/probe-out periods on the chart |
 | [P069](P069-js-interactive-behavior-test-coverage.md) | Automated test coverage for the viewer's interactive JS behavior |
 | [P070](P070-fresh-spo2-assistant-desat-rerun.md) | Fresh real SpO2 Assistant run of the desaturation-event probe |
 | [P071](P071-manual-mode-remaining-byte-mysteries.md) | Manual-mode subframe bytes 3..4, `D0` bytes 8..9, and `D0` kinds 1/4 |
 | [P072](P072-investigate-manual-mode-erase.md) | Investigate `fiedle400 clear` against a Manual-mode recording |
 | [P073](P073-validate-manual-erase-against-real-device.md) | Validate `fiedle400 clear`'s Manual-mode `A1`/`D1` erase against real hardware |
 | [P074](P074-auto-mode-single-session-erase-does-not-work.md) | `fiedle400 clear -s N` (single Auto-mode session) does not erase anything on real hardware |
-| [P076](P076-viewer-event-band-toggle.md) | Checkbox to toggle drawing desaturation/pulse-rate event bands in the HTML viewer |
 | [P078](P078-transient-first-command-usb-hiccup.md) | First command after idle occasionally fails to find/reach the device, succeeds on retry |
 | [P080](P080-viewer-spo2-hr-histogram.md) | SpO2/HR histogram in the HTML viewer |
 | [P082](P082-wizard-erase-reports-success-but-sessions-persist.md) | Wizard reports erase succeeded, but the session is still there afterward |

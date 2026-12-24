@@ -61,6 +61,8 @@ _TEMPLATE = """<!doctype html>
 <div id="legend">
   <label><input type="checkbox" id="showSpo2" checked><span class="dot" style="background:#2b6cb0"></span>SpO2 (%, range 50-100)</label>
   <label><input type="checkbox" id="showHeartRate" checked><span class="dot" style="background:#c05621"></span>Heart rate (bpm, range 30-220)</label>
+  <label><input type="checkbox" id="showDesaturationEvents" checked><span class="dot" style="background:rgba(197,48,48,0.45)"></span>Desaturation events</label>
+  <label><input type="checkbox" id="showPulseEvents" checked><span class="dot" style="background:rgba(214,158,46,0.55)"></span>Pulse-rate events</label>
   <button id="resetZoom">Reset zoom</button>
   <button id="printButton" type="button">Print</button>
 </div>
@@ -252,7 +254,7 @@ _TEMPLATE = """<!doctype html>
     analysis.pulse = {
       events: events,
       summary: summarizePulse(pulseSeries, events),
-      parameters: { drop: drop, min_time: minTime },
+      parameters: { drop: drop, min_time: minTime, max_time: EVENT_MAX_TIME },
     };
     stats(); render();
   }
@@ -275,7 +277,7 @@ _TEMPLATE = """<!doctype html>
   // range covering rest through heavy exertion.
   var SPO2_LOW = 50, SPO2_HIGH = 100;
   var HEART_RATE_LOW = 30, HEART_RATE_HIGH = 220;
-  var show = { spo2: true, heart_rate: true }; // per-channel switches (checkboxes in the legend)
+  var show = { spo2: true, heart_rate: true, desaturation_events: true, pulse_events: true }; // per-channel and event-band switches (checkboxes in the legend)
 
   var canvas = document.getElementById('chart');
   var context = canvas.getContext('2d');
@@ -379,8 +381,28 @@ _TEMPLATE = """<!doctype html>
       context.stroke();
     }
 
+    // No-signal / probe-out periods: subtle grey bands behind event bands and series lines,
+    // using the same 1..100 SpO2 validity rule as summarizeEvents (P067).
+    context.fillStyle = 'rgba(160,160,160,0.22)';
+    var noSignalStart = null;
+    for (var i = visibleStart; i <= visibleEnd; i++) {
+      var spo2Value = records[i].spo2;
+      var isNoSignal = spo2Value === null || spo2Value === undefined || spo2Value < 1 || spo2Value > 100;
+      if (isNoSignal) {
+        if (noSignalStart === null) noSignalStart = i;
+      } else if (noSignalStart !== null) {
+        var gapStart = xPosition(noSignalStart), gapEnd = xPosition(i - 1);
+        context.fillRect(gapStart, paddingTop, Math.max(2, gapEnd - gapStart), plotHeight);
+        noSignalStart = null;
+      }
+    }
+    if (noSignalStart !== null) {
+      var trailingStart = xPosition(noSignalStart), trailingEnd = xPosition(visibleEnd);
+      context.fillRect(trailingStart, paddingTop, Math.max(2, trailingEnd - trailingStart), plotHeight);
+    }
+
     // Desaturation events (SpO2 Assistant's method): shaded from the start of the fall to the nadir.
-    if (show.spo2) {
+    if (show.spo2 && show.desaturation_events) {
       context.fillStyle = 'rgba(197,48,48,0.18)';
       analysis.events.forEach(function (event) {
         if (event.nadir < visibleStart || event.start > visibleEnd) return;
@@ -390,7 +412,7 @@ _TEMPLATE = """<!doctype html>
     }
 
     // Pulse-rate events (falls only): amber bands, drawn with the heart-rate series.
-    if (show.heart_rate) {
+    if (show.heart_rate && show.pulse_events) {
       context.fillStyle = 'rgba(214,158,46,0.28)';
       analysis.pulse.events.forEach(function (event) {
         if (event.nadir < visibleStart || event.start > visibleEnd) return;
@@ -508,7 +530,7 @@ _TEMPLATE = """<!doctype html>
     rows.push(
       ['__group__', 'Pulse-rate events'],
       ['Event index', formatOneDecimal(pulseSummary.index_per_hour, ' /hr') + ' (adjusted ' + formatOneDecimal(pulseSummary.adjusted_index_per_hour, ' /hr') + ')'],
-      ['Pulse-rate events', pulseSummary.total_event + ' (amber bands; fall of at least ' + pulseParameters.drop + ' bpm over ' + pulseParameters.min_time + '-' + analysis.parameters.max_time + ' s)'],
+      ['Pulse-rate events', pulseSummary.total_event + ' (amber bands; fall of at least ' + pulseParameters.drop + ' bpm over ' + pulseParameters.min_time + '-' + pulseParameters.max_time + ' s)'],
       ['Average event duration', formatOneDecimal(pulseSummary.average_event_duration_seconds, ' s')]
     );
     var table = document.getElementById('stats');
@@ -523,6 +545,12 @@ _TEMPLATE = """<!doctype html>
   });
   document.getElementById('showHeartRate').addEventListener('change', function (changeEvent) {
     show.heart_rate = changeEvent.target.checked; render();
+  });
+  document.getElementById('showDesaturationEvents').addEventListener('change', function (changeEvent) {
+    show.desaturation_events = changeEvent.target.checked; render();
+  });
+  document.getElementById('showPulseEvents').addEventListener('change', function (changeEvent) {
+    show.pulse_events = changeEvent.target.checked; render();
   });
   // Print uses the browser's own dialog; the canvas is redrawn at the print
   // width first (see the @media print rules above).
@@ -581,7 +609,11 @@ def build_viewer_html(records, username=None):
         "pulse": {
             "events": pulse_events,
             "summary": desaturation.summarize_pulse(pulse, pulse_events),
-            "parameters": {"drop": desaturation.PULSE_DROP, "min_time": desaturation.PULSE_MIN_TIME},
+            "parameters": {
+                "drop": desaturation.PULSE_DROP,
+                "min_time": desaturation.PULSE_MIN_TIME,
+                "max_time": desaturation.MAX_TIME,
+            },
         },
     }
     if isinstance(username, str) and username.strip():

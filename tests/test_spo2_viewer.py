@@ -242,8 +242,23 @@ class TestViewerPulseRateEvents(unittest.TestCase):
         self.assertIn("document.getElementById('pulseDropBpm').value = analysis.pulse.parameters.drop", self.html)
         self.assertIn("document.getElementById('pulseMinimumTime').value = analysis.pulse.parameters.min_time", self.html)
         parameters = self._analysis([])["pulse"]["parameters"]
-        self.assertEqual(parameters, {"drop": desaturation.PULSE_DROP, "min_time": desaturation.PULSE_MIN_TIME})
-        self.assertEqual((parameters["drop"], parameters["min_time"]), (6, 8))  # the real program's defaults
+        self.assertEqual(
+            parameters,
+            {
+                "drop": desaturation.PULSE_DROP,
+                "min_time": desaturation.PULSE_MIN_TIME,
+                "max_time": desaturation.MAX_TIME,
+            },
+        )
+        self.assertEqual((parameters["drop"], parameters["min_time"], parameters["max_time"]), (6, 8, 180))  # the real program's defaults
+
+    def test_pulse_stats_row_uses_pulse_max_time(self):
+        from fiedle400 import desaturation
+        parameters = self._analysis([])["pulse"]["parameters"]
+        self.assertEqual(parameters["max_time"], desaturation.MAX_TIME)
+        self.assertIn("parameters: { drop: drop, min_time: minTime, max_time: EVENT_MAX_TIME }", self.html)
+        self.assertIn("pulseParameters.min_time + '-' + pulseParameters.max_time + ' s)'", self.html)
+        self.assertNotIn("pulseParameters.min_time + '-' + analysis.parameters.max_time", self.html)
 
     def test_inputs_recompute_on_change(self):
         self.assertIn("addEventListener('input', recomputePulse)", self.html)
@@ -261,6 +276,53 @@ class TestViewerPulseRateEvents(unittest.TestCase):
     def test_drawn_and_listed(self):
         self.assertIn("analysis.pulse.events.forEach", self.html)
         self.assertIn("'Pulse-rate events'", self.html)
+
+
+class TestViewerNoSignalAndEventBandToggles(unittest.TestCase):
+    """P067 (grey no-signal bands) and P076 (independent event-band legend toggles)."""
+
+    def setUp(self):
+        self.html = spo2_viewer.build_viewer_html([])
+
+    def test_grey_no_signal_bands_drawn_before_event_bands_and_series(self):
+        grey_pos = self.html.index("context.fillStyle = 'rgba(160,160,160,0.22)'")
+        red_pos = self.html.index("context.fillStyle = 'rgba(197,48,48,0.18)'")
+        amber_pos = self.html.index("context.fillStyle = 'rgba(214,158,46,0.28)'")
+        series_pos = self.html.index("if (show.spo2) drawSeries('spo2'")
+        self.assertLess(grey_pos, red_pos)
+        self.assertLess(red_pos, amber_pos)
+        self.assertLess(amber_pos, series_pos)
+        self.assertIn(
+            "spo2Value === null || spo2Value === undefined || spo2Value < 1 || spo2Value > 100",
+            self.html,
+        )
+        self.assertIn("Math.max(2, gapEnd - gapStart)", self.html)
+        self.assertIn("Math.max(2, trailingEnd - trailingStart)", self.html)
+        self.assertIn("'No-signal / probe-out'", self.html)
+
+    def test_event_band_legend_checkboxes_and_swatches(self):
+        self.assertIn(
+            '<input type="checkbox" id="showDesaturationEvents" checked>'
+            '<span class="dot" style="background:rgba(197,48,48,0.45)"></span>Desaturation events',
+            self.html,
+        )
+        self.assertIn(
+            '<input type="checkbox" id="showPulseEvents" checked>'
+            '<span class="dot" style="background:rgba(214,158,46,0.55)"></span>Pulse-rate events',
+            self.html,
+        )
+
+    def test_event_band_visibility_gating_and_listeners(self):
+        self.assertIn(
+            "var show = { spo2: true, heart_rate: true, desaturation_events: true, pulse_events: true };",
+            self.html,
+        )
+        self.assertIn("if (show.spo2 && show.desaturation_events)", self.html)
+        self.assertIn("if (show.heart_rate && show.pulse_events)", self.html)
+        self.assertIn("document.getElementById('showDesaturationEvents').addEventListener('change'", self.html)
+        self.assertIn("show.desaturation_events = changeEvent.target.checked; render();", self.html)
+        self.assertIn("document.getElementById('showPulseEvents').addEventListener('change'", self.html)
+        self.assertIn("show.pulse_events = changeEvent.target.checked; render();", self.html)
 
 
 if __name__ == "__main__":

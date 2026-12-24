@@ -147,6 +147,29 @@ class TestJsMatchesPython(unittest.TestCase):
         self.assertGreater(found, 50)  # the fuzz must actually produce events to compare
         self._compare(series, self.PARAMETERS[:4])
 
+    def test_descent_starting_at_index_zero_matches_python_sentinel(self):
+        # P045: both desaturation.py and the JS port use 0 as the "no open descent"
+        # sentinel (matching SpO2 Assistant's decompiled behavior), so a descent
+        # beginning at sample index 0 is never recorded with start == 0.
+        flat_after_index_zero_drop = [97, 93] + [93] * 10 + [97] * 5
+        shifted_by_one = [97] + flat_after_index_zero_drop
+        continuous_from_index_zero = [97] + _fall(97, 4, 12) + [97] * 10
+        self.assertEqual(desaturation.detect_events(flat_after_index_zero_drop), [])
+        self.assertEqual(len(desaturation.detect_events(shifted_by_one)), 1)
+        self._compare(
+            [flat_after_index_zero_drop, shifted_by_one, continuous_from_index_zero],
+            [(4, 10, 88)],
+        )
+
+        pulse_flat_after_index_zero_drop = [80, 74] + [74] * 10 + [80] * 5
+        pulse_shifted_by_one = [80] + pulse_flat_after_index_zero_drop
+        self.assertEqual(desaturation.detect_pulse_events(pulse_flat_after_index_zero_drop), [])
+        self.assertEqual(len(desaturation.detect_pulse_events(pulse_shifted_by_one)), 1)
+        self._compare_pulse(
+            [pulse_flat_after_index_zero_drop, pulse_shifted_by_one],
+            [(6, 8)],
+        )
+
     def test_rounding_ties_follow_python(self):
         # Exact ties (x.25, x.125 ...) go to the even digit in Python's round(); Math.round does not.
         # Four events averaging 0.25 s steps: durations 10, 10, 10, 11 -> mean 10.25 -> 10.2.
