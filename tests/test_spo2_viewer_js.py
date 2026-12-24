@@ -909,7 +909,7 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
         downloads = snaps["after_save_edited"]["savedDownloads"]
         self.assertEqual(len(downloads), 1)
         self.assertEqual(downloads[0]["via"], "blob")
-        self.assertEqual(downloads[0]["filename"], "Dr._Bob_2_—_Schlaf_2026-10-20T220000_edited.html")
+        self.assertEqual(downloads[0]["filename"], "Dr._Bob_2_—_Schlaf_2026-10-20T220000_2026-10-20T220059_edited.html")
         saved_html = downloads[0]["html"]
         self.assertTrue(saved_html.startswith("<!doctype html>\n"))
         self.assertIn("<title>Recording - Dr. Bob / 2 — Schlaf</title>", saved_html)
@@ -965,7 +965,7 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
         snaps = self._run_viewer(records, steps=steps, device_id="Alice")
         downloads = snaps["after_save_report"]["savedDownloads"]
         self.assertEqual(len(downloads), 1)
-        self.assertEqual(downloads[0]["filename"], "fiedle400_2026-10-20T220000_report.html")
+        self.assertEqual(downloads[0]["filename"], "fiedle400_2026-10-20T220000_2026-10-20T220059_report.html")
         saved_html = downloads[0]["html"]
         state_tag = '<script id="spo2-state" type="application/json">'
         start = saved_html.index(state_tag) + len(state_tag)
@@ -1011,8 +1011,8 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
             ],
         )
         self.assertEqual(snaps["done"]["pickerCalls"], [
-            {"suggestedName": "Alice_2026-10-20T220000_edited.html", "hasStartIn": False},
-            {"suggestedName": "Alice_2026-10-20T220000_report.html", "hasStartIn": True},
+            {"suggestedName": "Alice_2026-10-20T220000_2026-10-20T220059_edited.html", "hasStartIn": False},
+            {"suggestedName": "Alice_2026-10-20T220000_2026-10-20T220059_report.html", "hasStartIn": True},
         ])
         self.assertEqual([d["via"] for d in snaps["done"]["savedDownloads"]], ["picker", "picker"])
 

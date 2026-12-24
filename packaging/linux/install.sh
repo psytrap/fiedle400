@@ -73,7 +73,10 @@ else
 fi
 
 mkdir -p "$BIN_DIR"
-cp "$SRC" "$BIN_DIR/fiedle400"
+if ! cp "$SRC" "$BIN_DIR/fiedle400"; then
+    echo "Error: could not overwrite $BIN_DIR/fiedle400 (close any running fiedle400 instance and re-run $0)." >&2
+    exit 1
+fi
 chmod +x "$BIN_DIR/fiedle400"
 echo "Installed: $BIN_DIR/fiedle400"
 

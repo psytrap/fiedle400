@@ -11,7 +11,6 @@
   - `P072` — Investigate `fiedle400 clear` against a Manual-mode recording
   - `P073` — Validate `fiedle400 clear`'s Manual-mode `A1`/`D1` erase against real hardware
   - `P074` — `fiedle400 clear -s N` (single Auto-mode session) does not erase anything on real hardware
-  - `P082` — Wizard reports erase succeeded, but the session is still there afterward
   - `P085` — `clear_memory` should poll with a timeout/retry, not a single immediate re-list
 - **SpO2 Assistant validation & decode coverage:**
   - `P021` — Broader real SpO2 Assistant `.spo2` decode coverage
@@ -22,6 +21,7 @@
 - **Long end:**
   - `P078` — First command after idle occasionally fails to find/reach the device, succeeds on retry
   - `P080` — SpO2/HR histogram in the HTML viewer
+  - `P082` — Wizard reports erase succeeded, but the session is still there afterward
   - `P108` — PO-300 Bluetooth support
   - `P119` — Hardware emulator over Bluetooth and over USB HID
 

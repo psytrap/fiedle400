@@ -618,21 +618,30 @@
 
   function pad2(number) { return (number < 10 ? '0' : '') + number; }
 
-  function recordingStartStamp() {
+  function formatIsoStamp(timestamp) {
+    if (typeof timestamp !== 'string') return null;
+    var match = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(timestamp.trim());
+    return match ? (match[1] + 'T' + match[2] + match[3] + match[4]) : null;
+  }
+
+  function recordingTimestampSpan() {
+    var firstStamp = null;
+    var lastStamp = null;
     for (var i = 0; i < records.length; i++) {
-      var timestamp = records[i] && records[i].timestamp;
-      if (typeof timestamp === 'string') {
-        var match = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(timestamp.trim());
-        if (match) return match[1] + 'T' + match[2] + match[3] + match[4];
+      var stamp = formatIsoStamp(records[i] && records[i].timestamp);
+      if (stamp) {
+        if (!firstStamp) firstStamp = stamp;
+        lastStamp = stamp;
       }
     }
+    if (firstStamp && lastStamp) return firstStamp + '_' + lastStamp;
     var now = new Date();
-    return now.getFullYear() + '-' + pad2(now.getMonth() + 1) + '-' + pad2(now.getDate()) +
+    return 'download_' + now.getFullYear() + '-' + pad2(now.getMonth() + 1) + '-' + pad2(now.getDate()) +
       'T' + pad2(now.getHours()) + pad2(now.getMinutes()) + pad2(now.getSeconds());
   }
 
   function suggestedFilename(frozen) {
-    return sanitizeFilenamePrefix(state.device_id) + '_' + recordingStartStamp() + (frozen ? '_report' : '_edited') + '.html';
+    return sanitizeFilenamePrefix(state.device_id) + '_' + recordingTimestampSpan() + (frozen ? '_report' : '_edited') + '.html';
   }
 
   function buildNextState(frozen) {
