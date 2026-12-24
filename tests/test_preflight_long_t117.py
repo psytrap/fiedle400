@@ -13,7 +13,7 @@ like the live tests (psytrap: "only as pre-flight checks, not by default"):
 
     FIEDLE400_PREFLIGHT=1 python3 -m unittest tests.test_preflight_long_t117 -v
 
-They are part of release gate G12 (docs/RELEASE_PLAN.md). The short `FramerSmoke` and
+They are part of release gate G11 (docs/RELEASE_PLAN.md). The short `FramerSmoke` and
 `Po250Smoke` cases run in the default suite, so the simulators themselves stay tested.
 """
 
@@ -37,7 +37,7 @@ from fiedle400.hid_driver import PulsoxHidDevice  # noqa: E402
 
 PREFLIGHT = config.getenv("FIEDLE400_PREFLIGHT") == "1"
 LINUX = sys.platform.startswith("linux")
-OPT_IN = "Long pre-flight run: set FIEDLE400_PREFLIGHT=1 (release gate G12)."
+OPT_IN = "Long pre-flight run: set FIEDLE400_PREFLIGHT=1 (release gate G11)."
 PREFLIGHT_SEEDS = range(5)
 SMALL_SESSIONS = hwsim.LONG_SESSIONS[2:8]   # 1..28 samples: frame edges, quick
 AUTO_TOTAL = sum(session[3] for session in hwsim.LONG_SESSIONS)

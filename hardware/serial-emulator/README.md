@@ -145,7 +145,7 @@ with a warning that 12,702 are missing (the capture ends there; about 2 s on the
 connect: "Found a CMS50F device ... only for the PO-250". Verified against a real Arduino Uno R3
 for all three sketches (psytrap, 2026-11-04).
 
-With `serial-emulator-po300-long` flashed (release gate G12, `docs/RELEASE_PLAN.md`):
+With `serial-emulator-po300-long` flashed (part of release gate `G12`, `docs/RELEASE_PLAN.md`):
 `sessions` lists 22 recordings, and `download -d /dev/ttyACM0 -f csv -o long.csv` gets all
 112,471 records (the third offset byte past 16,383 s was confirmed on a real PO-400 in `P118`,
 2026-12-24). Expect it to take about a minute at 115200 baud (not measured on a board yet).
@@ -154,6 +154,14 @@ computes the same way, so a CSV can be checked against it second by second. One 
 most 4,096 samples (`LONG_REPLY_SAMPLES`, kept chunked for Uno testing; a real PO-400 returned
 all 20,175 samples of a 5 h 36 min recording in one reply), so each 12 h
 series takes 11 replies and the offset passes 16,383 on the fifth.
+
+During release pre-flight (`docs/RELEASE_PLAN.md` §2 `G12`), a read-only detection check scans
+for an attached Arduino Uno (`arduino-cli board list` and/or Linux `/sys/class/tty/ttyACM*`
+with `idVendor=2341`, ignoring unrelated boards such as ESP32 `303a:1001`). If a Uno is
+detected, pre-flight prompts the user before touching or flashing the board (choosing between
+read-only testing of the already-flashed sketch vs. flashing all 5 sketches), and removes
+`output/emu_build/` and temporary CSVs afterward so the working tree stays clean. If no Uno is
+attached, `G12` is recorded as skipped unless serial transport or storage framing changed.
 
 With `serial-emulator-po300-long-manual` flashed: `sessions` lists one Manual recording of
 43,200 s, and `download` gets 43,200 records, 3,600 of them empty (the finger is out from

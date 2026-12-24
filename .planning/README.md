@@ -8,7 +8,7 @@
 - **HTML viewer features & architecture:** `P023`, `P024`, `P045`, `P056`, `P058`, `P060`, `P067`, `P069`, `P076`
 - **Manual-mode & erase protocol:** `P072`, `P073`, `P074`, `P082`, `P085`
 - **SpO2 Assistant validation & decode coverage:** `P021`, `P035`, `P070`
-- **Release / CI infra debt:** `P053`, `P142`
+- **Release / CI infra debt:** `P053`
 - **Process & docs:** `P059`, `P107`
 - **Codebase cleanup:** `P140`
 - **Other PO-x00 models:** `P102`
@@ -46,7 +46,6 @@
 | [P108](P108-po300-bluetooth-support.md) | PO-300 Bluetooth support |
 | [P119](P119-hardware-emulator-bluetooth-hid.md) | Hardware emulator over Bluetooth and over USB HID |
 | [P140](P140-detector-block-switch-state-bug.md) | Analyze and fix `has_active_series` block-type switch regression in `detector.py` |
-| [P142](P142-preflight-hw-emulator-gate.md) | Integrate Arduino hardware emulator tests into pre-flight with detection prompt |
 | `P144` | *(next ID)* |
 
 ## Plan Template

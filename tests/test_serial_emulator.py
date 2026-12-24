@@ -30,7 +30,7 @@ from fiedle400.hid_driver import PulsoxHidDevice  # noqa: E402
 
 CXX = shutil.which("g++") or shutil.which("c++")
 PREFLIGHT = config.getenv("FIEDLE400_PREFLIGHT") == "1"
-OPT_IN = "Long pre-flight run: set FIEDLE400_PREFLIGHT=1 (release gate G12)."
+OPT_IN = "Long pre-flight run: set FIEDLE400_PREFLIGHT=1 (release gate G11)."
 
 
 class TestTraceData(unittest.TestCase):
