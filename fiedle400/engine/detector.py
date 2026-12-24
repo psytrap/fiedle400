@@ -489,18 +489,24 @@ class SerialPacketDetector:
                     continue
 
             # 1c. PROFILE_INFO Device ID (0xFE 0x03 [7B] [chk], 10 B)
+            # Only consume when the 7-bit checksum and payload validate so corrupt/noise
+            # 0xFE 0x03 bytes resync cleanly without swallowing the following frame.
             if header == ResponseHeader.USER_PROFILE:
                 if len(buffer) < 2:
                     break
                 if buffer[1] == PROFILE_INFO_DEVICE_ID_SUBINDEX:
                     if len(buffer) < PROFILE_INFO_DEVICE_ID_LENGTH:
                         break
-                    packet = cls._decode_device_id_profile(
-                        stream_buffer.consume(PROFILE_INFO_DEVICE_ID_LENGTH),
-                        base_timestamp,
-                    )
-                    if packet is not None:
-                        events.append(packet)
+                    candidate = bytes(buffer[:PROFILE_INFO_DEVICE_ID_LENGTH])
+                    if Parsers.parse_device_id(candidate) is not None:
+                        packet = cls._decode_device_id_profile(
+                            stream_buffer.consume(PROFILE_INFO_DEVICE_ID_LENGTH),
+                            base_timestamp,
+                        )
+                        if packet is not None:
+                            events.append(packet)
+                        continue
+                    cls._resync_buffer(stream_buffer)
                     continue
 
             # 2. Clock reply (0xF2, 8 B)

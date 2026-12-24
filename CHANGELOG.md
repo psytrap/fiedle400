@@ -2,23 +2,40 @@
 
 Notable user-facing changes for `fiedle400` (beta `0.x`). Protocol details live in [docs/PROTOCOL.md](docs/PROTOCOL.md) and release gates in [docs/RELEASE_PLAN.md](docs/RELEASE_PLAN.md).
 
-## 0.6.2 (Unreleased)
+## 0.6.3 (Unreleased)
 
 ### Added
-- Desktop `tkinter` GUI wizard (`fiedle400` with no arguments) with live connection polling, session selection, Save As dialog, optional browser open, `.spo2` to `.html` conversion, clock sync, local username, and PO-400 erase.
-- Local User #1 username persistence (`config --username`), embedded in HTML reports.
+- PO-400 Device ID read/write via `0x8F 0x03` (`set-id`, `config --device-id`, GUI **ID** / **Set ID**) replacing the local-only username (`P146`).
+- Interactive HTML viewer state with editable **ID** heading/title, persistent **Comment** field (`P056`), **Save as edited HTML**, **Save as Report**, and **Print** (`P145`).
+- HTML viewer grey no-signal / probe-out bands (`P067`) and independent desaturation/pulse event-band legend toggles (`P076`).
+- Beerware `LICENSE` file (`P059`).
+
+### Changed
+- Default export filenames use the Device ID prefix (`<id>_<start_iso>_<end_iso>.<ext>`) instead of `fiedle400_` (`P145`/`P146`).
+- Recognized PO-250 `"50D(A)+"` model string in Protocol B output and narrowed PO-300 support scope to CP210x USB-serial (`P143`).
+- Split HTML viewer into modular `fiedle400/viewer/` assets with Node.js behavioral tests (`P060`, `P069`).
+
+### Fixed
+- Pulse-rate event `max_time` duration calculation in the HTML viewer (`P045`).
+- Gated `has_active_series` on `same_block` in `SerialPacketDetector` to prevent stale series state across block switches (`P140`).
+- Validated `0xFE 0x03` Device ID frames before consuming stream bytes and raised on `set_device_id` read-back mismatch.
+
+### Removed
+- `config --username` CLI flag (replaced by `set-id` and `config --device-id`).
+
+## v0.6.2 (2026-12-24)
+
+### Added
+- Desktop `tkinter` GUI wizard (`fiedle400` with no arguments) with live connection polling, session selection, Save As dialog, optional browser open, `.spo2` to `.html` conversion, clock sync, and PO-400 erase.
 - Split `view` and `convert` subcommands for existing `.spo2`/`.csv`/`.json` recordings.
 - PO-250 / PO-300 USB-serial and Protocol B support (PO-250 verified read-only and clockless on real hardware: `00:00:00` display, elapsed `HH:MM:SS` timestamps, zero-date `.SpO2` round-trip, `fiedle400_download_<timestamp>.<ext>` filenames).
 - Collision-safe default filenames (`_1`/`_2` postfixing).
-- HTML viewer grey no-signal / probe-out bands (`P067`) and independent desaturation/pulse event-band legend toggles (`P076`).
-- Beerware `LICENSE` file (`P059`).
 
 ### Changed
 - `set-time` defaults to current system time when no timestamp is given.
 - Linux desktop launcher runs the GUI directly (`Terminal=false`).
 - Launching `fiedle400` without `tkinter` or a display prints a CLI hint and exits `1`.
 - `Ctrl+C` during `download` aborts cleanly without writing a partial file (exit `130`).
-- Recognized PO-250 `"50D(A)+"` model string in Protocol B output and narrowed PO-300 support scope to CP210x USB-serial (`P143`).
 
 ### Fixed
 - Verified PO-400 recordings longer than `4h 33m` (`16,383 s`) end-to-end on real hardware (`20,175` samples, third `9D 04` offset byte confirmed, removed obsolete warning).

@@ -48,7 +48,7 @@ TYPE_TO_EXTENSION = {
     "CSV": ".csv",
     "JSON": ".json",
 }
-DEFAULT_SAVE_FILENAME = "fiedle400_2026-10-18T224107_2026-10-19T230540.html"
+DEFAULT_SAVE_FILENAME = "user_2026-10-18T224107_2026-10-19T230540.html"
 
 SAMPLE_SESSIONS = (
     (1, "2026-10-18 22:41:07", "07:52:13", 28333),
@@ -78,12 +78,12 @@ class Mockup:
         self.sessions = list(SAMPLE_SESSIONS)
         self.checked_sessions = {session[0] for session in self.sessions}
         self.clock_text = NOT_REPORTED
-        self.username = "user"
+        self.device_id = "user"
         self.tree = None
         self.download_button = None
         self.delete_button = None
         self.set_time_button = None
-        self.set_username_button = None
+        self.set_id_button = None
         self.convert_button = None
         self.progress_bar = None
         self.completed_dialog = None
@@ -128,6 +128,9 @@ class Mockup:
     def _can_set_time(self):
         return self.model != "po250"
 
+    def _can_set_device_id(self):
+        return self.model == "po400"
+
     def _device_values(self):
         if self.model == "po250":
             return (
@@ -136,7 +139,7 @@ class Mockup:
                 ("Firmware", NOT_REPORTED),
                 ("Serial", NOT_REPORTED),
                 ("Clock", "not read (protocol B)"),
-                ("User", f"#1 (profile: {self.username})"),
+                ("ID", self.device_id),
             )
         return (
             ("Port", "/dev/hidraw3"),
@@ -144,7 +147,7 @@ class Mockup:
             ("Firmware", NOT_REPORTED),
             ("Serial", NOT_REPORTED),
             ("Clock", self.clock_text),
-            ("User", f"#1 (profile: {self.username})"),
+            ("ID", self.device_id),
         )
 
     def _update_download_button(self):
@@ -225,7 +228,7 @@ class Mockup:
                 ("Firmware", "—"),
                 ("Serial", "—"),
                 ("Clock", "—"),
-                ("User", "—"),
+                ("ID", "—"),
             )
 
         for index, (label, value) in enumerate(rows):
@@ -287,7 +290,7 @@ class Mockup:
         row2.pack(fill="x", pady=(8, 0))
         delete_state = "normal" if (connected and self._can_erase()) else "disabled"
         set_time_state = "normal" if (connected and self._can_set_time()) else "disabled"
-        user_state = "normal" if connected else "disabled"
+        set_id_state = "normal" if (connected and self._can_set_device_id()) else "disabled"
 
         self.delete_button = ttk.Button(
             row2,
@@ -303,13 +306,13 @@ class Mockup:
             command=self.open_set_time_dialog,
         )
         self.set_time_button.pack(side="left", padx=(8, 0))
-        self.set_username_button = ttk.Button(
+        self.set_id_button = ttk.Button(
             row2,
-            text="Set username",
-            state=user_state,
-            command=self.open_set_username_dialog,
+            text="Set ID",
+            state=set_id_state,
+            command=self.open_set_id_dialog,
         )
-        self.set_username_button.pack(side="left", padx=(8, 0))
+        self.set_id_button.pack(side="left", padx=(8, 0))
         self.convert_button = ttk.Button(
             row2,
             text="Convert SpO2 file to HTML",
@@ -449,15 +452,15 @@ class Mockup:
             self.clock_text = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             self.show_device()
 
-    def open_set_username_dialog(self):
+    def open_set_id_dialog(self):
         entered = self.ask_string(
-            "Set username",
-            "Username:",
-            initialvalue=self.username,
+            "Set ID",
+            "ID (1–7 chars: A–Z, a–z, 0–9, space, _, -, +):",
+            initialvalue=self.device_id,
             parent=self.root,
         )
         if entered is not None:
-            self.username = entered.strip() or "user"
+            self.device_id = entered.strip() or "user"
             self.show_device()
 
     def start_convert_flow(self):

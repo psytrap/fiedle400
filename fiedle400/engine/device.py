@@ -749,7 +749,12 @@ class SerialDeviceEngine:
             )
 
         confirmed = self.read_device_id(debug=debug)
-        return confirmed or validated.strip()
+        expected = validated.strip()
+        if confirmed is not None and confirmed != expected:
+            raise RuntimeError(
+                f"Device ID write ACKed, but read-back returned '{confirmed}' instead of '{expected}'."
+            )
+        return confirmed or expected
 
     def read_device_info(self, debug: bool | int = 0) -> dict[str, Any]:
         """Queries and returns device hardware, firmware, RTC clock, user profile, and geometry info."""

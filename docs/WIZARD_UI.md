@@ -7,11 +7,11 @@ UI specification for the tkinter wizard (`P127`; feeds `scripts/wizard_gui_mocku
 | Function | Description |
 | :--- | :--- |
 | **Connect & detect device** | Auto-detect supported oximeter (`PO-400`, `PO-300`, `PO-250`) via passive USB snapshot polling, plus inline `Scan` button when disconnected |
-| **Inspect device status** | Show connection status, port/backend, detected model, firmware, serial, RTC clock (`"not reported by the device"` when unreported), and User #1 label |
-| **Set / edit username (`P093`)** | Set or edit a local username (User #1 only; device `0xEC` field is fixed `"user"`) and pass it to saved exports |
+| **Inspect device status** | Show connection status, port/backend, detected model, firmware, serial, RTC clock (`"not reported by the device"` when unreported), and Device ID |
+| **Set Device ID (`P146`)** | Write the PO-400 Device ID via `0x8F 0x03` (`1–7 chars: A–Z, a–z, 0–9, space, _, -, +`); disabled on `PO-250`/`PO-300` |
 | **Set device time** | Synchronize device RTC clock to current system time (`set-time`) |
 | **Browse & select recordings** | List stored recordings (running `#`, start time, duration) or empty-memory state; all checked by default, toggle via checkbox column (`#1`) or `Space` (no header select-all checkbox) |
-| **Configure output & destination (`P057`)** | Standard Save As file dialog: choose format via file-type filter (`.html` default, `.spo2`, `.csv`, `.json`), pre-filled working directory and ISO filename with `_1`/`_2` collision postfix inserted upfront (`P057`) |
+| **Configure output & destination (`P057`)** | Standard Save As file dialog: choose format via file-type filter (`.html` default, `.spo2`, `.csv`, `.json`), pre-filled working directory and ISO filename (`<id>_<start_iso>_<end_iso>.html`) with `_1`/`_2` collision postfix inserted upfront (`P057`) |
 | **Download recordings** | Background download with single overall progress bar and current/total recording and record counts, safe cancellation (saving completed recordings), and warning / probe-out alert display |
 | **Open HTML in browser** | Optional checkbox on `Download completed` (when saved as `.html`) and `Conversion completed` dialogs, unchecked by default |
 | **Convert SpO2 file to HTML** | Pick an existing `.spo2` recording on disk, choose destination via Save As dialog, and write a standalone `.html` viewer page |
@@ -33,7 +33,7 @@ UI specification for the tkinter wizard (`P127`; feeds `scripts/wizard_gui_mocku
 | | Status:   Connected                                                          | |
 | | Port:     /dev/hidraw3          Model:    PO-400                             | |
 | | Firmware: not reported by dev.  Serial:   not reported by dev.               | |
-| | Clock:    not reported by dev.  User:     #1 (profile: user)                 | |
+| | Clock:    not reported by dev.  ID:       user                               | |
 | +------------------------------------------------------------------------------+ |
 | +- Recordings -----------------------------------------------------------------+ |
 | |     #   Start                                Duration                        | |
@@ -42,7 +42,7 @@ UI specification for the tkinter wizard (`P127`; feeds `scripts/wizard_gui_mocku
 | |     (When empty: "No recorded sessions found in device memory.")             | |
 | +------------------------------------------------------------------------------+ |
 | [Download selected]                                                              |
-| [Delete recordings] [Set device time] [Set username] [Convert SpO2 file to HTML] |
+| [Delete recordings] [Set device time] [Set ID] [Convert SpO2 file to HTML]       |
 |                                                                                  |
 |                                                                   [About] [Quit] |
 +----------------------------------------------------------------------------------+
@@ -53,8 +53,8 @@ UI specification for the tkinter wizard (`P127`; feeds `scripts/wizard_gui_mocku
 - `About` opens a dialog showing `fiedle400 v<version>` and `github.com/psytrap/fiedle400`.
 - Print `"not reported by the device"` for unreported fields (including PO-400 `0xF2` clock).
 - `Recordings` table shows selection checkbox (blank header, no select-all checkbox), `#`, `Start`, and `Duration` (User #1 only — no `User` column). All recordings are checked (`☑`) by default; clicking column `#1` or pressing `Space` toggles selection.
-- On `PO-250`/`PO-300`, disable `Delete recordings` with the `ERASE_REFUSED` note; when empty or 0 selected, disable `Download selected`.
-- When disconnected, disable device buttons (`Download selected`, `Delete recordings`, `Set device time`, `Set username`); keep `Convert SpO2 file to HTML`, `About`, and `Quit` enabled.
+- On `PO-250`/`PO-300`, disable `Delete recordings` (with the `ERASE_REFUSED` note) and `Set ID` (`0x8F 0x03` is PO-400 only); when empty or 0 selected, disable `Download selected`.
+- When disconnected, disable device buttons (`Download selected`, `Delete recordings`, `Set device time`, `Set ID`); keep `Convert SpO2 file to HTML`, `About`, and `Quit` enabled.
 
 ### 2.2 Save Recordings
 
@@ -64,7 +64,7 @@ Uses the native/Tk `Save As` dialog (`tkinter.filedialog.asksaveasfilename`), op
 
 - **`filetypes`:** `("HTML report", "*.html")` (default), `("SpO2 file", "*.spo2")`, `("CSV", "*.csv")`, `("JSON", "*.json")` — labels omit `(*.ext)` because Tk appends it on Linux.
 - **`initialdir`:** resolved from `FIEDLE400_WORKDIR` > saved setting > `.`; if the user saves into a different folder (and `FIEDLE400_WORKDIR` is not set), persist the new directory as the saved working folder.
-- **`initialfile`:** pre-filled ISO filename (`fiedle400_<start_iso>_<end_iso>.html`) with `_1`/`_2` collision postfix applied upfront via `get_next_available_filename` (`P057`).
+- **`initialfile`:** pre-filled ISO filename (`<id>_<start_iso>_<end_iso>.html`, e.g. `user_2026-10-18T224107_2026-10-19T230540.html`) with `_1`/`_2` collision postfix applied upfront via `get_next_available_filename` (`P057`).
 - **Overwrite & extension handling:** `confirmoverwrite=True`, plus `-typevariable` on Linux Tk so changing the `filetypes` filter updates the `.html`/`.spo2`/`.csv`/`.json` suffix when the user did not manually type an extension (re-confirming overwrite if the swapped path already exists).
 
 ### 2.3 Downloading
@@ -93,7 +93,7 @@ Uses the native/Tk `Save As` dialog (`tkinter.filedialog.asksaveasfilename`), op
 ```text
 +------------------------------------------------------------+
 | (i) Download completed                                     |
-|     fiedle400_2026-10-18T224107_2026-10-19T230540.html     |
+|     user_2026-10-18T224107_2026-10-19T230540.html          |
 |                                                            |
 |     [ ] Open HTML in browser                               |
 |                                                            |
@@ -142,24 +142,25 @@ Uses the native/Tk `Save As` dialog (`tkinter.filedialog.asksaveasfilename`), op
 - Disabled on `PO-250` (`cms50f37`, RTC write unsupported per `T-105`).
 - Uses `messagebox.askokcancel`; on `OK`, sends `0x83` with `datetime.now()` and waits for the `0xF3` ACK (showing `messagebox.showerror` only if the device fails or gives no `0xF3` reply); on `Cancel`, returns to `2.1`.
 
-### 2.7 Set Username (`P093`)
+### 2.7 Set Device ID (`P146`)
 
-![Set username (tkinter.simpledialog)](images/wizard-screen-set-username.png)
+![Set ID (tkinter.simpledialog)](images/wizard-screen-set-username.png)
 
 ```text
-+--------------------------------------------------+
-| Set username                                     |
-|                                                  |
-| Username:                                        |
-| [user                                          ] |
-|                                                  |
-|                   [OK]   [Cancel]                |
-+--------------------------------------------------+
++------------------------------------------------------+
+| Set ID                                               |
+|                                                      |
+| ID (1–7 chars: A–Z, a–z, 0–9, space, _, -, +):       |
+| [user                                              ] |
+|                                                      |
+|                      [OK]   [Cancel]                 |
++------------------------------------------------------+
 ```
 
-- Uses `tkinter.simpledialog.askstring`, pre-filled with the current local username (User #1 only).
-- Saved locally (device `0xEC` username field has no write opcode); clearing the input resets it to `"user"`.
-- On `OK`, updates `User:` in `Device` (`2.1`) and passes the label to saved exports; `Cancel` returns to `2.1` unchanged.
+- Disabled on `PO-250`/`PO-300` (PO-400 only).
+- Uses `tkinter.simpledialog.askstring`, pre-filled with the current Device ID.
+- Validates `1–7 chars: A–Z, a–z, 0–9, space, _, -, +` (at least 1 non-space character) and writes the Device ID to the PO-400 via `0x8F 0x03`, verifying the `0xFF 0x00` ACK and `8E 03 11` read-back.
+- On `OK`, updates `ID:` in `Device` (`2.1`) and passes the ID to saved exports and filenames; `Cancel` returns to `2.1` unchanged.
 
 ### 2.8 Convert SpO2 File to HTML
 
@@ -174,7 +175,7 @@ Uses the native/Tk `Save As` dialog (`tkinter.filedialog.asksaveasfilename`), op
 | Convert SpO2 file to HTML                                  |
 |                                                            |
 | (i) Conversion completed                                   |
-|     fiedle400_2026-10-18T224107_2026-10-19T230540.html     |
+|     user_2026-10-18T224107_2026-10-19T230540.html          |
 |                                                            |
 |     [ ] Open HTML in browser                               |
 |                                                            |
@@ -184,4 +185,4 @@ Uses the native/Tk `Save As` dialog (`tkinter.filedialog.asksaveasfilename`), op
 
 - Opens `tkinter.filedialog.askopenfilename` (`filetypes=[("SpO2 file", "*.spo2 *.SpO2")]`, `initialdir` from `FIEDLE400_WORKDIR` > saved setting > `.`; `Cancel` returns to `2.1`).
 - Loads input via `recording.load_session_file`, then opens `tkinter.filedialog.asksaveasfilename` (`filetypes=[("HTML report", "*.html")]`, `defaultextension=".html"`, `initialdir` = input file's folder, `initialfile` = `<stem>.html` pre-postfixed with `_1`/`_2` via `get_next_available_filename` if `<stem>.html` exists, `confirmoverwrite=True`; `Cancel` returns to `2.1`).
-- Writes `spo2_viewer.build_viewer_html(records, username=...)` and shows a modal `tk.Toplevel` dialog (`Conversion completed`, saved filename, and `Open HTML in browser` checkbox **unchecked by default**; if checked on `OK`, opens the generated `.html` in the default browser), or `messagebox.showerror` (`Conversion failed` + error reason) on read/write error.
+- Writes `spo2_viewer.build_viewer_html(records, device_id=...)` and shows a modal `tk.Toplevel` dialog (`Conversion completed`, saved filename, and `Open HTML in browser` checkbox **unchecked by default**; if checked on `OK`, opens the generated `.html` in the default browser), or `messagebox.showerror` (`Conversion failed` + error reason) on read/write error.

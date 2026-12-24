@@ -81,6 +81,8 @@ For USB-serial models on macOS, pass `--device /dev/cu.…`.
 
 Run `fiedle400` with no arguments to open the desktop GUI: monitor device connection, select and download recordings (`.html`, `.spo2`, `.csv`, `.json`) with an optional **Open HTML in browser** checkbox, convert `.spo2` files to `.html`, set the PO-400 clock, read or set the PO-400 Device ID (**ID** / **Set ID**), and delete PO-400 recordings. See [docs/WIZARD_UI.md](docs/WIZARD_UI.md).
 
+Saved `.html` files are self-contained interactive viewers with an editable **ID**, a persistent **Comment** field, **Save as edited HTML**, **Save as Report**, and **Print**.
+
 For scripting or headless use, run `fiedle400 --help` (and `fiedle400 <command> --help`, e.g. `fiedle400 set-id <ID>`, `fiedle400 config --device-id <ID>`). When `tkinter` or a display is unavailable, launching `fiedle400` prints that hint and exits `1`.
 
 ---

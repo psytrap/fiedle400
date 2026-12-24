@@ -1066,6 +1066,27 @@ class TestSetDeviceIdEngine(unittest.TestCase):
             engine_timeout.set_device_id("Alice")
         self.assertIn("no 0xFF ACK", str(caught_timeout.exception))
 
+    def test_set_device_id_raises_on_readback_mismatch(self):
+        ack = bytes.fromhex("ff007f") + bytes(61)
+        stale_reread = self._fe03_reply("user")
+        device = ScriptedDevice([None, ack, None, stale_reread])
+        engine = SerialDeviceEngine(device)
+        with self.assertRaises(RuntimeError) as caught:
+            engine.set_device_id("Alice")
+        self.assertIn("read-back returned 'user' instead of 'Alice'", str(caught.exception))
+
+    def test_corrupt_fe03_noise_resyncs_without_swallowing_following_frame(self):
+        # Corrupt 0xFE 0x03 prefix (3 bytes of noise) followed immediately by a valid
+        # 0xFF 0x00 0x7F ACK and a valid 0xFE 0x03 Device ID reply.
+        corrupt_prefix = bytes([0xFE, 0x03, 0x00])
+        valid_ack = bytes.fromhex("ff007f")
+        valid_profile = self._fe03_reply("Bob")[:10]
+        stream = corrupt_prefix + valid_ack + valid_profile
+        events = SerialPacketDetector.detect_and_decode(stream)
+        self.assertEqual([event.packet_type for event in events], ["SET_DEVICE_INFO_ACK", "SERIAL_PROFILE"])
+        self.assertEqual(events[0].status_flags, 0)
+        self.assertEqual(events[1].device_info.device_id, "Bob")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -184,7 +184,7 @@ checksum form above is unrecorded.
 | `0x08` | Minute | `0..59` | Start minute |
 | `0x09` | Second | `0..59` | Start second |
 | `0x0A..0x0D` | Sample Count | 28-bit LE | `B0 \| (B1<<7) \| (B2<<14) \| (B3<<21)`. Stored samples, **one per second** = duration in seconds (T-075, below). Until 0.4.40 read as 2 Hz samples and halved (wrong). |
-| `0x0E..0x13` | Username | ASCII | `"user"` + `00 00` in every recording. `SpO2.exe` sends no command opcode to write this field on the device, so `fiedle400` persists the User #1 username locally in `config.json` (`P093`). |
+| `0x0E..0x13` | Username | ASCII | `"user"` + `00 00` in every recording. `0xEC` itself has no write opcode on `0x9C`/`0x9D`; instead, the PO-400 Device ID is written via `0x8F 0x03` (§3.8), with `config.json` `device_id` as an offline fallback. |
 | `0x14` | Checksum | `0..127` | `sum(bytes[0..0x13]) % 128` (`0x42` in the vendor capture, `0x03` in the CLI recording) |
 | `0x15..0x3F` | Padding | `0x00...` | Zero padding |
 
@@ -564,7 +564,7 @@ session it then downloads is intact, so these are queries, not erase commands (c
 claim in `analysis/bum400_20260906_100516.md` §A.6, which is unverified).
 
 #### Write Device ID Request (`0x8F 0x03`, *RE only — uncaptured on real hardware*)
-Decoded from static analysis of `archive/vendor/SpO2.exe` (`Options -> Set Device Info`:
+Decoded from static analysis of `SpO2.exe` (`Options -> Set Device Info`:
 `0x004ae5c3..0x004ae8e6`, `0x004e8f43..0x004e91ec`, `0x004eaa6e..0x004eab3b`; character validator at
 `0x0045393d` + `0x00453e2c`). **Not yet captured on a real PO-400 wire trace** — treat as a static-analysis
 specification until live-verified.

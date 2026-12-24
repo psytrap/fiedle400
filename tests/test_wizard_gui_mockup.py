@@ -87,7 +87,7 @@ class TestWizardGuiMockup(unittest.TestCase):
                 "Download selected",
                 "Delete recordings",
                 "Set device time",
-                "Set username",
+                "Set ID",
                 "Convert SpO2 file to HTML",
                 "Quit",
                 "About",
@@ -105,19 +105,19 @@ class TestWizardGuiMockup(unittest.TestCase):
         mockup.toggle_session(1)
         self.assertEqual(str(mockup.download_button.cget("state")), "normal")
 
-    def test_po250_disables_delete_and_set_time(self):
+    def test_po250_disables_delete_set_time_and_set_id(self):
         mockup = self.module.Mockup(self.root, start="device", model="po250")
         self.assertEqual(str(mockup.delete_button.cget("state")), "disabled")
         self.assertEqual(str(mockup.set_time_button.cget("state")), "disabled")
+        self.assertEqual(str(mockup.set_id_button.cget("state")), "disabled")
         self.assertEqual(str(mockup.download_button.cget("state")), "normal")
-        self.assertEqual(str(mockup.set_username_button.cget("state")), "normal")
 
     def test_disconnected_state_and_scan_button(self):
         mockup = self.module.Mockup(self.root, start="disconnected")
         self.assertEqual(str(mockup.download_button.cget("state")), "disabled")
         self.assertEqual(str(mockup.delete_button.cget("state")), "disabled")
         self.assertEqual(str(mockup.set_time_button.cget("state")), "disabled")
-        self.assertEqual(str(mockup.set_username_button.cget("state")), "disabled")
+        self.assertEqual(str(mockup.set_id_button.cget("state")), "disabled")
         self.assertEqual(str(mockup.convert_button.cget("state")), "normal")
         scan_button = _button(mockup.body, "Scan")
         self.assertEqual(str(scan_button.cget("state")), "normal")
@@ -181,7 +181,7 @@ class TestWizardGuiMockup(unittest.TestCase):
         self.assertNotIn("detail", captured)
         self.assertNotEqual(mockup.clock_text, self.module.NOT_REPORTED)
 
-    def test_set_username_dialog_updates_and_resets_empty(self):
+    def test_set_id_dialog_updates_and_resets_empty(self):
         prompts = []
         answers = iter(["Alice", "   "])
 
@@ -190,11 +190,14 @@ class TestWizardGuiMockup(unittest.TestCase):
             return next(answers)
 
         mockup = self.module.Mockup(self.root, start="device", ask_string=fake_ask_string)
-        mockup.set_username_button.invoke()
-        self.assertEqual(mockup.username, "Alice")
-        mockup.set_username_button.invoke()
-        self.assertEqual(mockup.username, "user")
-        self.assertEqual(prompts[0], ("Set username", "Username:"))
+        mockup.set_id_button.invoke()
+        self.assertEqual(mockup.device_id, "Alice")
+        mockup.set_id_button.invoke()
+        self.assertEqual(mockup.device_id, "user")
+        self.assertEqual(
+            prompts[0],
+            ("Set ID", "ID (1–7 chars: A–Z, a–z, 0–9, space, _, -, +):"),
+        )
 
     def test_convert_flow_works_when_disconnected(self):
         mockup = self.module.Mockup(
