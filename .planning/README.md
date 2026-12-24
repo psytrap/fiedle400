@@ -5,11 +5,11 @@
 - **Roadmap:** Active below (sync on close).
 
 ## Roadmap
-- **Other PO-x00 models:** `P061`, `P102`, `P108`, `P109`
+- **Other PO-x00 models:** `P061`, `P102`, `P108`
 - **HTML viewer features & architecture:** `P023`, `P024`, `P045`, `P056`, `P058`, `P060`, `P067`, `P069`, `P076`
 - **Manual-mode & erase protocol:** `P072`, `P073`, `P074`, `P082`, `P085`
 - **SpO2 Assistant validation & decode coverage:** `P021`, `P035`, `P070`
-- **Release / CI infra debt:** `P053`
+- **Release / CI infra debt:** `P053`, `P142`
 - **Process & docs:** `P059`, `P107`
 - **Codebase cleanup:** `P140`
 - **Long end:** `P071`, `P078`, `P080`, `P091`, `P119`
@@ -45,10 +45,10 @@
 | [P102](P102-po300-owner-test-run.md) | The PO-300 owner (psytrap) runs fiedle400 on their device |
 | [P107](P107-archive-backup-confirmation.md) | Confirm archive/ has a backup outside the working folder |
 | [P108](P108-po300-bluetooth-support.md) | PO-300 Bluetooth support |
-| [P109](P109-po250-owner-confirmation.md) | An owner of a real PO-250 confirms a download |
 | [P119](P119-hardware-emulator-bluetooth-hid.md) | Hardware emulator over Bluetooth and over USB HID |
 | [P140](P140-detector-block-switch-state-bug.md) | Analyze and fix `has_active_series` block-type switch regression in `detector.py` |
-| `P142` | *(next ID)* |
+| [P142](P142-preflight-hw-emulator-gate.md) | Integrate Arduino hardware emulator tests into pre-flight with detection prompt |
+| `P143` | *(next ID)* |
 
 ## Plan Template
 

@@ -47,7 +47,7 @@ owner who runs it.
 | `T-103` | CMS50 family download compatibility matrix | No | Done |
 | `T-099` | Read other vendors' files | -- | Won't Do |
 | `T-105` | PO-250 download (protocol B) | Mock tests and the emulator | Done (v0.5.9); ships marked experimental |
-| [P109](P109-po250-owner-confirmation.md) | PO-250 owner confirms a download (split from T-105's close) | An owner, nobody on the project owns one | Open |
+| `P109` | PO-250 owner confirms a download (split from T-105's close) | Confirmed on real PO-250 (`10C4:EA60`, `"50D(A)+"`) in `P130`/`P133` | Done |
 | [P108](P108-po300-bluetooth-support.md) | PO-300 Bluetooth support -- separate from T-105's protocol-B engine | psytrap's own unit, once its protocol is confirmed | Open |
 
 T-104, T-101 and T-105 are done. What's left is really just the **PO-300**: T-102 (psytrap's own
