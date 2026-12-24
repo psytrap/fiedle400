@@ -1,13 +1,23 @@
+import contextlib
+import io
 import os
 import sys
 import unittest
+from datetime import datetime, timedelta
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hwsim  # noqa: E402
 from hwsim import VirtualClock  # noqa: E402
 
-from fiedle400.protocol import Commands  # noqa: E402
+from fiedle400 import cli  # noqa: E402
+from fiedle400.engine import device as engine_device  # noqa: E402
+from fiedle400.protocol import Commands, SessionInfo, manual  # noqa: E402
+from fiedle400.protocol.commands import build_session_page_command  # noqa: E402
+from fiedle400.protocol.decompression import decode_ed_subframes  # noqa: E402
 from fiedle400.serial_engine import (  # noqa: E402
     SerialByteStreamBuffer,
+    SerialDeviceEngine,
     SerialPacketDetector,
 )
 
@@ -353,6 +363,663 @@ class MockHidDevice:
 
     def close(self):
         pass
+
+
+P132_START = datetime(2026, 12, 24, 12, 0, 0)
+DETECTOR_START = datetime(2026, 11, 5, 22, 0, 0)
+
+
+def _pack_ed_subframe(block_id: int, sequence: int, payload_21: bytes) -> bytes:
+    """Packs a 21-byte unmasked payload into a valid 30-byte 0xED 0x04 subframe."""
+    assert len(payload_21) == 21
+    masks = [0, 0, 0]
+    for index, byte in enumerate(payload_21):
+        if byte & 0x80:
+            masks[index // 7] |= 1 << (index % 7)
+    frame = [0xED, 0x04, block_id, sequence & 0x7F, (sequence >> 7) & 0x7F] + masks + [
+        byte & 0x7F for byte in payload_21
+    ]
+    frame.append(sum(frame) & 0x7F)
+    return bytes(frame)
+
+
+class _StubDescriptorDevice:
+    def __init__(self, descriptor, backend_name="hid", replies=None):
+        self._descriptor = descriptor
+        self.backend_name = backend_name
+        self._replies = list(replies or [])
+        self.written = []
+
+    def get_descriptor_info(self):
+        return dict(self._descriptor)
+
+    def write_report(self, data):
+        self.written.append(bytes(data))
+        return len(data)
+
+    def read_report(self, size=64):
+        return self._replies.pop(0) if self._replies else None
+
+    def close(self):
+        pass
+
+
+class TestCorruptFrameLeavesDetectorStateUntouched(unittest.TestCase):
+    """P132 Bug #2: bad-checksum 0xED 0x04 frames must not mutate carried detector state."""
+
+    def setUp(self):
+        SerialPacketDetector.reset_decoder_state()
+        self.addCleanup(SerialPacketDetector.reset_decoder_state)
+
+    def test_corrupt_frame_with_flipped_block_id_and_sequence_preserves_state(self):
+        # Non-constant readings so frame 1 is self-evidently a series payload even if block_id parity flips
+        values = [96 + (index % 3) for index in range(100)]
+        frames = hwsim.ed_frames(1, hwsim.encode_series(values))
+        buffer = SerialByteStreamBuffer()
+
+        # Frame 0 (valid) establishes block_id=1, sequence=0, base_value, sample_index
+        buffer.write(frames[0])
+        first_events = SerialPacketDetector.detect_and_decode_stream(buffer, P132_START)
+        self.assertGreater(len(first_events), 0)
+        self.assertEqual([event.spo2 for event in first_events], values[:len(first_events)])
+        saved_state = (
+            SerialPacketDetector.last_block_id,
+            SerialPacketDetector.last_sequence,
+            SerialPacketDetector.base_value,
+            SerialPacketDetector.pending_split,
+            SerialPacketDetector.last_block_type,
+            SerialPacketDetector.sample_index,
+        )
+
+        # Corrupt copy of frame 1 with flipped block_id (1 -> 2) and sequence (1 -> 99) and stale checksum
+        corrupt = bytearray(frames[1])
+        corrupt[2] = 2
+        corrupt[3] = 99
+        buffer.write(bytes(corrupt))
+        corrupt_events = SerialPacketDetector.detect_and_decode_stream(buffer, P132_START)
+        self.assertEqual([event.packet_type for event in corrupt_events], ["CORRUPT_FRAME"])
+        self.assertEqual(
+            (
+                SerialPacketDetector.last_block_id,
+                SerialPacketDetector.last_sequence,
+                SerialPacketDetector.base_value,
+                SerialPacketDetector.pending_split,
+                SerialPacketDetector.last_block_type,
+                SerialPacketDetector.sample_index,
+            ),
+            saved_state,
+        )
+
+        # Valid frame 1 arrives next: no false sequence gap and carried base_value still applies
+        buffer.write(frames[1])
+        next_events = SerialPacketDetector.detect_and_decode_stream(buffer, P132_START)
+        self.assertGreater(len(next_events), 0)
+        self.assertFalse(any(event.sequence_gap for event in next_events))
+        self.assertEqual(
+            [event.spo2 for event in next_events],
+            values[len(first_events):len(first_events) + len(next_events)],
+        )
+
+
+class TestBlockSwitchStateOrdering(unittest.TestCase):
+    """P140: switching block_id/type without reset must not leak carried series state."""
+
+    def setUp(self):
+        SerialPacketDetector.reset_decoder_state()
+        self.addCleanup(SerialPacketDetector.reset_decoder_state)
+
+    def _seed_spo2_series_with_pending_split(self, buffer: SerialByteStreamBuffer) -> tuple:
+        """Feeds one SpO2 series subframe (block_id=1, seq=0) leaving base_value and pending_split set."""
+        payload = bytes([0xF6, 0xF0]) + bytes([0x00] * 18) + bytes([0xF5])
+        buffer.write(_pack_ed_subframe(1, 0, payload))
+        events = SerialPacketDetector.detect_and_decode_stream(buffer, P132_START)
+        self.assertEqual(len(events), 36)
+        self.assertEqual(SerialPacketDetector.base_value, 96)
+        self.assertEqual(SerialPacketDetector.pending_split, 0x50)
+        self.assertTrue(SerialPacketDetector.last_block_type)
+        return (
+            SerialPacketDetector.last_block_id,
+            SerialPacketDetector.last_sequence,
+            SerialPacketDetector.base_value,
+            SerialPacketDetector.pending_split,
+            SerialPacketDetector.last_block_type,
+            SerialPacketDetector.sample_index,
+        )
+
+    def test_spo2_series_then_valid_pulse_legacy_frame_decodes_as_legacy(self):
+        buffer = SerialByteStreamBuffer()
+        self._seed_spo2_series_with_pending_split(buffer)
+
+        # Valid legacy single-sample header on Pulse block (block_id=2, seq=0):
+        # byte[5]=0x73 -> SpO2=97, byte[9]=0x79 -> HR=65, byte[29]=0x00 (not a 7-bit series checksum)
+        legacy_pulse_frame = bytes([0xED, 0x04, 0x02, 0x00, 0x00, 0x73, 0x00, 0x00, 0x00, 0x79] + [0] * 20)
+        buffer.write(legacy_pulse_frame)
+        events = SerialPacketDetector.detect_and_decode_stream(buffer, P132_START)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].packet_type, "STORED_BLOCK")
+        self.assertEqual(events[0].block_id, 2)
+        self.assertEqual(events[0].spo2, 97)
+        self.assertEqual(events[0].heart_rate, 65)
+        self.assertEqual(events[0].timestamp, P132_START)
+        self.assertFalse(SerialPacketDetector.last_block_type)
+        self.assertIsNone(SerialPacketDetector.base_value)
+        self.assertIsNone(SerialPacketDetector.pending_split)
+
+    def test_spo2_series_then_corrupt_pulse_series_preserves_spo2_state(self):
+        buffer = SerialByteStreamBuffer()
+        saved_state = self._seed_spo2_series_with_pending_split(buffer)
+
+        corrupt_pulse = bytearray(hwsim.ed_frames(2, hwsim.encode_series([72] * 42))[0])
+        corrupt_pulse[-1] ^= 0x01
+        buffer.write(bytes(corrupt_pulse))
+        events = SerialPacketDetector.detect_and_decode_stream(buffer, P132_START)
+        self.assertEqual([event.packet_type for event in events], ["CORRUPT_FRAME"])
+        self.assertEqual(
+            (
+                SerialPacketDetector.last_block_id,
+                SerialPacketDetector.last_sequence,
+                SerialPacketDetector.base_value,
+                SerialPacketDetector.pending_split,
+                SerialPacketDetector.last_block_type,
+                SerialPacketDetector.sample_index,
+            ),
+            saved_state,
+        )
+
+    def test_spo2_series_then_valid_pulse_series_resets_carried_state(self):
+        buffer = SerialByteStreamBuffer()
+        self._seed_spo2_series_with_pending_split(buffer)
+
+        valid_pulse = hwsim.ed_frames(2, hwsim.encode_series([72] * 42))[0]
+        buffer.write(valid_pulse)
+        events = SerialPacketDetector.detect_and_decode_stream(buffer, P132_START)
+        self.assertEqual(len(events), 38)
+        self.assertEqual({event.packet_type for event in events}, {"STORED_BLOCK"})
+        self.assertEqual({event.block_id for event in events}, {2})
+        self.assertEqual({event.heart_rate for event in events}, {72})
+        self.assertEqual({event.spo2 for event in events}, {None})
+        self.assertEqual(events[0].timestamp, P132_START)
+        self.assertFalse(SerialPacketDetector.last_block_type)
+        self.assertEqual(SerialPacketDetector.base_value, 72)
+        self.assertIsNone(SerialPacketDetector.pending_split)
+
+    def test_same_parity_block_id_switch_resets_carried_state(self):
+        buffer = SerialByteStreamBuffer()
+        self._seed_spo2_series_with_pending_split(buffer)
+
+        # Next session's SpO2 block (block_id=3, seq=0): same parity, different block_id
+        next_session_spo2 = hwsim.ed_frames(3, hwsim.encode_series([92] * 42))[0]
+        buffer.write(next_session_spo2)
+        events = SerialPacketDetector.detect_and_decode_stream(buffer, P132_START)
+        self.assertEqual(len(events), 38)
+        self.assertFalse(any(event.sequence_gap for event in events))
+        self.assertEqual({event.block_id for event in events}, {3})
+        self.assertEqual({event.spo2 for event in events}, {92})
+        self.assertEqual(events[0].timestamp, P132_START)
+        self.assertEqual(SerialPacketDetector.base_value, 92)
+        self.assertIsNone(SerialPacketDetector.pending_split)
+
+
+class TestResyncStopsOnNonAckF0(unittest.TestCase):
+    """P132 Bug #3: _resync_buffer must not skip non-ACK 0xF0 DEVICE_INFO frames."""
+
+    def setUp(self):
+        SerialPacketDetector.reset_decoder_state()
+        self.addCleanup(SerialPacketDetector.reset_decoder_state)
+
+    def test_junk_before_non_ack_f0_device_info_is_resynced(self):
+        junk = bytes([0x12, 0x34, 0x56])
+        device_info_frame = bytes([0xF0, 0xAD, 2, 1, 3] + [0] * 11)
+        events = SerialPacketDetector.detect_and_decode(junk + device_info_frame, P132_START)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].packet_type, "DEVICE_INFO")
+        self.assertEqual(events[0].device_info.firmware_version, "v2.1.3")
+
+
+class TestCorruptFramesAppendedToDownloadWarnings(unittest.TestCase):
+    """P132 Bug #5: corrupt_frames warning must be appended to engine.download_warnings."""
+
+    def test_corrupt_frame_warning_is_recorded_in_download_warnings(self):
+        frames = hwsim.ed_frames(1, hwsim.encode_series([96] * 42))
+        corrupt = bytearray(frames[0])
+        corrupt[10] ^= 0x01  # break checksum
+        corrupt_report = bytes(corrupt) + bytes(64 - len(corrupt))
+
+        device = _StubDescriptorDevice(
+            {"vid_hex": "28E9", "pid_hex": "028A"},
+            backend_name="hidraw",
+            replies=[None, None, corrupt_report],
+        )
+        with hwsim.VirtualClock().patch(), contextlib.redirect_stdout(io.StringIO()):
+            engine = SerialDeviceEngine(device)
+            engine.download_session(SessionInfo(session_id=1, user_id=1, record_count=42, stored_duration_seconds=42))
+        self.assertTrue(
+            any("failed their checksum" in warning for warning in engine.download_warnings),
+            engine.download_warnings,
+        )
+
+
+def series_frames(values, series=1):
+    return hwsim.ed_frames(series, hwsim.encode_series(values))
+
+
+def stored(events):
+    return [event for event in events if event.packet_type == "STORED_BLOCK"]
+
+
+class DetectorTest(unittest.TestCase):
+    def setUp(self):
+        SerialPacketDetector.reset_decoder_state()
+        self.addCleanup(SerialPacketDetector.reset_decoder_state)
+
+
+class Finding01InfoChunkWithoutInfo(DetectorTest):
+    def test_an_empty_firmware_chunk_does_not_raise(self):
+        self.assertEqual(SerialPacketDetector.detect_and_decode(bytes([0x81] + [0] * 15)), [])
+
+    def test_a_9e_chunk_does_not_swallow_the_next_frame(self):
+        frames = series_frames([95] * 42)
+        events = SerialPacketDetector.detect_and_decode(bytes([0x9E] + [0] * 15) + b"".join(frames))
+        self.assertEqual(len(stored(events)), 42)
+
+
+class Finding03SequenceHighByte(DetectorTest):
+    def test_no_gap_when_the_sequence_passes_127(self):
+        frames = series_frames([95 + (second // 50) % 3 for second in range(130 * 42)])
+        self.assertGreater(len(frames), 129)
+        events = SerialPacketDetector.detect_and_decode(b"".join(frames))
+        self.assertFalse(any(event.sequence_gap for event in events))
+        self.assertEqual(stored(events)[-1].sequence, len(frames) - 1)
+
+
+class Finding04GapAcrossReports(DetectorTest):
+    def test_a_frame_missing_between_two_reads_is_a_gap(self):
+        frames = series_frames([95] * 200)
+        buffer = SerialByteStreamBuffer()
+        buffer.write(frames[0])
+        SerialPacketDetector.detect_and_decode_stream(buffer, DETECTOR_START)
+        buffer.write(frames[2])  # frame 1 lost
+        events = SerialPacketDetector.detect_and_decode_stream(buffer, DETECTOR_START)
+        self.assertTrue(events[0].sequence_gap)
+        self.assertEqual(events[0].expected_sequence, 1)
+
+    def test_consecutive_frames_in_two_reads_are_no_gap(self):
+        frames = series_frames([95] * 200)
+        buffer = SerialByteStreamBuffer()
+        buffer.write(frames[0])
+        SerialPacketDetector.detect_and_decode_stream(buffer, DETECTOR_START)
+        buffer.write(frames[1])
+        events = SerialPacketDetector.detect_and_decode_stream(buffer, DETECTOR_START)
+        self.assertFalse(any(event.sequence_gap for event in events))
+
+
+class Finding05SampleTimestamps(DetectorTest):
+    def test_one_second_per_sample_across_reads_and_other_events(self):
+        frames = series_frames([95] * 84)
+        buffer = SerialByteStreamBuffer()
+        buffer.write(bytes([0xF0, 0x70]) + frames[0])
+        first = stored(SerialPacketDetector.detect_and_decode_stream(buffer, DETECTOR_START))
+        buffer.write(frames[1])
+        second = stored(SerialPacketDetector.detect_and_decode_stream(buffer, DETECTOR_START))
+        times = [event.timestamp for event in first + second]
+        self.assertEqual(len(times), 38 + 42)  # the first frame starts with the 2-byte base escape
+        self.assertEqual(times, [DETECTOR_START + timedelta(seconds=index) for index in range(len(times))])
+
+
+class Finding13OneDeltaDecoder(DetectorTest):
+    def test_detector_and_shared_decoder_agree(self):
+        values = [hwsim.long_spo2(0, second) for second in range(500)]
+        frames = series_frames(values)
+        state = {}
+        shared = [value for frame in frames for value in decode_ed_subframes([frame], True, state)]
+        detected = [event.spo2 for event in stored(SerialPacketDetector.detect_and_decode(b"".join(frames)))]
+        self.assertEqual(detected, shared)
+        self.assertEqual(shared, values)
+
+    def test_detector_uses_the_shared_decoder(self):
+        import inspect
+
+        from fiedle400.engine import detector
+        self.assertIn("decode_ed_subframes", inspect.getsource(detector))
+        self.assertNotIn("high_nibble", inspect.getsource(detector))
+
+
+class ScriptedDevice:
+    """Answers reads from a list (`responses` marks it as a test double for the engine). Each
+    read advances `clock` by `step` seconds when a VirtualClock is given."""
+
+    def __init__(self, responses, clock=None, step=0.0):
+        self.responses = list(responses)
+        self.log = []  # ("write", bytes) / ("read", bytes or None)
+        self.clock, self.step = clock, step
+
+    def write_report(self, data):
+        self.log.append(("write", bytes(data)))
+
+    def read_report(self, size=64):
+        if self.clock is not None:
+            self.clock.now += self.step
+        report = self.responses.pop(0) if self.responses else None
+        self.log.append(("read", report))
+        return report
+
+    def close(self):
+        pass
+
+
+def quiet():
+    return contextlib.redirect_stdout(io.StringIO())
+
+
+def header_frame(sequence=0):
+    # A single-sample stored frame as the older tests build it: SpO2 97, pulse 65.
+    return bytes([0xED, 0x04, 0x01, sequence, 0, 0x73, 0, 0x00, 0, 0x79] + [0] * 20)
+
+
+def manual_subframe(opcode, sequence, base=97):
+    body = [opcode, sequence & 0x7F, sequence >> 7, 0, 0, base] + [0] * 13
+    return bytes(body + [sum(body) & 0x7F])
+
+
+class LongRecordingDownload(unittest.TestCase):
+    """psytrap, 2026-11-05: two consecutive 12 h Auto recordings plus 20 small Auto sessions, all
+    downloaded in one go, every second compared with what the device holds."""
+
+    def test_every_second_of_every_recording_arrives(self):
+        device = hwsim.SyntheticOximeter()
+        with hwsim.VirtualClock().patch(), quiet():
+            engine = SerialDeviceEngine(device)
+            sessions = engine.list_sessions()
+            records = engine.download_all_sessions()
+        self.assertEqual([(session.session_id, session.record_count) for session in sessions],
+                         [(entry, samples) for _, entry, _, samples in hwsim.LONG_SESSIONS])
+        self.assertEqual(len(records), sum(session[3] for session in hwsim.LONG_SESSIONS))
+        for index, (_, entry, start, samples) in enumerate(hwsim.LONG_SESSIONS):
+            spo2, pulse = hwsim.long_recording_values(index)
+            got = [record for record in records if record["session_id"] == entry]
+            self.assertEqual(len(got), samples, f"recording {entry}")
+            wrong = next((second for second, record in enumerate(got)
+                          if (record["spo2"], record["heart_rate"]) != (spo2[second], pulse[second])), None)
+            self.assertIsNone(wrong, f"recording {entry}: first wrong second")  # no 43,200-item list diff
+            first = datetime(2000 + start[0], *start[1:])
+            self.assertEqual(got[0]["timestamp"], first.isoformat())
+            self.assertEqual(got[-1]["timestamp"], (first + timedelta(seconds=samples - 1)).isoformat())
+
+    def test_the_device_holds_two_12_hour_and_20_small_recordings(self):
+        lengths = [session[3] for session in hwsim.LONG_SESSIONS]
+        self.assertEqual(lengths[:2], [12 * 3600, 12 * 3600])
+        self.assertEqual(len(lengths[2:]), 20)
+        self.assertTrue(all(length <= 2 * 3600 for length in lengths[2:]))
+
+    def test_the_two_12_hour_recordings_are_back_to_back(self):
+        first, second = hwsim.LONG_SESSIONS[0], hwsim.LONG_SESSIONS[1]
+        first_start = datetime(2000 + first[2][0], *first[2][1:])
+        second_start = datetime(2000 + second[2][0], *second[2][1:])
+        self.assertEqual(first[3], 12 * 3600)
+        self.assertEqual(second[3], 12 * 3600)
+        self.assertEqual(first_start + timedelta(seconds=first[3]), second_start)
+
+    def test_offsets_past_16383_use_the_third_byte(self):
+        device = hwsim.SyntheticOximeter()
+        with hwsim.VirtualClock().patch(), quiet():
+            SerialDeviceEngine(device).download_all_sessions()
+        offsets = [offset for entry, series, offset in device.offsets_read if entry == 1 and series == 1]
+        self.assertEqual(offsets, list(range(0, 43200, hwsim.LONG_REPLY_SAMPLES)))
+        self.assertIn(16800, offsets)  # past 16383: needs the third offset byte
+
+    def test_long_recordings_complete_without_untested_offset_warning(self):
+        with hwsim.VirtualClock().patch(), quiet():
+            engine = SerialDeviceEngine(hwsim.SyntheticOximeter())
+            engine.download_all_sessions()
+        self.assertEqual(engine.download_warnings, [])
+
+    def test_single_reply_long_recording_matches_real_po400_framing(self):
+        device = hwsim.SyntheticOximeter(
+            sessions=((1, 2, (26, 12, 24, 4, 14, 13), 20175),),
+            reply_samples=20175,
+            framer=None,
+        )
+        with hwsim.VirtualClock().patch(), quiet():
+            engine = SerialDeviceEngine(device)
+            records = engine.download_all_sessions()
+        self.assertEqual(len(records), 20175)
+        self.assertEqual(device.offsets_read, [(2, 1, 0), (2, 2, 0)])
+        self.assertEqual(engine.download_warnings, [])
+
+
+class LongManualRecordingDownload(unittest.TestCase):
+    """psytrap, 2026-11-05: one 12 h Manual-mode recording with the finger out for an hour
+    towards the end; every second compared with what the device holds."""
+
+    def download(self):
+        device = hwsim.SyntheticManualOximeter()
+        with hwsim.VirtualClock().patch(), quiet():
+            engine = SerialDeviceEngine(device)
+            sessions = engine.list_sessions()
+            records = engine.download_all_sessions()
+        return device, engine, sessions, records
+
+    def test_the_recording_is_listed_as_one_12_hour_manual_session(self):
+        _, _, sessions, _ = self.download()
+        self.assertEqual(len(sessions), 1)
+        self.assertTrue(sessions[0].manual)
+        self.assertEqual(sessions[0].record_count, 12 * 3600)
+        self.assertEqual(sessions[0].timestamp, datetime(2026, 11, 8, 21, 0, 0))
+
+    def test_every_second_arrives(self):
+        _, engine, _, records = self.download()
+        expected = hwsim.manual_records()
+        self.assertEqual(len(records), len(expected))
+        got = [(record["spo2"], record["heart_rate"]) for record in records]
+        wrong = next((second for second in range(len(expected)) if got[second] != expected[second]), None)
+        self.assertIsNone(wrong, "first wrong second")
+        self.assertEqual(records[0]["timestamp"], "2026-11-08T21:00:00")
+        self.assertEqual(records[-1]["timestamp"], "2026-11-09T08:59:59")
+        self.assertEqual(engine.download_warnings, [])
+
+    def test_the_finger_is_out_for_one_hour_towards_the_end(self):
+        _, _, _, records = self.download()
+        missing = [second for second, record in enumerate(records) if record["spo2"] is None]
+        self.assertEqual(missing, list(range(hwsim.MANUAL_FINGER_OUT, hwsim.MANUAL_FINGER_BACK)))
+        self.assertEqual(len(missing), 3600)
+        self.assertGreater(hwsim.MANUAL_FINGER_OUT, 10 * 3600)
+        self.assertIsNotNone(records[-1]["spo2"])  # the finger is back for the last 26 minutes
+
+    def test_both_series_are_read_in_one_request_each(self):
+        device, _, _, _ = self.download()
+        self.assertEqual(device.requests, [(0xA3, 0), (0xA2, 0)])  # 1600 subframes, no resume
+
+
+class Finding01OffsetPast14Bits(unittest.TestCase):
+    def test_third_offset_byte(self):
+        command = build_session_page_command(1, 1, 16384 + 5, 1)
+        self.assertEqual(list(command[5:8]), [5, 0, 1])
+        self.assertEqual(command[8], sum(command[:8]) & 0x7F)
+
+    def test_short_offsets_send_the_same_bytes_as_before(self):
+        command = build_session_page_command(2, 3, 300, 1)
+        self.assertEqual(list(command[:9]), [0x9D, 0x04, 0x02, 0x01, 0x03, 300 & 0x7F, 300 >> 7, 0x00,
+                                             (0x9D + 0x04 + 0x02 + 0x01 + 0x03 + 44 + 2) & 0x7F])
+
+
+class Finding02ManualFrameAcrossReads(unittest.TestCase):
+    def test_subframe_split_over_two_reads_is_kept(self):
+        frame = manual_subframe(manual.SPO2_DATA, 0)
+        engine = SerialDeviceEngine(ScriptedDevice([frame[:9], frame[9:]]))
+        got = engine._manual_frames(lambda frames: bool(frames), timeout=0.5)
+        self.assertEqual(got, [frame])
+
+    def test_split_frames_returns_the_cut_tail(self):
+        frame = manual_subframe(manual.PULSE_DATA, 3)
+        frames, rest = manual.split_frames(frame + frame[:5])
+        self.assertEqual((frames, rest), ([frame], frame[:5]))
+
+
+class Finding03LongPageReply(unittest.TestCase):
+    def test_a_reply_longer_than_2_s_is_read_in_its_own_loop(self):
+        clock = hwsim.VirtualClock()
+        frames = [header_frame() for _ in range(40)]
+        device = ScriptedDevice([None] * 4 + frames, clock=clock, step=0.1)  # 4 s of reply
+        with clock.patch(), quiet():
+            engine = SerialDeviceEngine(device)
+            records = engine.download_session(SessionInfo(session_id=1, user_id=1, record_count=40,
+                                                          stored_duration_seconds=40))
+        self.assertEqual(len(records), 40)
+        pulse_requests = [index for index, (kind, data) in enumerate(device.log)
+                          if kind == "write" and data[:3] == bytes([0x9D, 0x04, 0x02])]
+        last_frame_read = max(index for index, (kind, data) in enumerate(device.log) if kind == "read" and data)
+        self.assertTrue(not pulse_requests or pulse_requests[0] > last_frame_read)
+
+
+EB = bytes([0xEB, 0x00, 0x04, 64, 0x00, 96] + [0] * 58)
+
+
+class Finding04And05StreamDrain(unittest.TestCase):
+    def test_non_stream_reply_after_the_stream_is_kept(self):
+        reply = bytes([0xF0, 0x70]) + bytes(62)
+        engine = SerialDeviceEngine(ScriptedDevice([EB] * 10 + [EB, reply]))
+        engine.wait_for_eb_stream(target_count=10, max_timeout=2.0)
+        self.assertEqual(engine.buffer.peek(2), bytes([0xF0, 0x70]))
+
+    def test_drain_waits_200_ms_for_late_stream_reports(self):
+        device = ScriptedDevice([EB] * 10 + [None, None, None, EB])
+        engine = SerialDeviceEngine(device)
+        engine.wait_for_eb_stream(target_count=10, max_timeout=2.0)
+        self.assertEqual(device.responses, [])  # the late report was drained, not left for later
+
+
+class Finding06FlushClearsTheBuffer(unittest.TestCase):
+    def test_partial_frame_is_dropped(self):
+        engine = SerialDeviceEngine(ScriptedDevice([]))
+        engine.buffer.write(bytes([0xED, 0x04, 0x01]))
+        engine._manual_carry = b"\xd3\x00"
+        engine._flush_before_command()
+        self.assertEqual((len(engine.buffer), engine._manual_carry), (0, b""))
+
+
+class FailingDevice:
+    def read_report(self, size=64):
+        raise OSError(19, "No such device")
+
+    def write_report(self, data):
+        pass
+
+    def close(self):
+        pass
+
+
+class Finding07UnplugIsAnError(unittest.TestCase):
+    def test_reader_failure_is_raised(self):
+        engine = SerialDeviceEngine(FailingDevice(), background_reader=True)
+        engine._reader_thread.join(timeout=2)
+        with self.assertRaises(engine_device.DeviceDisconnectedError):
+            engine._dequeue_report()
+        engine.close()
+
+    def test_cli_reports_it_without_a_traceback_hint(self):
+        def handler(args):
+            raise engine_device.DeviceDisconnectedError("The device stopped answering (unplugged?): x")
+
+        with patch("sys.stderr", new_callable=io.StringIO) as error_output:
+            self.assertEqual(cli.run_guarded(handler, None), 1)
+        self.assertIn("stopped answering", error_output.getvalue())
+        self.assertNotIn("unexpected error", error_output.getvalue())
+
+
+def recording(entry, timestamp, count):
+    return SessionInfo(session_id=entry, user_id=1, record_count=count, stored_duration_seconds=count,
+                       timestamp=timestamp)
+
+
+class Finding08SingleEraseVerification(unittest.TestCase):
+    def _clear(self, before, after, session_id=1):
+        engine = SerialDeviceEngine(ScriptedDevice([]))
+        with patch.object(engine, "list_sessions", return_value=after), \
+                patch.object(engine, "_clear_auto_entry"), quiet():
+            return engine._clear_auto(session_id, before)
+
+    def test_missing_start_times(self):
+        before = [recording(1, None, 60), recording(2, None, 120)]
+        self.assertTrue(self._clear(before, [recording(1, None, 120)]))
+
+    def test_twin_with_the_same_start(self):
+        start = datetime(2026, 11, 1, 22, 0, 0)
+        before = [recording(1, start, 60), recording(2, start, 60)]
+        self.assertTrue(self._clear(before, [recording(1, start, 60)]))
+
+    def test_nothing_erased_is_a_failure(self):
+        start = datetime(2026, 11, 1, 22, 0, 0)
+        before = [recording(1, start, 60), recording(2, start, 60)]
+        self.assertFalse(self._clear(before, list(before)))
+
+    def test_erase_all_needs_an_empty_list(self):
+        before = [recording(1, None, 60)]
+        self.assertTrue(self._clear(before, [], session_id=0))
+        self.assertFalse(self._clear(before, [recording(1, datetime(2026, 1, 1), 5)], session_id=0))
+
+
+class Finding10LateReplyKeepsTheSerial(unittest.TestCase):
+    def test_first_serial_reply_wins(self):
+        def text_report(opcode, text):
+            body = bytes([opcode]) + text.encode().ljust(15, b"\x00")
+            return body + bytes(64 - len(body))
+
+        responses = [None, None, None, None,  # handshake, clock, AD, 81
+                     None,                    # nothing stale before 8E: the flush ends here
+                     text_report(0xF1, "SN123456"), text_report(0xF1, "LATE9999"), None]
+        engine = SerialDeviceEngine(ScriptedDevice(responses))
+        with patch("fiedle400.engine.device.time.sleep"):
+            info = engine.read_device_info()["device_info"]
+        self.assertEqual(info.serial_number, "SN123456")
+
+    def test_stale_reply_before_the_query_is_flushed(self):
+        stale = bytes([0xF1]) + b"STALE000".ljust(15, b"\x00") + bytes(48)
+        real = bytes([0xF1]) + b"SN123456".ljust(15, b"\x00") + bytes(48)
+        engine = SerialDeviceEngine(ScriptedDevice([None, None, None, None, stale, None, real]))
+        with patch("fiedle400.engine.device.time.sleep"):
+            info = engine.read_device_info()["device_info"]
+        self.assertEqual(info.serial_number, "SN123456")
+
+
+class Finding11StaleRepeatsDoNotEndARound(unittest.TestCase):
+    def test_stale_repeat_does_not_force_a_resume(self):
+        clock = hwsim.VirtualClock()
+        first, second = manual_subframe(manual.SPO2_DATA, 0), manual_subframe(manual.SPO2_DATA, 1)
+        # Subframe 0, a pause that ends the round, then a stale repeat of 0 before subframe 1.
+        device = ScriptedDevice([first, None, None, None, None, first, second], clock=clock, step=0.1)
+        with clock.patch():
+            engine = SerialDeviceEngine(device)
+            values = engine._manual_series(manual.SPO2_REQUEST, manual.SPO2_DATA, 2 * manual.SAMPLES_PER_SUBFRAME)
+        self.assertEqual(len(values), 54)
+        resumes = [data for kind, data in device.log if kind == "write" and data[:2] == bytes([0xA3, 0x7F])]
+        self.assertEqual(resumes, [])
+
+
+class Finding12BufferCapacity(unittest.TestCase):
+    def test_oversized_write_is_capped_and_counted(self):
+        buffer = SerialByteStreamBuffer(max_capacity=8)
+        buffer.write(bytes(range(20)))
+        self.assertEqual((len(buffer), buffer.dropped_bytes, buffer.peek(1)), (8, 12, bytes([12])))
+
+    def test_overflow_during_a_download_is_a_warning(self):
+        engine = SerialDeviceEngine(ScriptedDevice([None, None, header_frame()]))
+        engine.buffer = SerialByteStreamBuffer(max_capacity=16)
+        with quiet():
+            engine.download_session(SessionInfo(session_id=1, user_id=1, record_count=1, stored_duration_seconds=1))
+        self.assertTrue(any("overflowed" in warning for warning in engine.download_warnings))
+
+
+class Finding13EveryCommandIsInTheDump(unittest.TestCase):
+    def test_device_info_and_index_commands_are_traced(self):
+        engine = SerialDeviceEngine(ScriptedDevice([]))
+        engine.dump_file = io.StringIO()
+        with patch("fiedle400.engine.device.time.sleep"):
+            engine.read_device_info()
+            engine._list_sessions_once()
+            engine.read_rtc_time()
+            engine.unlock_handshake()
+        out_lines = [line for line in engine.dump_file.getvalue().splitlines() if "[OUT]" in line]
+        self.assertGreaterEqual(len(out_lines), 11)
 
 
 if __name__ == "__main__":

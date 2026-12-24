@@ -637,7 +637,7 @@ class HidFramer:
     (matching ``to_reports()``). This framer instead prepends 0..63 0xFF fill bytes, inserts random
     fill runs of 1..``max_gap`` bytes between some packets (possibly crossing report boundaries),
     and pads the final report with 0xFF to stress-test the stream detector in
-    ``test_preflight_long_t117.py``. Packets are never split by fill. Seeded, so a failure
+    ``test_preflight_long.py``. Packets are never split by fill. Seeded, so a failure
     repeats."""
 
     FILL = 0xFF

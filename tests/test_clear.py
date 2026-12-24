@@ -2,6 +2,8 @@
 vendor capture. The simulator never erases anything: it records the attempt in
 `FakeOximeter.destructive`, so the recording is still listed afterwards and `clear` reports that."""
 
+import contextlib
+import io
 import os
 import sys
 import unittest
@@ -11,9 +13,10 @@ import test_hwsim_linux as base  # noqa: E402
 import test_manual_mode as manual_base  # noqa: E402
 from hwsim import VirtualClock, command_key  # noqa: E402
 
-from fiedle400.protocol import (
-    Commands,  # noqa: E402
-    manual,  # noqa: E402
+from fiedle400.engine.device import SerialDeviceEngine  # noqa: E402
+from fiedle400.protocol import (  # noqa: E402
+    Commands,
+    manual,
 )
 
 
@@ -112,6 +115,56 @@ class TestClearManual(manual_base.ManualFlow):
     def test_clear_all_also_takes_the_manual_path(self):
         self.engine.clear_memory(0)
         self.assertEqual(self.fake.destructive, [manual.delete_step(0), manual.delete_step(1)])
+
+
+class _StubDescriptorDevice:
+    def __init__(self, descriptor, backend_name="hid", replies=None):
+        self._descriptor = descriptor
+        self.backend_name = backend_name
+        self._replies = list(replies or [])
+        self.written = []
+
+    def get_descriptor_info(self):
+        return dict(self._descriptor)
+
+    def write_report(self, data):
+        self.written.append(bytes(data))
+        return len(data)
+
+    def read_report(self, size=64):
+        return self._replies.pop(0) if self._replies else None
+
+    def close(self):
+        pass
+
+
+class TestClearMemoryEngineGuard(unittest.TestCase):
+    """P132 Blocker #1 defense-in-depth: SerialDeviceEngine.clear_memory() refuses non-PO-400 devices."""
+
+    def test_refuses_non_po400_hid_device_without_writing(self):
+        device = _StubDescriptorDevice({"vid_hex": "0483", "pid_hex": "5751"}, backend_name="hid")
+        engine = SerialDeviceEngine(device)
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            result = engine.clear_memory(0)
+        self.assertFalse(result)
+        self.assertEqual(device.written, [])
+        self.assertIn("28E9:028A", output.getvalue())
+
+    def test_refuses_unknown_vid_pid_without_writing(self):
+        device = _StubDescriptorDevice({"vid_hex": None, "pid_hex": None}, backend_name="hidraw")
+        engine = SerialDeviceEngine(device)
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = engine.clear_memory(1)
+        self.assertFalse(result)
+        self.assertEqual(device.written, [])
+
+    def test_refuses_serial_backend_even_with_po400_ids(self):
+        device = _StubDescriptorDevice({"vid_hex": "28E9", "pid_hex": "028A"}, backend_name="serial")
+        engine = SerialDeviceEngine(device)
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = engine.clear_memory(0)
+        self.assertFalse(result)
+        self.assertEqual(device.written, [])
 
 
 if __name__ == "__main__":

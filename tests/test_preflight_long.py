@@ -11,7 +11,7 @@ USB serial, a byte stream with random read sizes and no 64-byte reports
 Each long run goes through PREFLIGHT_SEEDS different framings (or read sizes). They are opt-in,
 like the live tests (psytrap: "only as pre-flight checks, not by default"):
 
-    FIEDLE400_PREFLIGHT=1 python3 -m unittest tests.test_preflight_long_t117 -v
+    FIEDLE400_PREFLIGHT=1 python3 -m unittest tests.test_preflight_long -v
 
 They are part of release gate G11 (docs/RELEASE_PLAN.md). The short `FramerSmoke` and
 `Po250Smoke` cases run in the default suite, so the simulators themselves stay tested.

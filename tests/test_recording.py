@@ -7,9 +7,10 @@ import struct
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from contextlib import redirect_stdout
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -267,6 +268,34 @@ class TestViewCommand(unittest.TestCase):
         code, output, opener = self._view([os.path.join(self.directory, "nope.csv")])
         self.assertEqual(code, 1)
         self.assertEqual(len(output.strip().splitlines()), 1)
+
+    def test_an_excel_csv_with_bom_is_read(self):
+        path = os.path.join(self.directory, "excel.csv")
+        with open(path, "w", encoding="utf-8-sig", newline="") as csv_file:
+            csv_file.write("timestamp,spo2,heart_rate\n2026-11-01T22:00:00,95,60\n")
+        start, records = recording.read_csv_file(path)
+        self.assertEqual(start, datetime(2026, 11, 1, 22, 0, 0))
+        self.assertEqual(len(records), 1)
+
+    def test_view_convert_keeps_the_old_page_when_building_fails(self):
+        start = datetime(2026, 11, 1, 22, 0, 0)
+        sample_records = [
+            {"timestamp": (start + timedelta(seconds=second)).isoformat(), "spo2": 95, "heart_rate": 60, "flags": "ok"}
+            for second in range(3)
+        ]
+        source = os.path.join(self.directory, "night.json")
+        with open(source, "w", encoding="utf-8") as recording_file:
+            json.dump(sample_records, recording_file)
+        page = os.path.join(self.directory, "night.html")
+        with open(page, "w", encoding="utf-8") as old:
+            old.write("old page")
+        args = types.SimpleNamespace(file=source, output=None)
+        with mock.patch.object(spo2_viewer, "build_viewer_html", side_effect=RuntimeError("boom")), \
+                mock.patch("builtins.print"):
+            with self.assertRaises(RuntimeError):
+                cli.command_convert(args)
+        with open(page, encoding="utf-8") as kept:
+            self.assertEqual(kept.read(), "old page")
 
 
 if __name__ == "__main__":

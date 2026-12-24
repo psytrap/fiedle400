@@ -32,7 +32,7 @@ python3 -m unittest discover -s tests -t . -v                                   
 .venv/bin/python -m ruff check fiedle400 tests scripts && .venv/bin/python -m mypy fiedle400        # static check
 DISPLAY=:0 python3 -m unittest tests.test_wizard tests.test_wizard_gui tests.test_wizard_gui_mockup -v  # local GUI
 python3 -m fiedle400 --version && python3 -m fiedle400 --help                                      # G4 smoke
-FIEDLE400_PREFLIGHT=1 python3 -m unittest tests.test_preflight_long_t117 tests.test_serial_emulator -v  # G11
+FIEDLE400_PREFLIGHT=1 python3 -m unittest tests.test_preflight_long tests.test_serial_emulator -v  # G11
 for d in /sys/class/tty/ttyACM*; do [ -e "$d" ] && [ "$(cat "$d/device/../idVendor" 2>/dev/null)" = "2341" ] && echo "/dev/$(basename "$d") (2341:$(cat "$d/device/../idProduct" 2>/dev/null))"; done  # G12 read-only Uno check (or: arduino-cli board list)
 git commit -m "chore(release): vX.Y.Z" && git status --porcelain                                   # clean committed tree required before G5/G6/G9
 .venv/bin/python -m PyInstaller --clean -y fiedle400.spec && ./dist/fiedle400 --version && ./dist/fiedle400 info && ./dist/fiedle400 sessions  # G5
@@ -44,7 +44,7 @@ git push                                                                        
 
 | Gate | Requirement | Blocking? |
 | :--- | :--- | :--- |
-| **G1 Mock & simulator suite** | `python3 -m unittest discover -s tests -t .` passes with `0` failures/errors on system `python3` (includes `tests/test_engine_review_t112.py` mock long Auto/Manual tests). Only opt-in live/pre-flight tests and headless GUI tests (when no display is available) may skip; skip count must not vary with attached hardware. | Blocking |
+| **G1 Mock & simulator suite** | `python3 -m unittest discover -s tests -t .` passes with `0` failures/errors on system `python3` (includes `tests/test_serial_engine.py` mock long Auto/Manual tests). Only opt-in live/pre-flight tests and headless GUI tests (when no display is available) may skip; skip count must not vary with attached hardware. | Blocking |
 | **G2 Capture regression** | `tests/test_pcap_decoder.py` runs (never skips) against `analysis/bum400_20260906_100516.pcap`. | Blocking |
 | **G3 Version sync** | `tests/test_version.py` confirms `pyproject.toml`, `fiedle400.__version__`, and `fiedle400 --version` match. | Blocking |
 | **G4 Zero-dependency Linux** | `python3 -m fiedle400 --help`, `info`, `sessions`, `download`, `view --help`, and `convert --help` run using Python stdlib only (no third-party packages). | Blocking |
@@ -54,7 +54,7 @@ git push                                                                        
 | **G8 Output location** | Default exports write to cwd or configured `--workdir`, never a hard-coded `output/`; help text matches. | Blocking |
 | **G9 GitHub CI** | Working tree must be clean and committed (`git status --porcelain` empty) so local gates, CI, and tags verify the exact same commit. [tests.yml](../.github/workflows/tests.yml) (`ubuntu-latest` with `xvfb-run` + `ruff` + `mypy`, `windows-latest`, `macos-latest`, Python `3.11`) checked on the exact commit being tagged. | Required for pre-flight; non-blocking if external runner flake is verified |
 | **G10 README freshness** | Re-read [README.md](../README.md) end to end against current GUI/CLI behavior, device support matrix, and install/uninstall instructions before tagging. | Blocking |
-| **G11 Pre-flight long simulation** | `FIEDLE400_PREFLIGHT=1 python3 -m unittest tests.test_preflight_long_t117 tests.test_serial_emulator -v` passes on system `python3` (no hardware): rough-framing PO-400 HID, PO-250 serial, and C++ host-sim long runs. | Blocking |
+| **G11 Pre-flight long simulation** | `FIEDLE400_PREFLIGHT=1 python3 -m unittest tests.test_preflight_long tests.test_serial_emulator -v` passes on system `python3` (no hardware): rough-framing PO-400 HID, PO-250 serial, and C++ host-sim long runs. | Blocking |
 | **G12 Arduino Uno hardware emulator (local)** | Run the read-only Uno detection check (`arduino-cli board list` and/or Linux `/sys/class/tty/ttyACM*` `idVendor=2341`, explicitly ignoring unrelated boards like ESP32 `303a:1001`). If an Uno is detected, **prompt the user before touching or flashing the board** (choose between read-only testing of the already-flashed sketch vs. flashing all 5 sketches in [hardware/serial-emulator/](../hardware/serial-emulator/): `po250`, `po300`, `cms50f`, `po300-long`, `po300-long-manual`), then remove `output/emu_build/` and temporary CSVs so `git status --porcelain` stays empty. If no Uno is detected, record `G12: skipped (no Arduino detected)`. | Conditional (prompt when Uno attached; required only when serial transport or storage framing changed) |
 | **G13 Real PO-400 long recording** | Real PO-400 recording `> 16,383 s` (`4h 33m`) verified complete with no wrap-around (passed in `P118`, 2026-12-24: `20,175` samples / `5h 36m 15s`, `sub_top` confirmed). | Regression-only (re-run only when `9D 04` offset math or Auto-mode storage framing changes) |
 | **G14 Supernature check** | Prompt the user whether to run a `/supernature` audit against [supernature.md](../.agents/supernature.md) before tagging. | Prompt required; execution optional |
@@ -101,7 +101,7 @@ git push                                                                        
 - [ ] Diff audit: `git diff --stat && git diff` (zero debris)
 - [ ] `G1`–`G4`, `ruff` + `mypy`, and GUI tests green locally
 - [ ] `G10`: [README.md](../README.md) reviewed against current behavior
-- [ ] `G11`: `FIEDLE400_PREFLIGHT=1` long simulation green (`tests.test_preflight_long_t117` + `tests.test_serial_emulator`)
+- [ ] `G11`: `FIEDLE400_PREFLIGHT=1` long simulation green (`tests.test_preflight_long` + `tests.test_serial_emulator`)
 - [ ] `G12`: Read-only Uno detection run; if detected, user prompted and run/cleanup completed (or recorded skipped if no Uno attached)
 - [ ] `G13`: Real PO-400 long recording verified (`P118` baseline; re-run only if `9D 04` offset math or Auto framing changed)
 - [ ] `G14`: User prompted on `/supernature` check

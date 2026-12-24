@@ -1,9 +1,12 @@
 """Unit tests for PO-400 dual-backend HID driver (hidraw and hid)."""
 
 import sys
+import types
 import unittest
+from unittest import mock
 from unittest.mock import MagicMock, patch
 
+from fiedle400 import hid_driver, serial_port
 from fiedle400.hid_driver import (
     HidBackend,
     LinuxHidrawBackend,
@@ -222,6 +225,77 @@ class TestHidDriverBackends(unittest.TestCase):
             self.assertIsNone(meta["manufacturer"])
             self.assertEqual(meta["product"], "Pulse Oximeter")
             self.assertIsNone(meta["serial_number"])
+
+
+class Finding07HidrawPermission(unittest.TestCase):
+    def test_a_readable_second_device_is_used(self):
+        devices = [("/dev/hidraw0", "HID_ID=0003:000028E9:0000028A", False),
+                   ("/dev/hidraw1", "HID_ID=0003:000028E9:0000028A", True)]
+        with mock.patch.object(hid_driver, "find_pulsox_hid_devices", lambda: devices), \
+                mock.patch.object(hid_driver.os, "open", lambda path, flags: 7):
+            self.assertEqual(hid_driver.LinuxHidrawBackend().connect(), "/dev/hidraw1")
+
+    def test_no_readable_hid_device_falls_back_to_serial(self):
+        devices = [("/dev/hidraw0", "HID_ID=0003:000028E9:0000028A", False)]
+        with mock.patch.object(hid_driver, "find_pulsox_hid_devices", lambda: devices), \
+                mock.patch.object(hid_driver.sys, "platform", "linux"), \
+                mock.patch.object(serial_port, "find_serial_candidates", lambda: [("/dev/ttyUSB0", "10C4", "EA60")]), \
+                mock.patch.object(serial_port.SerialBackend, "connect", lambda self: "/dev/ttyUSB0"):
+            device = hid_driver.PulsoxHidDevice()
+            self.assertEqual(device.connect(), "/dev/ttyUSB0")
+        self.assertEqual(device.backend_name, "serial")
+
+    def test_the_permission_hint_stays_when_serial_finds_nothing_either(self):
+        devices = [("/dev/hidraw0", "HID_ID=0003:000028E9:0000028A", False)]
+
+        def no_oximeter(self):
+            raise RuntimeError("No oximeter answered on the serial port(s) found")
+
+        with mock.patch.object(hid_driver, "find_pulsox_hid_devices", lambda: devices), \
+                mock.patch.object(hid_driver.sys, "platform", "linux"), \
+                mock.patch.object(serial_port, "find_serial_candidates", lambda: [("/dev/ttyUSB0", "10C4", "EA60")]), \
+                mock.patch.object(serial_port.SerialBackend, "connect", no_oximeter):
+            with self.assertRaises(PermissionError):
+                hid_driver.PulsoxHidDevice().connect()
+
+
+class Finding08HidInfoFollowsTheChosenDevice(unittest.TestCase):
+    def test_enum_info_is_the_named_device(self):
+        class Dev:
+            def open_path(self, path):
+                self.path = path
+
+            def set_nonblocking(self, flag):
+                pass
+
+        listed = [{"path": b"/dev/hidraw0", "vendor_id": 0x28E9, "product_id": 0x028A, "product_string": "first"},
+                  {"path": b"/dev/hidraw5", "vendor_id": 0x28E9, "product_id": 0x028A, "product_string": "second"}]
+        hid = types.SimpleNamespace(enumerate=lambda vid, pid: listed if vid == 0x28E9 else [], device=Dev)
+        with mock.patch.dict(sys.modules, {"hid": hid}):
+            backend = hid_driver.HidBackend("/dev/hidraw5")
+            backend.connect()
+        self.assertEqual(backend._enum_info.get("product_string"), "second")
+
+    def test_a_named_device_not_in_the_list_gives_no_borrowed_info(self):
+        class Dev:
+            def open_path(self, path):
+                pass
+
+            def set_nonblocking(self, flag):
+                pass
+
+        listed = [{"path": b"/dev/hidraw0", "vendor_id": 0x0483, "product_id": 0x5751}]
+        hid = types.SimpleNamespace(enumerate=lambda vid, pid: listed if vid == 0x0483 else [], device=Dev)
+        with mock.patch.dict(sys.modules, {"hid": hid}):
+            backend = hid_driver.HidBackend("/dev/hidraw5")
+            backend.connect()
+        self.assertEqual(backend._enum_info, {})
+
+
+class Finding11OneBlockingRead(unittest.TestCase):
+    def test_every_backend_shares_one_blocking_read(self):
+        for backend in (serial_port.SerialBackend, hid_driver.LinuxHidrawBackend, hid_driver.HidBackend):
+            self.assertIs(backend.read_report_blocking, serial_port.read_report_blocking, backend.__name__)
 
 
 if __name__ == "__main__":

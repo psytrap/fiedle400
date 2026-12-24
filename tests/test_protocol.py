@@ -1,13 +1,46 @@
+import os
+import sys
 import unittest
 from datetime import datetime
 
-from fiedle400.protocol import (
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hwsim  # noqa: E402
+
+from fiedle400.protocol import (  # noqa: E402
     Commands,
     Opcode,
     Parsers,
     SessionInfo,
     decode_usb_vid_pid,
+    manual,
 )
+from fiedle400.protocol.commands import build_storage_block_command  # noqa: E402
+from fiedle400.protocol.decompression import decode_ed_subframes  # noqa: E402
+from fiedle400.protocol.parsers import (  # noqa: E402
+    parse_device_info,
+    parse_ed_data_frames,
+    parse_serial_response,
+)
+
+REVIEW_START = datetime(2026, 11, 5, 22, 0, 0)
+
+
+def _series_frames(values, series=1):
+    return hwsim.ed_frames(series, hwsim.encode_series(values))
+
+
+def _pack_ed_subframe(block_id: int, sequence: int, payload_21: bytes) -> bytes:
+    """Packs a 21-byte unmasked payload into a valid 30-byte 0xED 0x04 subframe."""
+    assert len(payload_21) == 21
+    masks = [0, 0, 0]
+    for index, byte in enumerate(payload_21):
+        if byte & 0x80:
+            masks[index // 7] |= 1 << (index % 7)
+    frame = [0xED, 0x04, block_id, sequence & 0x7F, (sequence >> 7) & 0x7F] + masks + [
+        byte & 0x7F for byte in payload_21
+    ]
+    frame.append(sum(frame) & 0x7F)
+    return bytes(frame)
 
 
 class TestProtocol(unittest.TestCase):
@@ -182,6 +215,86 @@ class TestProtocol(unittest.TestCase):
         self.assertEqual(len(samples), 46)
         # Verify plausible physiological SpO2 values
         self.assertTrue(all(94 <= sample <= 98 for sample in samples))
+
+
+class TestSplitTerminatorAcrossSubframes(unittest.TestCase):
+    """P132 Bug #4: 0xFF at byte 28 followed by 0xFF at byte 0 of next subframe must terminate."""
+
+    def test_split_ff_ff_terminator_stops_decoding(self):
+        # Frame 0: base 96 (0xF6 0xF0), 18 zero-delta bytes (36 samples of 96), then 0xFF at index 20
+        payload_0 = bytes([0xF6, 0xF0]) + bytes([0x00] * 18) + bytes([0xFF])
+        # Frame 1: starts with 0xFF (completing 0xFF 0xFF terminator), followed by trailing data that must not decode
+        payload_1 = bytes([0xFF]) + bytes([0x00] * 20)
+        subframe_0 = _pack_ed_subframe(1, 0, payload_0)
+        subframe_1 = _pack_ed_subframe(1, 1, payload_1)
+
+        state = {}
+        samples = decode_ed_subframes([subframe_0, subframe_1], is_spo2=True, state=state)
+        self.assertEqual(samples, [96] * 36)
+        self.assertIsNone(state["pending_split"])
+
+
+class Finding06And07ParserChecksum(unittest.TestCase):
+    def test_a_bad_checksum_gives_no_samples(self):
+        frame = _series_frames([95] * 42)[0]
+        broken = frame[:29] + bytes([(frame[29] + 1) & 0x7F])
+        self.assertEqual(parse_ed_data_frames(broken, REVIEW_START), [])
+
+    def test_a_bad_checksum_is_not_read_as_a_live_frame(self):
+        # Bytes 3 and 5 (sequence 60, mask 95) used to come back as hr=60, spo2=95.
+        frame = bytes([0xED, 0x04, 0x01, 60, 0, 95, 0, 0] + [0x11] * 21)
+        broken = frame + bytes([(sum(frame) + 1) & 0x7F])
+        self.assertEqual(parse_ed_data_frames(broken, REVIEW_START), [])
+
+    def test_a_zero_checksum_byte_is_not_a_pass(self):
+        frame = _series_frames([95] * 42)[0]
+        self.assertNotEqual(frame[29], 0)
+        self.assertEqual(parse_ed_data_frames(frame[:29] + b"\x00", REVIEW_START), [])
+
+
+class Finding08ParserSeriesAndState(unittest.TestCase):
+    def test_odd_block_ids_are_spo2(self):
+        frame = _series_frames([95] * 42, series=3)[0]
+        points = parse_ed_data_frames(frame, REVIEW_START)
+        self.assertEqual({point.spo2 for point in points}, {95})
+
+    def test_a_base_set_in_an_earlier_frame_carries_over(self):
+        frames = _series_frames([95] * 100)
+        state = {}
+        first = parse_ed_data_frames(frames[0], REVIEW_START, state=state)
+        second = parse_ed_data_frames(frames[1], REVIEW_START, state=state)
+        self.assertEqual({point.spo2 for point in first + second}, {95})
+        self.assertEqual(len(first + second), 38 + 42)
+
+
+class Finding09ModelReplyLength(unittest.TestCase):
+    def test_the_checksum_is_not_part_of_the_name(self):
+        reply = bytes([0xF1]) + b"50F     " + bytes([0x41]) + bytes(5)
+        self.assertEqual(parse_serial_response(reply)[0], "50F")
+
+
+class Finding10SerialZeroBytes(unittest.TestCase):
+    def test_inner_zero_bytes_are_kept(self):
+        with_zero = bytes([0xF0, 0, 1, 2, 3, 0x12, 0x00, 0x34, 0, 0, 0, 0, 0, 0, 0, 0])
+        without = bytes([0xF0, 0, 1, 2, 3, 0x12, 0x34, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        self.assertNotEqual(parse_device_info(with_zero).serial_number, parse_device_info(without).serial_number)
+        self.assertEqual(parse_device_info(with_zero).serial_number, "120034")
+
+
+class Finding11SevenBitCommand(unittest.TestCase):
+    def test_checksum_and_ids_are_7_bit(self):
+        command = build_storage_block_command(1, 93)
+        self.assertEqual(command[8], sum(command[:8]) & 0x7F)
+        self.assertTrue(all(byte < 0x80 for byte in command[1:9]))
+
+
+class Finding12ManualResync(unittest.TestCase):
+    def test_a_valid_subframe_inside_a_broken_span_is_kept(self):
+        good = hwsim.manual_data_subframe(manual.SPO2_DATA, 5, [95] * 27)
+        stream = bytes([manual.SPO2_DATA, 1, 2, 3]) + good  # a stray D3 four bytes before it
+        frames, rest = manual.split_frames(stream)
+        self.assertEqual(frames, [good])
+        self.assertEqual(rest, b"")
 
 
 if __name__ == "__main__":
