@@ -2,33 +2,23 @@
 
 Notable user-facing changes for `fiedle400` (beta `0.x`). Protocol details live in [docs/PROTOCOL.md](docs/PROTOCOL.md) and release gates in [docs/RELEASE_PLAN.md](docs/RELEASE_PLAN.md).
 
-## 0.6.8 (2026-12-25)
-
-### Fixed
-- Invoked `showSaveFilePicker()` synchronously before DOM serialization in the HTML viewer so browsers preserve the user-gesture activation window when saving edited HTML or reports.
-- Preserved `_<N>` collision counters when deriving `_edited` and `_report` filenames in the HTML viewer.
-- Printed a `Loading fiedle400...` notice in owned Windows console windows before hiding them on GUI launch.
-- Installed minimal X11 libraries in the Ubuntu 22.04 CI headless `tkinter` smoke test.
-
-## 0.6.7 (2026-12-25)
-
-### Fixed
-- Hid owned Windows console windows (`ShowWindow(SW_HIDE)`) and redirected detached `stdio` streams in GUI mode, fixing `WinError 6` (invalid handle) during session downloads.
-
-## 0.6.6 (2026-12-25)
-
-### Changed
-- Enlarged the built-in Linux Tk file chooser (`TkFDialog`) to `860x560` (clamped to screen margins) on first map.
-
-## 0.6.5 (2026-12-25)
+## 0.6.9 (2026-12-25)
 
 ### Added
 - Configurable default desaturation and pulse-rate event-detection parameters via `fiedle400 config` and the desktop wizard **Event defaults** modal with a 4-row footer (`P151`).
 - Interactive HTML viewer **Exclude** area selection with live metrics/event recalculation and `#spo2-state.excluded_ranges` persistence across saved HTML files (`P023`).
-- 10-hour synthetic `.SpO2` validation generator (`scripts/generate_spo2_assistant_check.py`) and optional `G15` release gate confirming 19/19 exact match against Windows `SpO2 Assistant` (`P152`/`P153`).
+- 10-hour synthetic `.SpO2` validation generator (`scripts/make_spo2_assistant_check.py`) and optional `G15` release gate confirming 19/19 exact match against Windows `SpO2 Assistant` (`P152`/`P153`).
 
 ### Changed
+- Enlarged the built-in Linux Tk file chooser (`TkFDialog`) to `860x560` (clamped to screen margins) on first map.
+- Printed a `Loading fiedle400...` notice in owned Windows console windows before hiding them on GUI launch.
 - Updated `README.md` and `docs/WIZARD_UI.md` (including rendered **Event defaults** dialog screenshot) to reflect current features and configuration options.
+
+### Fixed
+- Hid owned Windows console windows (`ShowWindow(SW_HIDE)`) and redirected detached `stdio` streams in GUI mode, fixing `WinError 6` (invalid handle) during session downloads.
+- Invoked `showSaveFilePicker()` synchronously before DOM serialization in the HTML viewer so browsers preserve the user-gesture activation window when saving edited HTML or reports.
+- Derived `_edited` and `_report` filenames directly from the opened HTML file stem (preserving exact timestamps, `_<N>` collision counters, and custom filenames while updating the prefix when **ID** is edited).
+- Installed minimal X11 libraries in the Ubuntu 22.04 CI headless `tkinter` smoke test.
 
 ## 0.6.4 (2026-12-25)
 
