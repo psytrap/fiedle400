@@ -223,9 +223,13 @@ jobs:
           mkdir unpacked
           tar -C unpacked -xzf artifact/fiedle400-linux-x64.tar.gz
           cd unpacked
+          # Bare server Ubuntu 22.04 (no Python, no X11): CLI subcommands must run cleanly.
           ./fiedle400 --version
           ./fiedle400 --help > /dev/null
           ./fiedle400 config > /dev/null
+          # Minimal X11 client libs (present on any desktop Ubuntu 22.04, still no Python/Tk)
+          # so bundled _tkinter/libtk can load and report missing DISPLAY cleanly.
+          apt-get update -qq && apt-get install -y -qq --no-install-recommends libx11-6 libxss1 libxft2 > /dev/null
           set +e
           gui_out=$(DISPLAY= ./fiedle400 2>&1)
           gui_rc=$?
