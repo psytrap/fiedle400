@@ -5,15 +5,22 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      windows_only:
+        description: 'Build only the Windows binary and installer (skip tests/Linux/macOS for fast E2E testing)'
+        type: boolean
+        default: false
 
 jobs:
   test:
     name: Test
+    if: ${{ !inputs.windows_only }}
     uses: ./.github/workflows/tests.yml
 
   build:
     name: Build ${{ matrix.os }} (${{ matrix.arch }})
     needs: test
+    if: ${{ !cancelled() && (needs.test.result == 'success' || (inputs.windows_only && needs.test.result == 'skipped' && matrix.os == 'windows')) }}
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
@@ -153,6 +160,7 @@ jobs:
     # that the steps the README gives a Mac user make it run.
     name: macOS Quarantine Check
     needs: build
+    if: ${{ !inputs.windows_only }}
     runs-on: macos-latest
     steps:
       - name: Checkout Code
@@ -206,6 +214,7 @@ jobs:
     # psytrap 2026-11-02) in a clean system: no Python, no build tools, nothing but the image.
     name: Linux Binary on Ubuntu 22.04
     needs: build
+    if: ${{ !inputs.windows_only }}
     runs-on: ubuntu-latest
     container: ubuntu:22.04
     steps:
