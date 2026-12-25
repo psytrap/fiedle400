@@ -182,6 +182,51 @@ class TestViewerConfigurableEventParameters(unittest.TestCase):
         for input_id in ("dropPercent", "minimumTime", "criteriaLevel"):
             self.assertNotRegex(self.html, rf'id="{input_id}"[^>]*value=')
 
+    def test_custom_event_parameters_compute_events_and_seed_analysis_and_state(self):
+        # A 3% SpO2 fall over 10 s (97 -> 94) and a 5 bpm pulse fall over 10 s (80 -> 75):
+        # neither triggers at factory defaults (4% / 6 bpm), both trigger at custom (3% / 5 bpm).
+        spo2 = [97] * 20 + [96, 96, 96, 95, 95, 95, 94, 94, 94, 94] + [97] * 20
+        heart_rate = [80] * 20 + [79, 79, 78, 78, 77, 77, 76, 76, 75, 75] + [80] * 20
+        records = [
+            {"timestamp": f"2026-10-20T22:00:{i:02d}", "spo2": s_value, "heart_rate": hr_value, "flags": "ok"}
+            for i, (s_value, hr_value) in enumerate(zip(spo2, heart_rate, strict=True))
+        ]
+        custom = {
+            "desat_drop": 3,
+            "desat_min_time": 10,
+            "desat_criteria": 95,
+            "pulse_drop": 5,
+            "pulse_min_time": 8,
+        }
+
+        default_html = spo2_viewer.build_viewer_html(records)
+        custom_html = spo2_viewer.build_viewer_html(records, event_parameters=custom)
+
+        def extract_json(page, script_id):
+            tag = f'<script id="{script_id}" type="application/json">'
+            start = page.index(tag) + len(tag)
+            return json.loads(page[start:page.index("</script>", start)])
+
+        default_analysis = extract_json(default_html, "spo2-events")
+        self.assertEqual(default_analysis["summary"]["total_event"], 0)
+        self.assertEqual(default_analysis["pulse"]["summary"]["total_event"], 0)
+
+        custom_analysis = extract_json(custom_html, "spo2-events")
+        custom_state = extract_json(custom_html, "spo2-state")
+        self.assertEqual(custom_analysis["summary"]["total_event"], 1)
+        self.assertEqual(custom_analysis["summary"]["events_below_criteria"], 1)
+        self.assertEqual(custom_analysis["pulse"]["summary"]["total_event"], 1)
+        self.assertEqual(
+            custom_analysis["parameters"],
+            {"drop": 3, "min_time": 10, "max_time": 180, "criteria": 95},
+        )
+        self.assertEqual(
+            custom_analysis["pulse"]["parameters"],
+            {"drop": 5, "min_time": 8, "max_time": 180},
+        )
+        self.assertEqual(custom_state["parameters"], custom_analysis["parameters"])
+        self.assertEqual(custom_state["pulse_parameters"], custom_analysis["pulse"]["parameters"])
+
 
 class TestViewerPulseRateEvents(unittest.TestCase):
     """T-030: the pulse-rate event parameters are live inputs, pre-filled from desaturation.py,

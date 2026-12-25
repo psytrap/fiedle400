@@ -15,6 +15,7 @@ UI specification for the tkinter wizard (`P127`; feeds `scripts/wizard_gui_mocku
 | **Download recordings** | Background download with single overall progress bar and current/total recording and record counts, safe cancellation (saving completed recordings), and warning / probe-out alert display |
 | **Open HTML in browser** | Optional checkbox on `Download completed` (when saved as `.html`) and `Conversion completed` dialogs, unchecked by default |
 | **Convert SpO2 file to HTML** | Pick an existing `.spo2` recording on disk, choose destination via Save As dialog, and write a standalone `.html` viewer page |
+| **Event defaults (`P151`)** | Configure and persist default desaturation-event (`drop`, `min_time`, `criteria`) and pulse-rate-event (`drop`, `min_time`) parameters applied to new HTML exports |
 | **Erase device memory** | Delete all recordings on `PO-400` (disabled on `PO-250`/`PO-300`) via simple `Yes`/`No` confirmation noting that only all recordings can be deleted at once, plus post-delete verification re-check |
 | **CLI-only diagnostics** | Hardware backend checks (`selftest`) — excluded from GUI |
 
@@ -42,7 +43,8 @@ UI specification for the tkinter wizard (`P127`; feeds `scripts/wizard_gui_mocku
 | |     (When empty: "No recorded sessions found in device memory.")             | |
 | +------------------------------------------------------------------------------+ |
 | [Download selected]                                                              |
-| [Delete recordings] [Set device time] [Set ID] [Convert SpO2 file to HTML]       |
+| [Delete recordings] [Set device time] [Set ID]                                   |
+| [Convert SpO2 file to HTML] [Event defaults]                                     |
 |                                                                                  |
 |                                                                   [About] [Quit] |
 +----------------------------------------------------------------------------------+
@@ -54,7 +56,7 @@ UI specification for the tkinter wizard (`P127`; feeds `scripts/wizard_gui_mocku
 - Print `"not reported by the device"` for unreported fields (including PO-400 `0xF2` clock).
 - `Recordings` table shows selection checkbox (blank header, no select-all checkbox), `#`, `Start`, and `Duration` (User #1 only — no `User` column). All recordings are checked (`☑`) by default; clicking column `#1` or pressing `Space` toggles selection.
 - On `PO-250`/`PO-300`, disable `Delete recordings` (with the `ERASE_REFUSED` note) and `Set ID` (`0x8F 0x03` is PO-400 only); when empty or 0 selected, disable `Download selected`.
-- When disconnected, disable device buttons (`Download selected`, `Delete recordings`, `Set device time`, `Set ID`); keep `Convert SpO2 file to HTML`, `About`, and `Quit` enabled.
+- When disconnected, disable device buttons (`Download selected`, `Delete recordings`, `Set device time`, `Set ID`); keep `Convert SpO2 file to HTML`, `Event defaults`, `About`, and `Quit` enabled.
 
 ### 2.2 Save Recordings
 
@@ -204,3 +206,27 @@ Uses the native/Tk `Save As` dialog (`tkinter.filedialog.asksaveasfilename`), op
 
 - Opens a modal `tk.Toplevel` (`About fiedle400`) showing `fiedle400 v<__version__>` and a clickable blue underlined `github.com/psytrap/fiedle400` link (`webbrowser.open("https://github.com/psytrap/fiedle400")`).
 - Closes on `OK`, `Enter`, `Esc`, or window close; any background hotplug scan that completes while the modal is open is deferred and applied on close.
+
+### 2.10 Event Defaults
+
+```text
++-------------------------------------------------------------------+
+| Event defaults                                                    |
+| +- Desaturation event ------------------------------------------+ |
+| | Fall of at least (1–20 %):                            [   4 ] | |
+| | Minimum duration (1–180 s; max 180 s fixed):          [  10 ] | |
+| | Severe if under (1–99 %):                             [  88 ] | |
+| +---------------------------------------------------------------+ |
+| +- Pulse-rate event --------------------------------------------+ |
+| | Fall of at least (2–20 bpm):                          [   6 ] | |
+| | Minimum duration (1–180 s; max 180 s fixed):          [   8 ] | |
+| +---------------------------------------------------------------+ |
+| [Reset defaults]                                [Save]   [Cancel] |
++-------------------------------------------------------------------+
+```
+
+- Always enabled on `2.1` (even when disconnected), since defaults are stored locally in `config.json`.
+- Opens a modal `tk.Toplevel` (`Event defaults`) pre-filled with the active saved parameters (`config.get_event_parameters()`).
+- **`Reset defaults`** populates all five inputs with factory defaults (`4%`, `10 s`, `88%`, `6 bpm`, `8 s`) so the user can review them before clicking **`Save`**.
+- **`Save`** validates all five fields as integers within their allowed bounds (showing `messagebox.showerror` without closing on invalid input), persists them via `config.set_event_parameters(...)`, and closes the dialog; newly exported HTML reports (from `Download selected` or `Convert SpO2 file to HTML`) are computed and seeded with these defaults.
+- **`Cancel`**, `Esc`, or window close discards unsaved edits; any background hotplug scan completing while the modal is open is deferred and applied on close.

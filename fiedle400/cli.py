@@ -25,6 +25,7 @@ from fiedle400 import (
     __version__,
     browser,
     config,
+    desaturation,
     device_helpers,
     export,
     protocol,
@@ -129,6 +130,18 @@ def _resolve_recording_file(filepath: str | None) -> str | None:
     return resolved
 
 
+def _print_event_defaults(event_parameters: dict[str, int]) -> None:
+    print(
+        f"Desaturation  : drop >= {event_parameters['desat_drop']}%, "
+        f"min {event_parameters['desat_min_time']}-{desaturation.MAX_TIME} s, "
+        f"severe < {event_parameters['desat_criteria']}%"
+    )
+    print(
+        f"Pulse-rate    : drop >= {event_parameters['pulse_drop']} bpm, "
+        f"min {event_parameters['pulse_min_time']}-{desaturation.MAX_TIME} s"
+    )
+
+
 def command_config(args) -> int:
     """Handler for 'config': show or change stored settings."""
     changed = False
@@ -154,6 +167,38 @@ def command_config(args) -> int:
         print(f"   Saved in {saved}")
         changed = True
 
+    reset_event_defaults = bool(getattr(args, "reset_event_defaults", False))
+    event_overrides = {
+        "desat_drop": getattr(args, "desat_drop", None),
+        "desat_min_time": getattr(args, "desat_min_time", None),
+        "desat_criteria": getattr(args, "desat_criteria", None),
+        "pulse_drop": getattr(args, "pulse_drop", None),
+        "pulse_min_time": getattr(args, "pulse_min_time", None),
+    }
+    has_event_overrides = any(value is not None for value in event_overrides.values())
+
+    if reset_event_defaults:
+        try:
+            reset_values = config.reset_event_parameters()
+        except OSError as error:
+            print(f"❌ {error}")
+            return 1
+        if not has_event_overrides:
+            print("✅ Event defaults reset to factory values.")
+            _print_event_defaults(reset_values)
+        changed = True
+
+    if has_event_overrides:
+        try:
+            updated_events = config.set_event_parameters(**event_overrides)
+        except (ValueError, OSError) as error:
+            print(f"❌ {error}")
+            return 1
+        print("✅ Event defaults updated:")
+        _print_event_defaults(updated_events)
+        print(f"   Saved in {config.config_path()}")
+        changed = True
+
     if changed:
         return 0
 
@@ -164,6 +209,7 @@ def command_config(args) -> int:
     else:
         print(f"Working dir   : (not set; would offer {config.default_workdir()})")
     print(f"Device ID     : {config.get_device_id()}")
+    _print_event_defaults(config.get_event_parameters())
     return 0
 
 
@@ -179,7 +225,12 @@ def command_view(args) -> int:
         print(f"❌ Cannot read {filepath}: {error}")
         return 1
     print(f"Opening {len(records):,} records of {filepath} in the viewer...")
-    browser.open_spo2_viewer(records, filepath, device_id=config.get_device_id())
+    browser.open_spo2_viewer(
+        records,
+        filepath,
+        device_id=config.get_device_id(),
+        event_parameters=config.get_event_parameters(),
+    )
     return 0
 
 
@@ -196,7 +247,11 @@ def command_convert(args) -> int:
         print(f"❌ Cannot read {filepath}: {error}")
         return 1
     html_path = os.path.abspath(args.output or os.path.splitext(filepath)[0] + ".html")
-    page = spo2_viewer.build_viewer_html(records, device_id=config.get_device_id())
+    page = spo2_viewer.build_viewer_html(
+        records,
+        device_id=config.get_device_id(),
+        event_parameters=config.get_event_parameters(),
+    )
     try:
         with open(html_path, "w", encoding="utf-8") as html_file:
             html_file.write(page)
@@ -282,6 +337,7 @@ def command_download(args) -> int:
         output_filename=target_path,
         format=export_format,
         device_id=device_id,
+        event_parameters=config.get_event_parameters(),
     )
     print(f"✅ Saved all session recordings to: {saved_path}")
     alert = device_helpers.probe_out_alert(total_records) if getattr(engine, "protocol", None) != "cms50f37" else None
@@ -675,6 +731,41 @@ def main(argv: list[str] | None = None):
     parser_config = subparsers.add_parser("config", help="Show or change stored settings (e.g. where recordings are saved).")
     parser_config.add_argument("--workdir", help="Set the directory new recordings are saved in.")
     parser_config.add_argument("--device-id", dest="device_id", default=None, help="Set the fallback Device ID for offline view/convert (empty string resets to 'user').")
+    parser_config.add_argument(
+        "--desat-drop",
+        type=int,
+        default=None,
+        help=f"Default desaturation fall in %% ({config.DESAT_DROP_MIN}-{config.DESAT_DROP_MAX}).",
+    )
+    parser_config.add_argument(
+        "--desat-min-time",
+        type=int,
+        default=None,
+        help=f"Default desaturation minimum duration in s ({config.DESAT_MIN_TIME_MIN}-{config.DESAT_MIN_TIME_MAX}).",
+    )
+    parser_config.add_argument(
+        "--desat-criteria",
+        type=int,
+        default=None,
+        help=f"Default severe desaturation threshold in %% ({config.DESAT_CRITERIA_MIN}-{config.DESAT_CRITERIA_MAX}).",
+    )
+    parser_config.add_argument(
+        "--pulse-drop",
+        type=int,
+        default=None,
+        help=f"Default pulse-rate fall in bpm ({config.PULSE_DROP_MIN}-{config.PULSE_DROP_MAX}).",
+    )
+    parser_config.add_argument(
+        "--pulse-min-time",
+        type=int,
+        default=None,
+        help=f"Default pulse-rate minimum duration in s ({config.PULSE_MIN_TIME_MIN}-{config.PULSE_MIN_TIME_MAX}).",
+    )
+    parser_config.add_argument(
+        "--reset-event-defaults",
+        action="store_true",
+        help="Reset event-detection defaults to factory values.",
+    )
     parser_config.set_defaults(func=command_config)
 
     parser_view = subparsers.add_parser("view", help="Open a temporary HTML viewer for a recording on disk (.spo2, .csv, or .json).")

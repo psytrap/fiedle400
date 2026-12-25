@@ -7,7 +7,6 @@
 ## Roadmap
 - **HTML viewer features:**
   - `P023` — Viewer area-exclusion selection
-  - `P151` — Configure default event-detection parameters
 - **Release:**
   - `P154` — Ship GitHub Release after `P023`, `P151`, and `P153` complete
 - **Docs & agent hygiene:**
@@ -31,7 +30,6 @@
 | [P102](P102-po300-owner-test-run.md) | The PO-300 owner (psytrap) runs fiedle400 on their device |
 | [P108](P108-po300-bluetooth-support.md) | PO-300 Bluetooth support |
 | [P119](P119-hardware-emulator-bluetooth-hid.md) | Hardware emulator over Bluetooth and over USB HID |
-| [P151](P151-configure-default-event-parameters.md) | Configure default event-detection parameters |
 | [P154](P154-ship-github-release.md) | Ship GitHub Release after `P023`, `P151`, and `P153` complete |
 | [P155](P155-cleanup-agents-rules.md) | Clean up `.agents/rules/` (remove obsolete rules, deduplicate review rubric) |
 | `P156` | *(next ID)* |

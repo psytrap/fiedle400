@@ -162,10 +162,19 @@ def viewer_temporary_directory(saved_path: str) -> str:
     return directory or os.getcwd()
 
 
-def open_spo2_viewer(records: list, saved_path: str, device_id: str | None = None) -> None:
+def open_spo2_viewer(
+    records: list,
+    saved_path: str,
+    device_id: str | None = None,
+    event_parameters: dict[str, int] | None = None,
+) -> None:
     """Build a temporary HTML viewer page for `records`, open it, and delete it afterward."""
     from fiedle400.viewer import spo2_viewer
-    html = spo2_viewer.build_viewer_html(records, device_id=device_id)
+    html = spo2_viewer.build_viewer_html(
+        records,
+        device_id=device_id,
+        event_parameters=event_parameters,
+    )
     viewer_directory = viewer_temporary_directory(saved_path)
     os.makedirs(viewer_directory, exist_ok=True)
     temporary_file_descriptor, temporary_path = tempfile.mkstemp(suffix=".html", dir=viewer_directory)

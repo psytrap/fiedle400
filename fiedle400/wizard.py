@@ -300,6 +300,18 @@ class WizardController:
         """Return the active device's ID when connected, falling back to config."""
         return self.current_device_id or config.get_device_id()
 
+    def get_event_parameters(self) -> dict[str, int]:
+        """Return the configured default event-detection parameters."""
+        return config.get_event_parameters()
+
+    def set_event_parameters(self, **overrides: int | None) -> dict[str, int]:
+        """Validate and persist default event-detection parameters."""
+        return config.set_event_parameters(**overrides)
+
+    def reset_event_parameters(self) -> dict[str, int]:
+        """Reset default event-detection parameters to factory values."""
+        return config.reset_event_parameters()
+
     def set_device_id(self, device_id: str) -> tuple[bool, str, str]:
         """Validate and write the 7-character Device ID directly to the connected PO-400.
 
@@ -380,6 +392,7 @@ class WizardController:
             records,
             output_filename=target_path,
             device_id=self.get_device_id(),
+            event_parameters=self.get_event_parameters(),
         )
 
     @staticmethod
@@ -620,7 +633,11 @@ class WizardController:
     def convert_spo2_to_html(self, source_path: str, target_path: str) -> str:
         """Load an on-disk recording file and write a standalone HTML viewer report."""
         _start_time, records = recording.load_session_file(source_path)
-        html_content = spo2_viewer.build_viewer_html(records, device_id=self.get_device_id())
+        html_content = spo2_viewer.build_viewer_html(
+            records,
+            device_id=self.get_device_id(),
+            event_parameters=self.get_event_parameters(),
+        )
         output_path = os.path.abspath(target_path)
         with open(output_path, "w", encoding="utf-8") as html_file:
             html_file.write(html_content)

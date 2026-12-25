@@ -79,6 +79,7 @@ class TestWizardGui(unittest.TestCase):
                 if thread is not None and thread.is_alive():
                     thread.join(timeout=2.0)
             self._app.open_browser_var = None
+            self._app.event_defaults_vars = {}
         if self.root is not None:
             try:
                 self.root.update_idletasks()
@@ -136,6 +137,7 @@ class TestWizardGui(unittest.TestCase):
         self.assertIsNotNone(app.scan_button)
         self.assertEqual(str(app.download_button.cget("state")), "disabled")
         self.assertEqual(str(app.convert_button.cget("state")), "normal")
+        self.assertEqual(str(app.event_defaults_button.cget("state")), "normal")
         app.scan_button.invoke()
         self.assertTrue(self._wait_until(lambda: app.state.connected))
 
@@ -362,6 +364,84 @@ class TestWizardGui(unittest.TestCase):
         app._close_about_dialog()
         self.assertIsNone(app.about_dialog)
         self.assertTrue(app.state.connected)
+
+    def test_event_defaults_dialog_validates_resets_saves_and_defers_hotplug_scan(self):
+        attempts = {"count": 0}
+
+        def device_factory(**_kwargs):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                return FakeDevice(connect_error=RuntimeError("offline"))
+            return FakeDevice()
+
+        shown_errors = []
+        controller = wizard.WizardController(
+            device_factory=device_factory,
+            engine_factory=lambda device, background_reader=True: FakeEngine(device),
+            snapshot_function=lambda _backend: (),
+        )
+        app = wizard_gui.WizardApp(
+            self.root,
+            controller,
+            enable_polling=False,
+            show_error=lambda title, message, **_kwargs: shown_errors.append((title, message)),
+        )
+        self._app = app
+        self.assertFalse(app.state.connected)
+        self.assertEqual(str(app.event_defaults_button.cget("state")), "normal")
+
+        app.event_defaults_button.invoke()
+        self.assertIsNotNone(app.event_defaults_dialog)
+        self.assertEqual(app.event_defaults_vars["desat_drop"].get(), "4")
+        self.assertEqual(app.event_defaults_vars["pulse_min_time"].get(), "8")
+
+        # Non-integer and out-of-range inputs are rejected without closing the modal.
+        app.event_defaults_vars["desat_drop"].set("abc")
+        app._save_event_defaults()
+        self.assertIsNotNone(app.event_defaults_dialog)
+        self.assertEqual(len(shown_errors), 1)
+
+        app.event_defaults_vars["desat_drop"].set("25")
+        app._save_event_defaults()
+        self.assertIsNotNone(app.event_defaults_dialog)
+        self.assertEqual(len(shown_errors), 2)
+
+        # Hotplug scan completing while modal is open is deferred until close.
+        app.refresh_device(blocking=False)
+        self.assertTrue(self._wait_until(lambda: not app._scanning))
+        self.assertFalse(app.state.connected)
+
+        # Saving valid values persists them, closes the modal, and applies the pending scan.
+        app.event_defaults_vars["desat_drop"].set("3")
+        app.event_defaults_vars["desat_min_time"].set("12")
+        app.event_defaults_vars["desat_criteria"].set("90")
+        app.event_defaults_vars["pulse_drop"].set("8")
+        app.event_defaults_vars["pulse_min_time"].set("15")
+        app._save_event_defaults()
+        self.assertIsNone(app.event_defaults_dialog)
+        self.assertTrue(app.state.connected)
+        self.assertEqual(
+            config.get_event_parameters(),
+            {
+                "desat_drop": 3,
+                "desat_min_time": 12,
+                "desat_criteria": 90,
+                "pulse_drop": 8,
+                "pulse_min_time": 15,
+            },
+        )
+
+        # Re-opening shows saved values; Reset defaults restores factory values in the fields.
+        app.open_event_defaults_dialog()
+        self.assertEqual(app.event_defaults_vars["desat_drop"].get(), "3")
+        app._reset_event_defaults_fields()
+        self.assertEqual(app.event_defaults_vars["desat_drop"].get(), "4")
+        self.assertEqual(app.event_defaults_vars["desat_min_time"].get(), "10")
+        self.assertEqual(app.event_defaults_vars["desat_criteria"].get(), "88")
+        self.assertEqual(app.event_defaults_vars["pulse_drop"].get(), "6")
+        self.assertEqual(app.event_defaults_vars["pulse_min_time"].get(), "8")
+        app._save_event_defaults()
+        self.assertEqual(config.get_event_parameters(), config.DEFAULT_EVENT_PARAMETERS)
 
 
 if __name__ == "__main__":

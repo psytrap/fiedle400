@@ -407,6 +407,7 @@ def export_records(
     format: str = "spo2",
     output_directory: str | None = None,
     device_id: str | None = None,
+    event_parameters: dict[str, int] | None = None,
 ) -> str:
     """Save extracted records into the requested file format (.html, .spo2, .csv, or .json).
 
@@ -417,6 +418,7 @@ def export_records(
         output_directory: Directory for the generated name. Ignored when output_filename is given;
             omitted means the current directory, preserving the plain-CLI behaviour.
         device_id: Optional Device ID label to embed in HTML viewer output and default filenames.
+        event_parameters: Optional event-detection parameters to embed in HTML viewer output.
 
     Returns:
         str: Absolute path of the saved output file.
@@ -447,10 +449,11 @@ def export_records(
     if clean_format == "html":
         # spo2_viewer imports this module, so import lazily here.
         from fiedle400.viewer import spo2_viewer
-        if device_id is not None:
-            content = spo2_viewer.build_viewer_html(records, device_id=device_id).encode("utf-8")
-        else:
-            content = spo2_viewer.build_viewer_html(records).encode("utf-8")
+        content = spo2_viewer.build_viewer_html(
+            records,
+            device_id=device_id,
+            event_parameters=event_parameters,
+        ).encode("utf-8")
     elif clean_format == "spo2":
         content = build_spo2_binary(records)
     elif clean_format == "csv":

@@ -24,6 +24,10 @@ FIEDLE400_* ones are unset.
 import json
 import os
 import sys
+from collections.abc import Mapping
+from typing import Any
+
+from . import desaturation
 
 APP_NAME = "fiedle400"
 LEGACY_APP_NAME = "po400"
@@ -35,6 +39,45 @@ WORKDIR_ENVIRONMENT = "FIEDLE400_WORKDIR"
 DEVICE_ID_KEY = "device_id"
 LEGACY_USERNAME_KEY = "username"
 DEFAULT_DEVICE_ID = "user"
+EVENT_PARAMETERS_KEY = "event_parameters"
+
+DESAT_DROP_MIN = 1
+DESAT_DROP_MAX = 20
+DESAT_MIN_TIME_MIN = 1
+DESAT_MIN_TIME_MAX = desaturation.MAX_TIME
+DESAT_CRITERIA_MIN = 1
+DESAT_CRITERIA_MAX = 99
+PULSE_DROP_MIN = 2
+PULSE_DROP_MAX = 20
+PULSE_MIN_TIME_MIN = 1
+PULSE_MIN_TIME_MAX = desaturation.MAX_TIME
+
+EVENT_PARAMETER_SPECS: dict[str, tuple[int, int, int, str]] = {
+    "desat_drop": (desaturation.DROP, DESAT_DROP_MIN, DESAT_DROP_MAX, "Desaturation drop (%)"),
+    "desat_min_time": (
+        desaturation.MIN_TIME,
+        DESAT_MIN_TIME_MIN,
+        DESAT_MIN_TIME_MAX,
+        "Desaturation minimum duration (s)",
+    ),
+    "desat_criteria": (
+        desaturation.CRITERIA,
+        DESAT_CRITERIA_MIN,
+        DESAT_CRITERIA_MAX,
+        "Desaturation severe threshold (%)",
+    ),
+    "pulse_drop": (desaturation.PULSE_DROP, PULSE_DROP_MIN, PULSE_DROP_MAX, "Pulse-rate drop (bpm)"),
+    "pulse_min_time": (
+        desaturation.PULSE_MIN_TIME,
+        PULSE_MIN_TIME_MIN,
+        PULSE_MIN_TIME_MAX,
+        "Pulse-rate minimum duration (s)",
+    ),
+}
+
+DEFAULT_EVENT_PARAMETERS: dict[str, int] = {
+    key: spec[0] for key, spec in EVENT_PARAMETER_SPECS.items()
+}
 
 
 class WorkdirError(ValueError):
@@ -171,6 +214,72 @@ def set_device_id(device_id: str | None) -> str | None:
     data[DEVICE_ID_KEY] = (device_id or "").strip() or DEFAULT_DEVICE_ID
     data.pop(LEGACY_USERNAME_KEY, None)
     return save_config(data)
+
+
+def validate_event_parameters(parameters: Mapping[str, Any]) -> dict[str, int]:
+    """Validate event-detection parameters against viewer/detector bounds.
+
+    Missing or None fields fall back to factory defaults (`DEFAULT_EVENT_PARAMETERS`).
+    Raises ValueError on unknown keys, non-integers, or out-of-range values.
+    """
+    unknown_keys = [key for key in parameters if key not in EVENT_PARAMETER_SPECS]
+    if unknown_keys:
+        raise ValueError(f"Unknown event parameter(s): {', '.join(sorted(unknown_keys))}.")
+
+    validated: dict[str, int] = {}
+    for key, (default_value, minimum, maximum, label) in EVENT_PARAMETER_SPECS.items():
+        raw_value = parameters.get(key)
+        if raw_value is None:
+            validated[key] = default_value
+            continue
+        if not isinstance(raw_value, int) or isinstance(raw_value, bool):
+            raise ValueError(f"{label} must be an integer between {minimum} and {maximum}.")
+        if not (minimum <= raw_value <= maximum):
+            raise ValueError(f"{label} must be between {minimum} and {maximum} (got {raw_value}).")
+        validated[key] = raw_value
+    return validated
+
+
+def get_event_parameters() -> dict[str, int]:
+    """Return configured default event-detection parameters, with per-field fallback to factory defaults."""
+    stored = load_config().get(EVENT_PARAMETERS_KEY)
+    resolved = dict(DEFAULT_EVENT_PARAMETERS)
+    if not isinstance(stored, dict):
+        return resolved
+    for key, (_default_value, minimum, maximum, _label) in EVENT_PARAMETER_SPECS.items():
+        raw_value = stored.get(key)
+        if isinstance(raw_value, int) and not isinstance(raw_value, bool) and minimum <= raw_value <= maximum:
+            resolved[key] = raw_value
+    return resolved
+
+
+def set_event_parameters(**overrides: int | None) -> dict[str, int]:
+    """Merge validated event-parameter overrides with saved values and persist to config.json."""
+    unknown_keys = [key for key in overrides if key not in EVENT_PARAMETER_SPECS]
+    if unknown_keys:
+        raise ValueError(f"Unknown event parameter(s): {', '.join(sorted(unknown_keys))}.")
+
+    merged: dict[str, Any] = dict(get_event_parameters())
+    for key, value in overrides.items():
+        if value is not None:
+            merged[key] = value
+    validated = validate_event_parameters(merged)
+
+    data = load_config()
+    data[EVENT_PARAMETERS_KEY] = dict(validated)
+    if save_config(data) is None:
+        raise OSError(f"Could not write the settings file at {config_path()}")
+    return validated
+
+
+def reset_event_parameters() -> dict[str, int]:
+    """Remove saved event-parameter overrides from config.json and return factory defaults."""
+    data = load_config()
+    if EVENT_PARAMETERS_KEY in data:
+        data.pop(EVENT_PARAMETERS_KEY, None)
+        if save_config(data) is None:
+            raise OSError(f"Could not write the settings file at {config_path()}")
+    return dict(DEFAULT_EVENT_PARAMETERS)
 
 
 def ensure_usable_directory(path: str) -> str | None:

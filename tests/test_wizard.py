@@ -8,6 +8,7 @@ import tempfile
 import threading
 import unittest
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -626,17 +627,58 @@ class TestWizardController(WizardControllerTestBase):
         self.assertIn("00:00:00", html_content)
         self.assertIn("00:00:01", html_content)
 
+    def test_event_parameters_apply_to_download_and_convert_html(self):
+        from fiedle400 import export
+
+        controller = wizard.WizardController(
+            device_factory=lambda **_kwargs: FakeDevice(),
+            engine_factory=lambda device, background_reader=True: FakeEngine(device),
+            snapshot_function=lambda _backend: (),
+        )
+        updated = controller.set_event_parameters(
+            desat_drop=3,
+            desat_min_time=12,
+            desat_criteria=90,
+            pulse_drop=7,
+            pulse_min_time=11,
+        )
+        self.assertEqual(controller.get_event_parameters(), updated)
+
+        download_html = os.path.join(self.temp_dir.name, "download_custom.html")
+        outcome = controller.download_sessions(_make_sessions(), download_html)
+        self.assertTrue(outcome.ok)
+        with open(download_html, encoding="utf-8") as handle:
+            downloaded_content = handle.read()
+        self.assertIn('"drop": 3, "min_time": 12, "max_time": 180, "criteria": 90', downloaded_content)
+        self.assertIn('"drop": 7, "min_time": 11, "max_time": 180', downloaded_content)
+
+        spo2_path = os.path.join(self.temp_dir.name, "convert_custom.spo2")
+        converted_html = os.path.join(self.temp_dir.name, "convert_custom.html")
+        export.export_records(
+            [{"timestamp": "2026-10-18T22:41:07", "spo2": 97, "heart_rate": 65, "flags": "ok"}],
+            output_filename=spo2_path,
+            format="spo2",
+        )
+        controller.convert_spo2_to_html(spo2_path, converted_html)
+        with open(converted_html, encoding="utf-8") as handle:
+            converted_content = handle.read()
+        self.assertIn('"drop": 3, "min_time": 12, "max_time": 180, "criteria": 90', converted_content)
+        self.assertIn('"drop": 7, "min_time": 11, "max_time": 180', converted_content)
+
+        reset_values = controller.reset_event_parameters()
+        self.assertEqual(reset_values, config.DEFAULT_EVENT_PARAMETERS)
+
 
 class TestCliConfigDeviceId(WizardControllerTestBase):
     def test_config_command_sets_and_shows_device_id(self):
-        args_set = mock.MagicMock(workdir=None, device_id="Alice")
+        args_set = SimpleNamespace(workdir=None, device_id="Alice")
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             exit_code = cli.command_config(args_set)
         self.assertEqual(exit_code, 0)
         self.assertEqual(config.get_device_id(), "Alice")
 
-        args_show = mock.MagicMock(workdir=None, device_id=None)
+        args_show = SimpleNamespace(workdir=None, device_id=None)
         output_show = io.StringIO()
         with contextlib.redirect_stdout(output_show):
             exit_code_show = cli.command_config(args_show)

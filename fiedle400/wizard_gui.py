@@ -12,7 +12,7 @@ import webbrowser
 from collections.abc import Callable
 from typing import Any
 
-from fiedle400 import __version__, console, protocol
+from fiedle400 import __version__, config, console, desaturation, protocol
 from fiedle400.wizard import (
     STATUS_NOT_DETECTED,
     DeviceState,
@@ -142,6 +142,8 @@ class WizardApp:
         self.open_url = open_url or webbrowser.open
         self.about_dialog: Any = None
         self.about_link_button: Any = None
+        self.event_defaults_dialog: Any = None
+        self.event_defaults_vars: dict[str, Any] = {}
 
         self.state = DeviceState(connected=False, status_text="Scanning…", device_id=self.controller.get_device_id())
         self.body: Any = None
@@ -152,6 +154,7 @@ class WizardApp:
         self.set_time_button: Any = None
         self.set_id_button: Any = None
         self.convert_button: Any = None
+        self.event_defaults_button: Any = None
         self.scan_button: Any = None
         self.progress_bar: Any = None
         self.completed_dialog: Any = None
@@ -203,6 +206,7 @@ class WizardApp:
         if self._cancel_event is not None:
             self._cancel_event.set()
         self.open_browser_var = None
+        self.event_defaults_vars = {}
         self.root.destroy()
 
     def _schedule_poll(self) -> None:
@@ -491,17 +495,26 @@ class WizardApp:
             command=self.open_set_id_dialog,
         )
         self.set_id_button.pack(side="left", padx=(8, 0))
+
+        row_three = ttk.Frame(footer)
+        row_three.pack(fill="x", pady=(8, 0))
         self.convert_button = ttk.Button(
-            row_two,
+            row_three,
             text="Convert SpO2 file to HTML",
             command=self.start_convert_flow,
         )
-        self.convert_button.pack(side="left", padx=(8, 0))
+        self.convert_button.pack(side="left")
+        self.event_defaults_button = ttk.Button(
+            row_three,
+            text="Event defaults",
+            command=self.open_event_defaults_dialog,
+        )
+        self.event_defaults_button.pack(side="left", padx=(8, 0))
 
-        row_three = ttk.Frame(footer)
-        row_three.pack(fill="x", pady=(18, 0))
-        ttk.Button(row_three, text="Quit", command=self._on_close).pack(side="right")
-        ttk.Button(row_three, text="About", command=self.open_about_dialog).pack(side="right", padx=(0, 8))
+        row_four = ttk.Frame(footer)
+        row_four.pack(fill="x", pady=(18, 0))
+        ttk.Button(row_four, text="Quit", command=self._on_close).pack(side="right")
+        ttk.Button(row_four, text="About", command=self.open_about_dialog).pack(side="right", padx=(0, 8))
 
     def apply_device_state(self, state: DeviceState, preserve_selection: bool = False) -> None:
         """Render the main window (2.1) for the supplied DeviceState."""
@@ -602,6 +615,7 @@ class WizardApp:
         self.set_time_button = None
         self.set_id_button = None
         self.convert_button = None
+        self.event_defaults_button = None
         self.scan_button = None
 
         ttk.Label(page, text="Downloading…", style="Heading.TLabel").pack(anchor="w", pady=(0, 12))
@@ -885,6 +899,140 @@ class WizardApp:
             warning_text="",
             on_close=lambda: self.apply_device_state(self.state, preserve_selection=True),
         )
+
+    # --- screen 2.10: event defaults -----------------------------------------------
+    def _close_event_defaults_dialog(self) -> None:
+        dialog = self.event_defaults_dialog
+        self.event_defaults_dialog = None
+        self.event_defaults_vars = {}
+        if dialog is not None:
+            dialog.destroy()
+        self._modal_open = False
+        self._apply_pending_scan_state()
+
+    def _reset_event_defaults_fields(self) -> None:
+        for key, default_value in config.DEFAULT_EVENT_PARAMETERS.items():
+            field_var = self.event_defaults_vars.get(key)
+            if field_var is not None:
+                field_var.set(str(default_value))
+
+    def _save_event_defaults(self) -> None:
+        parsed: dict[str, int] = {}
+        for key, (_default_value, minimum, maximum, label) in config.EVENT_PARAMETER_SPECS.items():
+            field_var = self.event_defaults_vars.get(key)
+            raw_text = field_var.get().strip() if field_var is not None else ""
+            try:
+                parsed[key] = int(raw_text)
+            except ValueError:
+                self._call_modal(
+                    self.show_error,
+                    "Event defaults",
+                    f"{label} must be an integer between {minimum} and {maximum}.",
+                    parent=self.event_defaults_dialog or self.root,
+                )
+                return
+
+        try:
+            self.controller.set_event_parameters(**parsed)
+        except (ValueError, OSError) as error:
+            self._call_modal(
+                self.show_error,
+                "Event defaults",
+                str(error),
+                parent=self.event_defaults_dialog or self.root,
+            )
+            return
+
+        self._close_event_defaults_dialog()
+
+    def open_event_defaults_dialog(self) -> None:
+        """Open the modal Event defaults configuration dialog."""
+        if self.event_defaults_dialog is not None:
+            self.event_defaults_dialog.lift()
+            return
+
+        ttk = self._ttk
+        self._modal_open = True
+        dialog = self._tkinter.Toplevel(self.root)
+        dialog.title("Event defaults")
+        dialog.resizable(False, False)
+        if self.root.winfo_viewable():
+            dialog.transient(self.root)
+            try:
+                dialog.grab_set()
+            except self._tkinter.TclError:
+                pass
+        self.event_defaults_dialog = dialog
+
+        current_parameters = self.controller.get_event_parameters()
+        self.event_defaults_vars = {
+            key: self._tkinter.StringVar(master=dialog, value=str(current_parameters[key]))
+            for key in config.EVENT_PARAMETER_SPECS
+        }
+
+        frame = ttk.Frame(dialog, padding=16)
+        frame.pack(fill="both", expand=True)
+
+        desat_box = ttk.LabelFrame(frame, text="Desaturation event", padding=(10, 8))
+        desat_box.pack(fill="x")
+        desat_fields = (
+            (
+                "desat_drop",
+                f"Fall of at least ({config.DESAT_DROP_MIN}–{config.DESAT_DROP_MAX} %):",
+            ),
+            (
+                "desat_min_time",
+                f"Minimum duration ({config.DESAT_MIN_TIME_MIN}–{config.DESAT_MIN_TIME_MAX} s; max {desaturation.MAX_TIME} s fixed):",
+            ),
+            (
+                "desat_criteria",
+                f"Severe if under ({config.DESAT_CRITERIA_MIN}–{config.DESAT_CRITERIA_MAX} %):",
+            ),
+        )
+        first_entry = None
+        for row_index, (key, label_text) in enumerate(desat_fields):
+            ttk.Label(desat_box, text=label_text).grid(row=row_index, column=0, sticky="w", padx=(0, 12), pady=3)
+            entry = ttk.Entry(desat_box, textvariable=self.event_defaults_vars[key], width=8, justify="right")
+            entry.grid(row=row_index, column=1, sticky="e", pady=3)
+            if first_entry is None:
+                first_entry = entry
+        desat_box.columnconfigure(0, weight=1)
+
+        pulse_box = ttk.LabelFrame(frame, text="Pulse-rate event", padding=(10, 8))
+        pulse_box.pack(fill="x", pady=(10, 0))
+        pulse_fields = (
+            (
+                "pulse_drop",
+                f"Fall of at least ({config.PULSE_DROP_MIN}–{config.PULSE_DROP_MAX} bpm):",
+            ),
+            (
+                "pulse_min_time",
+                f"Minimum duration ({config.PULSE_MIN_TIME_MIN}–{config.PULSE_MIN_TIME_MAX} s; max {desaturation.MAX_TIME} s fixed):",
+            ),
+        )
+        for row_index, (key, label_text) in enumerate(pulse_fields):
+            ttk.Label(pulse_box, text=label_text).grid(row=row_index, column=0, sticky="w", padx=(0, 12), pady=3)
+            ttk.Entry(pulse_box, textvariable=self.event_defaults_vars[key], width=8, justify="right").grid(
+                row=row_index, column=1, sticky="e", pady=3
+            )
+        pulse_box.columnconfigure(0, weight=1)
+
+        button_row = ttk.Frame(frame)
+        button_row.pack(fill="x", pady=(14, 0))
+        ttk.Button(button_row, text="Reset defaults", command=self._reset_event_defaults_fields).pack(side="left")
+        ttk.Button(button_row, text="Cancel", command=self._close_event_defaults_dialog).pack(side="right")
+        ttk.Button(
+            button_row,
+            text="Save",
+            style="Accent.TButton",
+            command=self._save_event_defaults,
+        ).pack(side="right", padx=(0, 8))
+
+        if first_entry is not None:
+            first_entry.focus_set()
+        dialog.bind("<Return>", lambda _event: self._save_event_defaults())
+        dialog.bind("<Escape>", lambda _event: self._close_event_defaults_dialog())
+        dialog.protocol("WM_DELETE_WINDOW", self._close_event_defaults_dialog)
 
     # --- About & completed modal ---------------------------------------------------
     def _close_about_dialog(self) -> None:

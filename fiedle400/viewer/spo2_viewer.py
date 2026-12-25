@@ -12,7 +12,7 @@ import html
 import importlib.resources
 import json
 
-from fiedle400 import desaturation
+from fiedle400 import config, desaturation
 from fiedle400.export import pad_records
 
 
@@ -25,7 +25,7 @@ def _load_assets() -> tuple[str, str]:
     return html_template, viewer_script
 
 
-def build_viewer_html(records, device_id=None):
+def build_viewer_html(records, device_id=None, event_parameters=None):
     """Builds a self-contained HTML page with `records` injected as inline JSON.
 
     `records` is the list of dicts fiedle400's engine/export already produce
@@ -36,6 +36,8 @@ def build_viewer_html(records, device_id=None):
     contain it today, but it costs nothing to not depend on that staying true.
     When `device_id` is non-empty, it is stored in `#spo2-state` and `#spo2-events`
     and displayed in the page heading and `<title>`.
+    When `event_parameters` is provided, it overrides the factory defaults from
+    `desaturation.py` for event detection, summary calculation, and seeded UI inputs.
     """
     # One entry per elapsed second (T-022): the chart places records by list index and the
     # event detector treats neighbours as one second apart, so a pause between two stored
@@ -51,25 +53,36 @@ def build_viewer_html(records, device_id=None):
         for record in records
     ]
     data_json = json.dumps(payload).replace("<", "\\u003c")
+    resolved_parameters = (
+        config.validate_event_parameters(event_parameters)
+        if event_parameters is not None
+        else dict(config.DEFAULT_EVENT_PARAMETERS)
+    )
+    desat_drop = resolved_parameters["desat_drop"]
+    desat_min_time = resolved_parameters["desat_min_time"]
+    desat_criteria = resolved_parameters["desat_criteria"]
+    pulse_drop = resolved_parameters["pulse_drop"]
+    pulse_min_time = resolved_parameters["pulse_min_time"]
+
     spo2 = [point["spo2"] for point in payload]
-    events = desaturation.detect_events(spo2)
+    events = desaturation.detect_events(spo2, drop=desat_drop, min_time=desat_min_time)
     pulse = [point["heart_rate"] for point in payload]
-    pulse_events = desaturation.detect_pulse_events(pulse)
+    pulse_events = desaturation.detect_pulse_events(pulse, drop=pulse_drop, min_time=pulse_min_time)
     analysis = {
         "events": events,
-        "summary": desaturation.summarize(spo2, events),
+        "summary": desaturation.summarize(spo2, events, criteria=desat_criteria),
         "parameters": {
-            "drop": desaturation.DROP,
-            "min_time": desaturation.MIN_TIME,
+            "drop": desat_drop,
+            "min_time": desat_min_time,
             "max_time": desaturation.MAX_TIME,
-            "criteria": desaturation.CRITERIA,
+            "criteria": desat_criteria,
         },
         "pulse": {
             "events": pulse_events,
             "summary": desaturation.summarize_pulse(pulse, pulse_events),
             "parameters": {
-                "drop": desaturation.PULSE_DROP,
-                "min_time": desaturation.PULSE_MIN_TIME,
+                "drop": pulse_drop,
+                "min_time": pulse_min_time,
                 "max_time": desaturation.MAX_TIME,
             },
         },

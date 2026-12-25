@@ -93,6 +93,114 @@ class TestDeviceIdPersistence(ConfigTestBase):
         self.assertNotIn("username", stored)
 
 
+class TestEventParametersPersistence(ConfigTestBase):
+    def test_defaults_match_desaturation_constants(self):
+        from fiedle400 import desaturation
+
+        self.assertEqual(
+            config.get_event_parameters(),
+            {
+                "desat_drop": desaturation.DROP,
+                "desat_min_time": desaturation.MIN_TIME,
+                "desat_criteria": desaturation.CRITERIA,
+                "pulse_drop": desaturation.PULSE_DROP,
+                "pulse_min_time": desaturation.PULSE_MIN_TIME,
+            },
+        )
+
+    def test_partial_updates_merge_and_preserve_other_settings(self):
+        config.set_device_id("Alice")
+        updated = config.set_event_parameters(desat_drop=3, desat_criteria=90)
+        self.assertEqual(updated["desat_drop"], 3)
+        self.assertEqual(updated["desat_min_time"], 10)
+        self.assertEqual(updated["desat_criteria"], 90)
+        self.assertEqual(updated["pulse_drop"], 6)
+        self.assertEqual(updated["pulse_min_time"], 8)
+
+        updated_again = config.set_event_parameters(pulse_drop=8, pulse_min_time=12)
+        self.assertEqual(updated_again["desat_drop"], 3)
+        self.assertEqual(updated_again["desat_criteria"], 90)
+        self.assertEqual(updated_again["pulse_drop"], 8)
+        self.assertEqual(updated_again["pulse_min_time"], 12)
+        self.assertEqual(config.get_device_id(), "Alice")
+
+    def test_validation_enforces_bounds_types_and_known_keys(self):
+        # Boundary values are accepted
+        min_values = config.validate_event_parameters(
+            {
+                "desat_drop": config.DESAT_DROP_MIN,
+                "desat_min_time": config.DESAT_MIN_TIME_MIN,
+                "desat_criteria": config.DESAT_CRITERIA_MIN,
+                "pulse_drop": config.PULSE_DROP_MIN,
+                "pulse_min_time": config.PULSE_MIN_TIME_MIN,
+            }
+        )
+        self.assertEqual(min_values["desat_drop"], 1)
+        self.assertEqual(min_values["pulse_drop"], 2)
+
+        max_values = config.validate_event_parameters(
+            {
+                "desat_drop": config.DESAT_DROP_MAX,
+                "desat_min_time": config.DESAT_MIN_TIME_MAX,
+                "desat_criteria": config.DESAT_CRITERIA_MAX,
+                "pulse_drop": config.PULSE_DROP_MAX,
+                "pulse_min_time": config.PULSE_MIN_TIME_MAX,
+            }
+        )
+        self.assertEqual(max_values["desat_criteria"], 99)
+        self.assertEqual(max_values["pulse_min_time"], 180)
+
+        invalid_cases = [
+            {"desat_drop": 0},
+            {"desat_drop": 21},
+            {"desat_min_time": 0},
+            {"desat_min_time": 181},
+            {"desat_criteria": 0},
+            {"desat_criteria": 100},
+            {"pulse_drop": 1},
+            {"pulse_drop": 21},
+            {"pulse_min_time": 0},
+            {"pulse_min_time": 181},
+            {"desat_drop": True},
+            {"desat_drop": "4"},
+            {"unknown_param": 5},
+        ]
+        for case in invalid_cases:
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                config.validate_event_parameters(case)
+
+    def test_corrupt_or_out_of_range_saved_values_fall_back_per_field(self):
+        config.save_config(
+            {
+                config.EVENT_PARAMETERS_KEY: {
+                    "desat_drop": 5,
+                    "desat_min_time": 999,
+                    "desat_criteria": "bad",
+                    "pulse_drop": True,
+                    "pulse_min_time": 15,
+                }
+            }
+        )
+        self.assertEqual(
+            config.get_event_parameters(),
+            {
+                "desat_drop": 5,
+                "desat_min_time": config.DEFAULT_EVENT_PARAMETERS["desat_min_time"],
+                "desat_criteria": config.DEFAULT_EVENT_PARAMETERS["desat_criteria"],
+                "pulse_drop": config.DEFAULT_EVENT_PARAMETERS["pulse_drop"],
+                "pulse_min_time": 15,
+            },
+        )
+
+    def test_reset_event_parameters_removes_key_and_returns_defaults(self):
+        config.set_device_id("Bob")
+        config.set_event_parameters(desat_drop=3, pulse_drop=10)
+        reset_values = config.reset_event_parameters()
+        self.assertEqual(reset_values, config.DEFAULT_EVENT_PARAMETERS)
+        self.assertNotIn(config.EVENT_PARAMETERS_KEY, config.load_config())
+        self.assertEqual(config.get_device_id(), "Bob")
+
+
 class TestEnsureUsableDir(ConfigTestBase):
     def test_creates_a_missing_directory(self):
         target = os.path.join(self.temporary_directory.name, "a", "b")

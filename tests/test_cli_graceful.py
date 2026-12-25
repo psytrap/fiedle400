@@ -634,5 +634,101 @@ class TestCliSetIdAndDownloadDeviceId(unittest.TestCase):
         self.assertIn('"device_id": "HW_ID"', html_text)
 
 
+class TestCliConfigEventDefaults(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        patcher = mock.patch.dict(
+            os.environ,
+            {"APPDATA": self.temp_dir.name, "XDG_CONFIG_HOME": self.temp_dir.name},
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_config_sets_displays_and_resets_event_defaults(self):
+        output_set = io.StringIO()
+        with redirect_stdout(output_set), self.assertRaises(SystemExit) as caught_set:
+            cli.main([
+                "config",
+                "--desat-drop", "3",
+                "--desat-min-time", "12",
+                "--desat-criteria", "90",
+                "--pulse-drop", "8",
+                "--pulse-min-time", "15",
+            ])
+        self.assertEqual(caught_set.exception.code, 0)
+        self.assertEqual(
+            config.get_event_parameters(),
+            {
+                "desat_drop": 3,
+                "desat_min_time": 12,
+                "desat_criteria": 90,
+                "pulse_drop": 8,
+                "pulse_min_time": 15,
+            },
+        )
+
+        output_show = io.StringIO()
+        with redirect_stdout(output_show), self.assertRaises(SystemExit) as caught_show:
+            cli.main(["config"])
+        self.assertEqual(caught_show.exception.code, 0)
+        shown = output_show.getvalue()
+        self.assertIn("Desaturation  : drop >= 3%, min 12-180 s, severe < 90%", shown)
+        self.assertIn("Pulse-rate    : drop >= 8 bpm, min 15-180 s", shown)
+
+        output_reset = io.StringIO()
+        with redirect_stdout(output_reset), self.assertRaises(SystemExit) as caught_reset:
+            cli.main(["config", "--reset-event-defaults"])
+        self.assertEqual(caught_reset.exception.code, 0)
+        self.assertEqual(config.get_event_parameters(), config.DEFAULT_EVENT_PARAMETERS)
+
+    def test_config_rejects_out_of_range_event_default_with_exit_1(self):
+        output = io.StringIO()
+        with redirect_stdout(output), self.assertRaises(SystemExit) as caught:
+            cli.main(["config", "--pulse-drop", "1"])
+        self.assertEqual(caught.exception.code, 1)
+        self.assertIn("between 2 and 20", output.getvalue())
+        self.assertEqual(config.get_event_parameters(), config.DEFAULT_EVENT_PARAMETERS)
+
+    def test_convert_and_view_use_configured_event_defaults(self):
+        from fiedle400 import export
+
+        config.set_event_parameters(desat_drop=3, desat_min_time=12, desat_criteria=90, pulse_drop=8, pulse_min_time=14)
+        spo2_path = os.path.join(self.temp_dir.name, "sample.spo2")
+        html_path = os.path.join(self.temp_dir.name, "sample.html")
+        export.export_records(
+            [
+                {"timestamp": "2026-10-01T22:00:00", "spo2": 97, "heart_rate": 65, "flags": "ok"},
+                {"timestamp": "2026-10-01T22:00:01", "spo2": 96, "heart_rate": 64, "flags": "ok"},
+            ],
+            output_filename=spo2_path,
+            format="spo2",
+        )
+
+        with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as caught_convert:
+            cli.main(["convert", spo2_path, "-o", html_path])
+        self.assertEqual(caught_convert.exception.code, 0)
+        with open(html_path, encoding="utf-8") as handle:
+            html_text = handle.read()
+        self.assertIn('"drop": 3, "min_time": 12, "max_time": 180, "criteria": 90', html_text)
+        self.assertIn('"drop": 8, "min_time": 14, "max_time": 180', html_text)
+
+        with patch("fiedle400.browser.open_spo2_viewer") as open_viewer, \
+                redirect_stdout(io.StringIO()), \
+                self.assertRaises(SystemExit) as caught_view:
+            cli.main(["view", spo2_path])
+        self.assertEqual(caught_view.exception.code, 0)
+        self.assertEqual(
+            open_viewer.call_args.kwargs["event_parameters"],
+            {
+                "desat_drop": 3,
+                "desat_min_time": 12,
+                "desat_criteria": 90,
+                "pulse_drop": 8,
+                "pulse_min_time": 14,
+            },
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
