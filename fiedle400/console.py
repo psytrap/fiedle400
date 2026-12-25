@@ -84,6 +84,38 @@ def _redirect_detached_stdio(was_tty: dict[str, bool], streams) -> None:
                 pass
 
 
+def announce_gui_loading(
+    message: str = "Loading fiedle400...",
+    kernel32=None,
+    platform: str | None = None,
+    frozen: bool | None = None,
+    streams=None,
+) -> bool:
+    """Print a brief loading notice to an owned Windows console before Tk starts.
+
+    Left silent off Windows, in shared consoles (cmd.exe/PowerShell), or on any
+    error so CLI output and startup are never affected.
+    """
+    platform = sys.platform if platform is None else platform
+    if platform != "win32":
+        return False
+    frozen = bool(getattr(sys, "frozen", False)) if frozen is None else frozen
+    target_streams = sys if streams is None else streams
+    try:
+        if kernel32 is None:
+            kernel32 = _load_kernel32()
+        if not console_is_owned(kernel32, frozen):
+            return False
+        stdout = getattr(target_streams, "stdout", None)
+        if stdout is None:
+            return False
+        stdout.write(f"{message}\n")
+        stdout.flush()
+        return True
+    except Exception:
+        return False
+
+
 def detach_owned_console_for_gui(
     kernel32=None,
     user32=None,

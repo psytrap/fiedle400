@@ -670,7 +670,8 @@ def _add_device_options(subparser) -> None:
 
 def run_default_ui(args) -> int:
     """Launch the tkinter GUI, or print a concise CLI hint when unavailable."""
-    from fiedle400 import wizard_gui
+    from fiedle400 import console, wizard_gui
+    console.announce_gui_loading()
     try:
         return wizard_gui.run_wizard_gui(args)
     except wizard_gui.GuiUnavailableError as error:

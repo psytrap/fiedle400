@@ -313,6 +313,7 @@ var printCount = 0;
 var windowListeners = {};
 var window = {
   devicePixelRatio: options.devicePixelRatio || 1,
+  location: { pathname: options.locationPathname || '' },
   print: function () { printCount += 1; },
   addEventListener: function (type, fn) {
     if (!windowListeners[type]) windowListeners[type] = [];
@@ -1412,6 +1413,39 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
         )["initial"]
         self.assertEqual(legacy["excludedChips"], [])
         self.assertIn("<th>Excluded</th><td>0m 0s (0.0%)</td>", legacy["statsHtml"])
+
+    def test_save_preserves_collision_counter_from_pathname(self):
+        records = _make_sample_recording()
+        cases = [
+            (
+                "/home/mik/Documents/fiedle400/user_2026-10-20T220000_2026-10-20T220059_1.html",
+                "user_2026-10-20T220000_2026-10-20T220059_1_edited.html",
+                "user_2026-10-20T220000_2026-10-20T220059_1_report.html",
+            ),
+            (
+                "/home/mik/Documents/fiedle400/user_2026-10-20T220000_2026-10-20T220059_2_edited.html",
+                "user_2026-10-20T220000_2026-10-20T220059_2_edited.html",
+                "user_2026-10-20T220000_2026-10-20T220059_2_report.html",
+            ),
+            (
+                "/tmp/user_all_sessions_20261020_220059.html",
+                "user_2026-10-20T220000_2026-10-20T220059_edited.html",
+                "user_2026-10-20T220000_2026-10-20T220059_report.html",
+            ),
+        ]
+        for pathname, expected_edited, expected_report in cases:
+            snaps = self._run_viewer(
+                records,
+                device_id="user",
+                options={"pickerMode": "ok", "locationPathname": pathname},
+                steps=[
+                    {"action": "dispatch", "target": "saveEditedButton", "type": "click"},
+                    {"action": "dispatch", "target": "saveReportButton", "type": "click"},
+                    {"action": "snapshot", "name": "after"},
+                ],
+            )
+            calls = snaps["after"]["pickerCalls"]
+            self.assertEqual([call["suggestedName"] for call in calls], [expected_edited, expected_report])
 
 
 if __name__ == "__main__":

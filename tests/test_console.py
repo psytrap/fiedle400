@@ -170,6 +170,40 @@ class TestDetachOwnedConsoleForGui(unittest.TestCase):
                 if hasattr(stream, "close"):
                     stream.close()
 
+    def test_announce_gui_loading_only_writes_to_owned_windows_console(self):
+        owned_streams = _fake_non_tty_streams()
+        self.assertTrue(
+            console.announce_gui_loading(
+                kernel32=FakeKernel32(processes=2),
+                platform="win32",
+                frozen=True,
+                streams=owned_streams,
+            )
+        )
+        self.assertEqual(owned_streams.stdout.getvalue(), "Loading fiedle400...\n")
+
+        shared_streams = _fake_non_tty_streams()
+        self.assertFalse(
+            console.announce_gui_loading(
+                kernel32=FakeKernel32(processes=3),
+                platform="win32",
+                frozen=True,
+                streams=shared_streams,
+            )
+        )
+        self.assertEqual(shared_streams.stdout.getvalue(), "")
+
+        linux_streams = _fake_non_tty_streams()
+        self.assertFalse(
+            console.announce_gui_loading(
+                kernel32=FakeKernel32(processes=1),
+                platform="linux",
+                frozen=False,
+                streams=linux_streams,
+            )
+        )
+        self.assertEqual(linux_streams.stdout.getvalue(), "")
+
 
 if __name__ == "__main__":
     unittest.main()

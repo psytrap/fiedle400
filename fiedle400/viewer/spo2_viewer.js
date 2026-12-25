@@ -842,8 +842,19 @@
       'T' + pad2(now.getHours()) + pad2(now.getMinutes()) + pad2(now.getSeconds());
   }
 
+  function currentCollisionSuffix() {
+    var pathname = (typeof window !== 'undefined' && window.location && window.location.pathname) ? String(window.location.pathname) : '';
+    if (!pathname) return '';
+    var basename = pathname.replace(/^.*[\\/]/, '');
+    try { basename = decodeURIComponent(basename); } catch (_error) {}
+    var stem = basename.replace(/\.html?$/i, '').replace(/(?:_edited|_report)$/i, '');
+    if (/_\d{8}_\d{6}$/.test(stem)) return '';
+    var match = /_(\d+)$/.exec(stem);
+    return match ? ('_' + match[1]) : '';
+  }
+
   function suggestedFilename(frozen) {
-    return sanitizeFilenamePrefix(state.device_id) + '_' + recordingTimestampSpan() + (frozen ? '_report' : '_edited') + '.html';
+    return sanitizeFilenamePrefix(state.device_id) + '_' + recordingTimestampSpan() + currentCollisionSuffix() + (frozen ? '_report' : '_edited') + '.html';
   }
 
   function buildNextState(frozen) {
@@ -949,7 +960,6 @@
   }
 
   function saveHtml(frozen) {
-    var htmlText = serializeDocument(frozen);
     var filename = suggestedFilename(frozen);
     if (typeof window.showSaveFilePicker === 'function') {
       var pickerOptions = {
@@ -957,10 +967,20 @@
         types: [{ description: 'HTML Viewer', accept: { 'text/html': ['.html'] } }],
       };
       if (lastSavedHandle) pickerOptions.startIn = lastSavedHandle;
-      return Promise.resolve()
-        .then(function () { return window.showSaveFilePicker(pickerOptions); })
+      var pickerPromise;
+      try {
+        // Call showSaveFilePicker synchronously inside the click handler before
+        // serializing large DOMs so transient user-gesture activation never expires.
+        pickerPromise = window.showSaveFilePicker(pickerOptions);
+      } catch (syncError) {
+        if (syncError && syncError.name === 'AbortError') return Promise.resolve();
+        triggerBlobDownload(serializeDocument(frozen), filename);
+        return Promise.resolve();
+      }
+      return Promise.resolve(pickerPromise)
         .then(function (handle) {
           lastSavedHandle = handle;
+          var htmlText = serializeDocument(frozen);
           return handle.createWritable().then(function (writable) {
             return writable.write(htmlText).then(function () {
               return writable.close();
@@ -969,10 +989,10 @@
         })
         .catch(function (error) {
           if (error && error.name === 'AbortError') return;
-          triggerBlobDownload(htmlText, filename);
+          triggerBlobDownload(serializeDocument(frozen), filename);
         });
     }
-    triggerBlobDownload(htmlText, filename);
+    triggerBlobDownload(serializeDocument(frozen), filename);
     return Promise.resolve();
   }
 
