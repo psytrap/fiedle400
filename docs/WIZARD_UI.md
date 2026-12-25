@@ -209,6 +209,8 @@ Uses the native/Tk `Save As` dialog (`tkinter.filedialog.asksaveasfilename`), op
 
 ### 2.10 Event Defaults
 
+![Event defaults (tkinter.Toplevel)](images/wizard-screen-event-defaults.png)
+
 ```text
 +-------------------------------------------------------------------+
 | Event defaults                                                    |
