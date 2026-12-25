@@ -339,23 +339,28 @@ class TestWizardGui(unittest.TestCase):
             engine_factory=lambda device, background_reader=True: FakeEngine(device),
             snapshot_function=lambda _backend: (),
         )
-        state_during_modal = {}
-
-        def fake_show_info(*_args, **_kwargs):
-            app.refresh_device(blocking=False)
-            self.assertTrue(self._wait_until(lambda: not app._scanning))
-            state_during_modal["connected"] = app.state.connected
-
+        opened_urls = []
         app = wizard_gui.WizardApp(
             self.root,
             controller,
             enable_polling=False,
-            show_info=fake_show_info,
+            open_url=opened_urls.append,
         )
         self._app = app
         self.assertFalse(app.state.connected)
         app.open_about_dialog()
-        self.assertFalse(state_during_modal["connected"])
+        self.assertIsNotNone(app.about_dialog)
+        self.assertIsNotNone(app.about_link_button)
+
+        app.refresh_device(blocking=False)
+        self.assertTrue(self._wait_until(lambda: not app._scanning))
+        self.assertFalse(app.state.connected)
+
+        app.about_link_button.invoke()
+        self.assertEqual(opened_urls, [wizard_gui.PROJECT_WEB_URL])
+
+        app._close_about_dialog()
+        self.assertIsNone(app.about_dialog)
         self.assertTrue(app.state.connected)
 
 

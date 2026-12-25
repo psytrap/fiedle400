@@ -186,3 +186,21 @@ Uses the native/Tk `Save As` dialog (`tkinter.filedialog.asksaveasfilename`), op
 - Opens `tkinter.filedialog.askopenfilename` (`filetypes=[("SpO2 file", "*.spo2 *.SpO2")]`, `initialdir` from `FIEDLE400_WORKDIR` > saved setting > `.`; `Cancel` returns to `2.1`).
 - Loads input via `recording.load_session_file`, then opens `tkinter.filedialog.asksaveasfilename` (`filetypes=[("HTML report", "*.html")]`, `defaultextension=".html"`, `initialdir` = input file's folder, `initialfile` = `<stem>.html` pre-postfixed with `_1`/`_2` via `get_next_available_filename` if `<stem>.html` exists, `confirmoverwrite=True`; `Cancel` returns to `2.1`).
 - Writes `spo2_viewer.build_viewer_html(records, device_id=...)` and shows a modal `tk.Toplevel` dialog (`Conversion completed`, saved filename, and `Open HTML in browser` checkbox **unchecked by default**; if checked on `OK`, opens the generated `.html` in the default browser), or `messagebox.showerror` (`Conversion failed` + error reason) on read/write error.
+
+### 2.9 About
+
+![About fiedle400 (tkinter.Toplevel)](images/wizard-screen-about.png)
+
+```text
++--------------------------------------+
+| About fiedle400                      |
+|                                      |
+| fiedle400 v0.6.3                     |
+| github.com/psytrap/fiedle400 (link)  |
+|                                      |
+|                 [OK]                 |
++--------------------------------------+
+```
+
+- Opens a modal `tk.Toplevel` (`About fiedle400`) showing `fiedle400 v<__version__>` and a clickable blue underlined `github.com/psytrap/fiedle400` link (`webbrowser.open("https://github.com/psytrap/fiedle400")`).
+- Closes on `OK`, `Enter`, `Esc`, or window close; any background hotplug scan that completes while the modal is open is deferred and applied on close.

@@ -8,6 +8,7 @@ import os
 import queue
 import sys
 import threading
+import webbrowser
 from collections.abc import Callable
 from typing import Any
 
@@ -24,6 +25,8 @@ from fiedle400.wizard import (
 
 TITLE = "Fiedle400 Downloader"
 PROJECT_URL = "github.com/psytrap/fiedle400"
+PROJECT_WEB_URL = f"https://{PROJECT_URL}"
+LINK_COLOR = "#1a5fb4"
 CHECKED = "☑"
 UNCHECKED = "☐"
 DEFAULT_HOTPLUG_POLL_MS = 1500
@@ -111,6 +114,7 @@ class WizardApp:
         show_warning=None,
         show_error=None,
         ask_overwrite=None,
+        open_url: Callable[[str], Any] | None = None,
         enable_polling: bool = True,
         poll_interval_ms: int = DEFAULT_HOTPLUG_POLL_MS,
     ):
@@ -135,6 +139,9 @@ class WizardApp:
         self.show_warning = show_warning or messagebox_module.showwarning
         self.show_error = show_error or messagebox_module.showerror
         self.ask_overwrite = ask_overwrite or messagebox_module.askyesno
+        self.open_url = open_url or webbrowser.open
+        self.about_dialog: Any = None
+        self.about_link_button: Any = None
 
         self.state = DeviceState(connected=False, status_text="Scanning…", device_id=self.controller.get_device_id())
         self.body: Any = None
@@ -880,13 +887,61 @@ class WizardApp:
         )
 
     # --- About & completed modal ---------------------------------------------------
+    def _close_about_dialog(self) -> None:
+        dialog = self.about_dialog
+        self.about_dialog = None
+        self.about_link_button = None
+        if dialog is not None:
+            dialog.destroy()
+        self._modal_open = False
+        self._apply_pending_scan_state()
+
     def open_about_dialog(self) -> None:
-        self._call_modal(
-            self.show_info,
-            "About fiedle400",
-            f"fiedle400 v{__version__}\n{PROJECT_URL}",
-            parent=self.root,
+        if self.about_dialog is not None:
+            self.about_dialog.lift()
+            return
+        ttk = self._ttk
+        self._modal_open = True
+        dialog = self._tkinter.Toplevel(self.root)
+        dialog.title("About fiedle400")
+        dialog.resizable(False, False)
+        dialog.transient(self.root)
+        self.about_dialog = dialog
+
+        frame = ttk.Frame(dialog, padding=18)
+        frame.pack(fill="both", expand=True)
+
+        ttk.Label(frame, text=f"fiedle400 v{__version__}", font=("TkDefaultFont", 11, "bold")).pack(
+            anchor="w", pady=(0, 6)
         )
+        link = self._tkinter.Button(
+            frame,
+            text=PROJECT_URL,
+            fg=LINK_COLOR,
+            activeforeground=LINK_COLOR,
+            relief="flat",
+            borderwidth=0,
+            highlightthickness=0,
+            padx=0,
+            pady=0,
+            cursor="hand2",
+            font=("TkDefaultFont", 10, "underline"),
+            command=lambda: self.open_url(PROJECT_WEB_URL),
+        )
+        link.pack(anchor="w", pady=(0, 14))
+        self.about_link_button = link
+
+        ok_button = ttk.Button(frame, text="OK", command=self._close_about_dialog)
+        ok_button.pack(anchor="center")
+        ok_button.focus_set()
+
+        dialog.bind("<Return>", lambda _event: self._close_about_dialog())
+        dialog.bind("<Escape>", lambda _event: self._close_about_dialog())
+        dialog.protocol("WM_DELETE_WINDOW", self._close_about_dialog)
+        try:
+            dialog.grab_set()
+        except self._tkinter.TclError:
+            pass
 
     def _build_completed_dialog_body(
         self,

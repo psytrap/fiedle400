@@ -1,69 +1,32 @@
-# P023: Viewer area-exclusion selection
+# P023: Evaluate viewer area-exclusion design & produce implementation plan
 
-- **Scope & Relevant Files:**
-  - `fiedle400/viewer/` (chart, drag-select already used for zoom)
-  - `fiedle400/desaturation.py` (event detection / `summarize()` -- whether
-    exclusion feeds into these or is display-only)
-  - `.ticket/done/2026-W43/T-007-html-viewer-feature-evaluation.md` (item 14,
-    "Hide or exclude part of the data" -- previously **Skip**)
-  - `.planning/P024-viewer-settings-export-and-adjustable-parameters.md`
-    (split off from this ticket -- persisting the exclusion state this
-    ticket creates, and making analysis parameters adjustable)
+## Scope
+- **Goal:** Evaluate the interaction, visual, analysis, and `#spo2-state` persistence design for marking excluded/blocked time ranges in `fiedle400/viewer/`, resolve all open UX/analysis trade-offs with the user, and produce a concrete, ready-to-execute implementation plan for the chosen solution.
+- **Non-Goals:**
+  - No product code changes to `fiedle400/viewer/` or `fiedle400/desaturation.py` during this evaluation phase (interactive HTML mockup in `output/` is allowed for browser trial).
+  - Never silently delete or mutate raw `#spo2-data` samples — excluded ranges must stay explicitly marked on the chart.
+  - No `.SpO2` binary format changes.
+- **Files:**
+  - `fiedle400/viewer/spo2_viewer.html`, `fiedle400/viewer/spo2_viewer.js`, `fiedle400/viewer/spo2_viewer.py` *(read-only during evaluation)*
+  - `fiedle400/desaturation.py` & `docs/SPO2_FORMAT.md` §7 *(read-only reference for SpO2 Assistant's "Exclude data" / Artifact % rule)*
+  - `output/p023-exclusion-mockup.html` *(optional browser trial mockup)*
+  - `.planning/P023-viewer-blocked-areas-and-exportable-settings.md` or new `.planning/P<NNN>-*.md` *(resulting implementation plan)*
 
----
+## Steps
+1. **Evaluate interaction UX (coexistence with drag-to-zoom):**
+   - Compare concrete options for adding, resizing/overlapping, and removing excluded ranges alongside existing drag-to-zoom (e.g., explicit `Zoom` / `Exclude` mode toggle vs. modifier-key drag; click-on-band or list-chip delete + "Clear exclusions" button; behavior in frozen `_report.html`).
+2. **Evaluate visual marking:**
+   - Define an overlay style clearly distinct from red desaturation bands, amber pulse-rate bands, and grey no-signal/probe-out gaps (e.g., hatched/striped overlay + legend swatch/toggle) that prints cleanly in `@media print` and never hides the underlying curve.
+3. **Evaluate analysis & statistics semantics:**
+   - Check `docs/SPO2_FORMAT.md` §7 and `fiedle400/desaturation.py` to compare:
+     - **Option A (Analysis-affecting):** Excluded ranges are treated as invalid/artifact during JS `recomputeEvents()` / `recomputePulse()` / `stats()` (updating event counts, Basal SpO2, time-below-threshold, and Artifact %), while keeping `desaturation.py` parity tested.
+     - **Option B (Display-only):** Excluded ranges are visual annotations only (stats stay unchanged).
+   - Recommend one option with clear trade-offs and confirm with the user.
+4. **Define `#spo2-state` persistence & frozen report contract:**
+   - Specify the JSON schema in `#spo2-state` (e.g. `"excluded_ranges": [[startIdx, endIdx], ...]`), merging/sorting rules, `_edited.html` round-trip, and `_report.html` read-only summary (total excluded duration / count).
+5. **Write the implementation plan:**
+   - Record the user-approved choices in a concrete implementation plan (exact files, steps, Node.js + Python test plan, and `docs/DECISIONS.md` / `docs/SPO2_FORMAT.md` updates) ready for execution.
 
-## Description & Context
-
-psytrap: let the viewer mark blocked/excluded regions on the chart (click
-or drag-select, similar to the existing zoom drag).
-
-**Split 2026-10-20** from a combined ticket that also asked for an
-export/save button and adjustable analysis parameters -- those are now
-**T-024**, since they're a separable persistence/configuration concern from
-the selection interaction itself. This ticket is just the selection
-mechanism and what it means for the chart and (possibly) the analysis.
-
-**This revisits, but does not simply overturn, T-007's item 14 verdict.**
-T-007 marked excluding data **Skip** with the reasoning "a viewer that
-edits what it shows is the wrong default for medical-looking data." That
-concern was about silently changing what the chart displays as if it were
-the recording. This request is narrower and different in kind: it's about
-the viewer's own **analysis configuration** (which stretches to exclude
-from statistics/event detection) being something the user can set --
-not editing or hiding the underlying `.spo2` file, which stays untouched on
-disk either way. Any implementation should keep that distinction explicit
-(e.g. excluded ranges show as a clearly marked overlay, never silently
-vanish from the chart) so it doesn't become the thing T-007 was right to
-avoid.
-
-**Not decided here, for whoever picks this up:**
-- Whether excluded ranges affect `desaturation.py`'s event detection and
-  `summarize()` (basal SpO2, index, etc.), or are display-only -- affects
-  whether this also touches `fiedle400/desaturation.py`'s functions or stays
-  purely in the JS/template layer.
-- Interaction with T-024: this ticket's exclusion state is what T-024 would
-  persist, so the in-page data structure for "excluded ranges" should be
-  designed with that in mind even though saving it is out of this ticket's
-  own scope.
-
----
-
-## Criteria
-
-- [ ] Scope above decided with psytrap and this ticket updated before
-      implementation starts (same pattern as T-018's own placeholder
-      phase).
-- [ ] Click/drag area-exclusion selection in the chart, visually distinct
-      from the existing red desaturation-event bands and from plain
-      "no signal" stretches (gray, per the gap-marking work around T-022).
-- [ ] Excluded ranges are clearly marked as excluded, never silently
-      removed from the chart -- keeps this distinct from T-007 item 14's
-      "wrong default" concern.
-- [ ] Decided and documented: does exclusion affect `desaturation.py`'s event
-      detection/summary, or is it display-only for this ticket (with
-      analysis-affecting exclusion as a possible later extension)?
-- [ ] A test covering the exclusion state (selection, visual marking, and
-      whichever analysis effect was decided) that fails without the change.
-- [ ] Version bumped via `scripts/bump_version.py` (product-code change).
-- [ ] Tests pass (`python3 -m unittest discover -s tests -t .`).
-
+## Verification
+- All 4 design areas (interaction, visuals, analysis effect, `#spo2-state` schema) settled with explicit user confirmation.
+- Resulting implementation plan matches the `.planning/README.md` template and is ready to execute without open questions.
