@@ -58,6 +58,7 @@ git push                                                                        
 | **G12 Arduino Uno hardware emulator (local)** | Run the read-only Uno detection check (`arduino-cli board list` and/or Linux `/sys/class/tty/ttyACM*` `idVendor=2341`, explicitly ignoring unrelated boards like ESP32 `303a:1001`). If an Uno is detected, **prompt the user before touching or flashing the board** (choose between read-only testing of the already-flashed sketch vs. flashing all 5 sketches in [hardware/serial-emulator/](../hardware/serial-emulator/): `po250`, `po300`, `cms50f`, `po300-long`, `po300-long-manual`), then remove `output/emu_build/` and temporary CSVs so `git status --porcelain` stays empty. If no Uno is detected, record `G12: skipped (no Arduino detected)`. | Conditional (prompt when Uno attached; required only when serial transport or storage framing changed) |
 | **G13 Real PO-400 long recording** | Real PO-400 recording `> 16,383 s` (`4h 33m`) verified complete with no wrap-around (passed in `P118`, 2026-12-24: `20,175` samples / `5h 36m 15s`, `sub_top` confirmed). | Regression-only (re-run only when `9D 04` offset math or Auto-mode storage framing changes) |
 | **G14 Supernature check** | Prompt the user whether to run a `/supernature` audit against [supernature.md](../.agents/supernature.md) before tagging. | Prompt required; execution optional |
+| **G15 SpO2 Assistant check** | Run `python3 scripts/make_spo2_assistant_check.py output/spo2-assistant-check`, open `spo2_assistant_check.spo2` in Windows `SpO2 Assistant`, and confirm readability + event triggers match `expected_summary.json` / `spo2_assistant_check.html`. | Optional (recommended when `.SpO2` export or event-detection logic changes) |
 
 ---
 
@@ -105,6 +106,7 @@ git push                                                                        
 - [ ] `G12`: Read-only Uno detection run; if detected, user prompted and run/cleanup completed (or recorded skipped if no Uno attached)
 - [ ] `G13`: Real PO-400 long recording verified (`P118` baseline; re-run only if `9D 04` offset math or Auto framing changed)
 - [ ] `G14`: User prompted on `/supernature` check
+- [ ] `G15` *(optional)*: `python3 scripts/make_spo2_assistant_check.py output/spo2-assistant-check` → open `spo2_assistant_check.spo2` in Windows `SpO2 Assistant` and confirm readability + event triggers match `expected_summary.json` / `spo2_assistant_check.html` (recommended when `.SpO2` export or event-detection logic changes)
 - [ ] All changes committed & working tree clean (`git status --porcelain` empty) before `G5`/`G6`/`G9`
 - [ ] Commit pushed & `G9` verified green across Linux, Windows, and macOS
 - [ ] `G5`: Built binary runs `info`/`sessions` against real stored data (Linux & Windows)
