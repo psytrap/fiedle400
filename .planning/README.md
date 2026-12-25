@@ -18,6 +18,7 @@
   - `P102` — The PO-300 owner (psytrap) runs fiedle400 on their device
   - `P108` — PO-300 Bluetooth support
   - `P119` — Hardware emulator over Bluetooth and over USB HID
+  - `P157` — Drop pre-v1 `po400` backward-compatibility shims (supersede `D-08`)
 
 ## Open Plans
 
@@ -32,7 +33,8 @@
 | [P154](P154-ship-github-release.md) | Ship GitHub Release after `P023`, `P151`, and `P153` complete |
 | [P155](P155-cleanup-agents-rules.md) | Clean up `.agents/rules/` (remove obsolete rules, deduplicate review rubric) |
 | [P156](P156-app-icons-linux-and-windows.md) | Add proper application icons on Linux and Windows |
-| `P157` | *(next ID)* |
+| [P157](P157-drop-pre-v1-po400-compatibility-shims.md) | Drop pre-v1 `po400` backward-compatibility shims (supersede `D-08`) |
+| `P158` | *(next ID)* |
 
 ## Plan Template
 
