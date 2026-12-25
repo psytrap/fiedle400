@@ -5,7 +5,7 @@ description: >-
   agents. Use when setting up repository planning or creating, updating, or
   closing work plans.
 metadata:
-  version: "0.1"
+  version: "0.3"
 ---
 
 # 📋 supernature-plan
@@ -18,7 +18,7 @@ metadata:
 ## 📊 Levels of Planning
 Choose where and how plans are tracked based on project complexity:
 - **Inline / Ephemeral:** Approved in chat, outcomes synced straight to docs (zero tracking files; record inline mode in `AGENTS.md`; best for tiny utilities or spikes).
-- **Rolling `PLAN.md`:** Single root file holding only active and upcoming items; delete completed items on close (best for small single-stream repos).
+- **Rolling `PLAN.md`:** Single root file holding an addressable queue of active and upcoming items; delete completed items on close (best for small single-stream repos; see [references/plan-md.md](./references/plan-md.md)).
 - **Structured `.planning/` Directory:** Complex or multi-part projects (see section below).
 - **External Tracker:** Work tracked in an external tool such as GitHub Issues, Linear, or Jira (record tracker in `AGENTS.md`; best for team repos with an existing tracker).
 

@@ -31,7 +31,7 @@
   example of this exact shape).
 - Environment-dependent tests that only pass because of what this
   specific machine has attached, installed, or returns right now
-  (see `.agents/supernature.md` test-harness standards).
+  (use `tests/hwsim.py` / `hwsim.scrub_env`).
 
 ## Coverage proportionality
 Ask both directions, not just "is there a test":

@@ -96,7 +96,7 @@ python3 -m unittest discover -s tests -t .                         # stdlib-only
 FIEDLE400_LIVE=1 .venv/bin/python -m unittest tests.test_device_live -v  # opt-in live PO-400 tests
 ```
 
-For dev `.venv` setup, pre-flight long-recording simulation, wire capture (`tests/capture_tools/record_exchange.py`), and platform troubleshooting, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [.agents/supernature.md](.agents/supernature.md).
+For dev `.venv` setup (`python3 -m venv .venv && .venv/bin/python -m pip install -e ".[dev]"`), pre-flight gates, wire capture (`tests/capture_tools/record_exchange.py`), and platform troubleshooting, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/RELEASE_PLAN.md](docs/RELEASE_PLAN.md).
 
 ---
 

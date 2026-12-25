@@ -2,7 +2,7 @@
 
 ## Trigger
 - When writing or reviewing code in `fiedle400/`, `tests/`, or `scripts/`.
-- Covers conventions that `ruff` and `mypy` cannot enforce. Tests, `ruff`/`mypy`, DoD, and delivery live in `.agents/supernature.md`.
+- Covers conventions that `ruff` and `mypy` cannot enforce.
 
 ## 1. Names & Terminology
 - **Spell identifiers out** in this project's words: `descent_start`, `nadir_index`, `serial_number`, `session`, `device`, `heart_rate`, `error`, `timestamp`, `metadata` — not `st`, `en`, `sn`, `s`/`sess`, `dev`, `hr`, `e`, `ts`, `meta` (including comprehensions and tests).
