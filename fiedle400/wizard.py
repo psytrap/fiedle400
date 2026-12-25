@@ -9,6 +9,7 @@ display server.
 
 import os
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -30,6 +31,8 @@ from fiedle400.viewer import spo2_viewer
 
 NOT_REPORTED = "not reported by the device"
 STATUS_NOT_DETECTED = "Not detected — plug in USB and turn device on"
+SCAN_BOOT_RETRY_ATTEMPTS = 2
+SCAN_BOOT_RETRY_DELAY_SECONDS = 0.9
 
 
 @dataclass
@@ -161,6 +164,7 @@ class WizardController:
         engine_factory=serial_engine.make_engine,
         snapshot_function: Callable[[str | None], tuple] = passive_device_snapshot,
         browser_opener: Callable[[str], bool] | None = None,
+        sleep_function: Callable[[float], None] = time.sleep,
     ):
         self.device_path = device_path
         self.backend = backend
@@ -169,6 +173,7 @@ class WizardController:
         self.engine_factory = engine_factory
         self.snapshot_function = snapshot_function
         self.browser_opener = browser_opener
+        self.sleep_function = sleep_function
         self.last_snapshot: tuple | None = None
         self.current_device_id: str | None = None
 
@@ -204,15 +209,29 @@ class WizardController:
             )
 
         try:
-            handshake_user_id = engine.unlock_handshake(debug=self.verbose)
-            info_result = engine.read_device_info(debug=self.verbose)
-            sessions = engine.list_sessions(debug=self.verbose)
             can_erase = device_helpers.erase_supported(device)
             protocol_name = getattr(engine, "protocol", "po400")
             if not isinstance(protocol_name, str):
                 protocol_name = "po400"
             can_set_time = protocol_name != "cms50f37"
             can_set_device_id = protocol_name != "cms50f37"
+
+            handshake_user_id = engine.unlock_handshake(debug=self.verbose)
+            info_result = engine.read_device_info(debug=self.verbose)
+            sessions = engine.list_sessions(debug=self.verbose)
+            device_info = info_result.get("device_info") if isinstance(info_result, dict) else None
+            hardware_id = getattr(device_info, "hardware_id", None) if device_info is not None else None
+
+            if protocol_name != "cms50f37" and not hardware_id:
+                for _attempt in range(SCAN_BOOT_RETRY_ATTEMPTS):
+                    self.sleep_function(SCAN_BOOT_RETRY_DELAY_SECONDS)
+                    handshake_user_id = engine.unlock_handshake(debug=self.verbose)
+                    info_result = engine.read_device_info(debug=self.verbose)
+                    sessions = engine.list_sessions(debug=self.verbose)
+                    device_info = info_result.get("device_info") if isinstance(info_result, dict) else None
+                    hardware_id = getattr(device_info, "hardware_id", None) if device_info is not None else None
+                    if hardware_id:
+                        break
         except Exception:
             self.current_device_id = None
             return DeviceState(
@@ -223,8 +242,6 @@ class WizardController:
         finally:
             engine.close()
 
-        device_info = info_result.get("device_info") if isinstance(info_result, dict) else None
-        hardware_id = getattr(device_info, "hardware_id", None) if device_info is not None else None
         firmware_value = getattr(device_info, "firmware_version", None) if device_info is not None else None
         serial_value = getattr(device_info, "serial_number", None) if device_info is not None else None
         raw_device_id = (

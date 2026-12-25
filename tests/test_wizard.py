@@ -233,6 +233,143 @@ class TestWizardController(WizardControllerTestBase):
         self.assertFalse(state.connected)
         self.assertEqual(state.status_text, "Not detected — plug in USB and turn device on")
 
+    def test_scan_retries_when_hotplugged_po400_is_still_booting(self):
+        sleep_calls: list[float] = []
+        created_engines = []
+
+        class BootingEngine(FakeEngine):
+            def __init__(self, device):
+                super().__init__(device, sessions=_make_sessions(), model="50F", device_id="Alice")
+                self.probe_count = 0
+
+            def unlock_handshake(self, debug=0):
+                self.probe_count += 1
+                return 1
+
+            def read_device_info(self, debug=0):
+                info = protocol.DeviceInfo()
+                if self.probe_count == 1:
+                    return {
+                        "device_info": info,
+                        "rtc_time_text": "N/A",
+                        "active_user_id": 1,
+                    }
+                info.hardware_id = "50F"
+                info.firmware_version = "V3.0"
+                info.device_id = "Alice"
+                return {
+                    "device_info": info,
+                    "rtc_time_text": "2026-12-25 00:05:00",
+                    "active_user_id": 1,
+                }
+
+            def list_sessions(self, debug=0):
+                return [] if self.probe_count == 1 else list(self.sessions)
+
+        def engine_factory(device, background_reader=True):
+            engine = BootingEngine(device)
+            created_engines.append(engine)
+            return engine
+
+        controller = wizard.WizardController(
+            device_factory=lambda **_kwargs: FakeDevice(),
+            engine_factory=engine_factory,
+            snapshot_function=lambda _backend: (),
+            sleep_function=sleep_calls.append,
+        )
+        state = controller.scan()
+        self.assertTrue(state.connected)
+        self.assertEqual(state.model, "Pulox PO-400")
+        self.assertEqual(state.firmware, "V3.0")
+        self.assertEqual(state.clock_text, "2026-12-25 00:05:00")
+        self.assertEqual(state.device_id, "Alice")
+        self.assertEqual(len(state.sessions), 2)
+        self.assertEqual(sleep_calls, [wizard.SCAN_BOOT_RETRY_DELAY_SECONDS])
+        self.assertEqual(created_engines[0].probe_count, 2)
+        self.assertTrue(created_engines[0].closed)
+
+    def test_scan_does_not_sleep_when_first_probe_reports_model(self):
+        sleep_calls: list[float] = []
+        probe_calls = {"info": 0}
+
+        class CountingEngine(FakeEngine):
+            def read_device_info(self, debug=0):
+                probe_calls["info"] += 1
+                return super().read_device_info(debug=debug)
+
+        controller = wizard.WizardController(
+            device_factory=lambda **_kwargs: FakeDevice(),
+            engine_factory=lambda device, background_reader=True: CountingEngine(device, model="50F"),
+            snapshot_function=lambda _backend: (),
+            sleep_function=sleep_calls.append,
+        )
+        state = controller.scan()
+        self.assertTrue(state.connected)
+        self.assertEqual(state.model, "Pulox PO-400")
+        self.assertEqual(sleep_calls, [])
+        self.assertEqual(probe_calls["info"], 1)
+
+    def test_scan_stops_after_boot_retry_limit_when_model_stays_missing(self):
+        sleep_calls: list[float] = []
+        probe_calls = {"handshake": 0, "info": 0, "sessions": 0}
+
+        class SilentMetadataEngine(FakeEngine):
+            def unlock_handshake(self, debug=0):
+                probe_calls["handshake"] += 1
+                return super().unlock_handshake(debug=debug)
+
+            def read_device_info(self, debug=0):
+                probe_calls["info"] += 1
+                return super().read_device_info(debug=debug)
+
+            def list_sessions(self, debug=0):
+                probe_calls["sessions"] += 1
+                return []
+
+        controller = wizard.WizardController(
+            device_factory=lambda **_kwargs: FakeDevice(),
+            engine_factory=lambda device, background_reader=True: SilentMetadataEngine(device, model=None),
+            snapshot_function=lambda _backend: (),
+            sleep_function=sleep_calls.append,
+        )
+        state = controller.scan()
+        self.assertTrue(state.connected)
+        self.assertEqual(state.model, "PO-x00 family device (model not reported)")
+        self.assertEqual(
+            sleep_calls,
+            [wizard.SCAN_BOOT_RETRY_DELAY_SECONDS] * wizard.SCAN_BOOT_RETRY_ATTEMPTS,
+        )
+        expected_probes = 1 + wizard.SCAN_BOOT_RETRY_ATTEMPTS
+        self.assertEqual(probe_calls["handshake"], expected_probes)
+        self.assertEqual(probe_calls["info"], expected_probes)
+        self.assertEqual(probe_calls["sessions"], expected_probes)
+
+    def test_scan_protocol_b_without_model_does_not_retry(self):
+        sleep_calls: list[float] = []
+        probe_calls = {"info": 0}
+
+        class CountingProtocolBEngine(FakeEngine):
+            def read_device_info(self, debug=0):
+                probe_calls["info"] += 1
+                return super().read_device_info(debug=debug)
+
+        controller = wizard.WizardController(
+            device_factory=lambda **_kwargs: FakeDevice(
+                backend_name="serial",
+                descriptor={"vid_hex": "10C4", "pid_hex": "EA60"},
+                protocol_name="cms50f37",
+            ),
+            engine_factory=lambda device, background_reader=True: CountingProtocolBEngine(
+                device, protocol_name="cms50f37", model=None
+            ),
+            snapshot_function=lambda _backend: (),
+            sleep_function=sleep_calls.append,
+        )
+        state = controller.scan()
+        self.assertTrue(state.connected)
+        self.assertEqual(sleep_calls, [])
+        self.assertEqual(probe_calls["info"], 1)
+
     def test_poll_snapshot_changed(self):
         snapshots = iter([
             (),
