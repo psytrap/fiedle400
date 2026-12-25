@@ -7,6 +7,7 @@
 ## Roadmap
 - **Release:**
   - `P154` — Ship GitHub Release after `P023`, `P151`, and `P153` complete
+  - `P159` — Re-enable macOS CI tests and release asset
 - **Docs & agent hygiene:**
   - `P155` — Clean up `.agents/rules/` (remove obsolete rules, deduplicate review rubric)
 - **Desktop packaging & polish:**
@@ -36,7 +37,8 @@
 | [P156](P156-app-icons-linux-and-windows.md) | Add proper application icons on Linux and Windows |
 | [P157](P157-drop-pre-v1-po400-compatibility-shims.md) | Drop pre-v1 `po400` backward-compatibility shims (supersede `D-08`) |
 | [P158](P158-viewer-save-dialog-windows-and-browsers.md) | Verify HTML viewer Save As dialog on Windows and older browsers |
-| `P159` | *(next ID)* |
+| [P159](P159-reenable-macos-ci-and-release-asset.md) | Re-enable macOS CI tests and release asset |
+| `P160` | *(next ID)* |
 
 ## Plan Template
 

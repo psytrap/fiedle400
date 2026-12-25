@@ -25,8 +25,9 @@ jobs:
     strategy:
       # Linux is pinned to ubuntu-22.04, not ubuntu-latest (T-049): a PyInstaller binary
       # needs at least the glibc it was built against (Ubuntu 22.04 LTS = glibc 2.35).
+      # macOS temporarily omitted while GitHub's macOS runner pool stabilizes (P159).
       matrix:
-        include: ${{ fromJSON(inputs.windows_only && '[{"os":"windows","runner":"windows-latest","arch":"x64","asset_name":"fiedle400-windows-x64.exe"}]' || '[{"os":"windows","runner":"windows-latest","arch":"x64","asset_name":"fiedle400-windows-x64.exe"},{"os":"linux","runner":"ubuntu-22.04","arch":"x64","asset_name":"fiedle400-linux-x64.tar.gz"},{"os":"macos","runner":"macos-latest","arch":"arm64","asset_name":"fiedle400-macos-arm64"}]') }}
+        include: ${{ fromJSON(inputs.windows_only && '[{"os":"windows","runner":"windows-latest","arch":"x64","asset_name":"fiedle400-windows-x64.exe"}]' || '[{"os":"windows","runner":"windows-latest","arch":"x64","asset_name":"fiedle400-windows-x64.exe"},{"os":"linux","runner":"ubuntu-22.04","arch":"x64","asset_name":"fiedle400-linux-x64.tar.gz"}]') }}
 
     steps:
       - name: Checkout Code
@@ -147,7 +148,8 @@ jobs:
     # that the steps the README gives a Mac user make it run.
     name: macOS Quarantine Check
     needs: build
-    if: ${{ !inputs.windows_only }}
+    # Temporarily disabled while GitHub's macOS runner pool stabilizes (P159).
+    if: false
     runs-on: macos-latest
     steps:
       - name: Checkout Code
@@ -395,7 +397,8 @@ jobs:
 
   release:
     name: Create GitHub Release
-    needs: [build, installer-windows, quarantine-macos, linux-oldest-lts]
+    # quarantine-macos temporarily removed from needs (P159).
+    needs: [build, installer-windows, linux-oldest-lts]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
     # The repo's default Actions token is read-only (confirmed via
@@ -446,7 +449,6 @@ jobs:
             - **Linux**: Download `fiedle400-linux-x64.tar.gz`, extract it, then `./install.sh`
               (installs `fiedle400` to `~/.local/bin`). Device access needs a one-time root step:
               `sudo ./fiedle400_setup-udev.sh`. Then verify with `fiedle400 selftest`.
-            - **macOS**: Download `fiedle400-macos-arm64` (Apple Silicon M1/M2/M3/M4). It is unsigned:
-              run `chmod +x fiedle400-macos-arm64` and `xattr -d com.apple.quarantine fiedle400-macos-arm64` once.
+            - **macOS**: Temporarily omitted in this release while GitHub Actions macOS runners stabilize (`P159`).
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

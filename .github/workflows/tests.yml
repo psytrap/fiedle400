@@ -16,7 +16,8 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        runner: [ubuntu-latest, windows-latest, macos-latest]
+        # macos-latest temporarily omitted while GitHub's macOS runner pool stabilizes (P159).
+        runner: [ubuntu-latest, windows-latest]
         python: ['3.11']
 
     steps:
