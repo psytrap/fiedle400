@@ -2,6 +2,21 @@
 
 Notable user-facing changes for `fiedle400` (beta `0.x`). Protocol details live in [docs/PROTOCOL.md](docs/PROTOCOL.md) and release gates in [docs/RELEASE_PLAN.md](docs/RELEASE_PLAN.md).
 
+## 0.6.4 (2026-12-25)
+
+### Added
+- Clickable GitHub link in the desktop wizard **About** dialog (`docs/WIZARD_UI.md` §2.9).
+
+### Changed
+- Viewer **Save as edited HTML** and **Save as Report** filenames include the full `<start>_<end>` timestamp span; `install.sh` reports a clearer overwrite error.
+- Consolidated `fiedle400.protocol` constants into grouped namespaces (`P150`) and cleaned up raw protocol magic numbers in `tests/` (`P148`).
+
+### Fixed
+- Manual-mode subframe MSB reassembly (`bytes 3..4`) and `D0` kind/header documentation (`P071`).
+- Synchronized background HID reader flush barrier (`P091`).
+- Hardened `clear_memory()` erase-ACK and liveness check (`P147`/`P082`).
+- Hotplug boot-settle retry in desktop wizard `scan()` (`P149`).
+
 ## 0.6.3 (2026-12-25)
 
 ### Added

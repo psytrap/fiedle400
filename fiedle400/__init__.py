@@ -1,6 +1,6 @@
 """Pulsox PO-400 USB HID Pulse Oximeter Package"""
 
-__version__ = "0.6.3"
+__version__ = "0.6.4"
 
 from .engine import (
     DecodedPacket,
