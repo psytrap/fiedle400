@@ -26,7 +26,7 @@ jobs:
       # Linux is pinned to ubuntu-22.04, not ubuntu-latest (T-049): a PyInstaller binary
       # needs at least the glibc it was built against (Ubuntu 22.04 LTS = glibc 2.35).
       matrix:
-        include: ${{ fromJSON(inputs.windows_only && '[{"os":"windows","runner":"windows-latest","arch":"x64","asset_name":"fiedle400-windows-x64.exe"}]' || '[{"os":"windows","runner":"windows-latest","arch":"x64","asset_name":"fiedle400-windows-x64.exe"},{"os":"linux","runner":"ubuntu-22.04","arch":"x64","asset_name":"fiedle400-linux-x64.tar.gz"},{"os":"macos","runner":"macos-latest","arch":"arm64","asset_name":"fiedle400-macos-arm64"}]') }}
+        include: ${{ fromJSON(inputs.windows_only && '[{"os":"windows","runner":"windows-latest","arch":"x64","asset_name":"fiedle400-windows-x64.exe"}]' || '[{"os":"windows","runner":"windows-latest","arch":"x64","asset_name":"fiedle400-windows-x64.exe"},{"os":"linux","runner":"ubuntu-22.04","arch":"x64","asset_name":"fiedle400-linux-x64.tar.gz"},{"os":"macos","runner":"macos-14","arch":"arm64","asset_name":"fiedle400-macos-arm64"}]') }}
 
     steps:
       - name: Checkout Code
@@ -148,7 +148,7 @@ jobs:
     name: macOS Quarantine Check
     needs: build
     if: ${{ !inputs.windows_only }}
-    runs-on: macos-latest
+    runs-on: macos-14
     steps:
       - name: Checkout Code
         uses: actions/checkout@v5
