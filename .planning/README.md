@@ -9,6 +9,8 @@
   - `P154` — Ship GitHub Release after `P023`, `P151`, and `P153` complete
 - **Docs & agent hygiene:**
   - `P155` — Clean up `.agents/rules/` (remove obsolete rules, deduplicate review rubric)
+- **Desktop packaging & polish:**
+  - `P156` — Add proper application icons on Linux and Windows
 - **Long end:**
   - `P074` — `fiedle400 clear -s N` (single Auto-mode session) does not erase anything on real hardware
   - `P078` — First command after idle occasionally fails to find/reach the device, succeeds on retry
@@ -29,7 +31,8 @@
 | [P119](P119-hardware-emulator-bluetooth-hid.md) | Hardware emulator over Bluetooth and over USB HID |
 | [P154](P154-ship-github-release.md) | Ship GitHub Release after `P023`, `P151`, and `P153` complete |
 | [P155](P155-cleanup-agents-rules.md) | Clean up `.agents/rules/` (remove obsolete rules, deduplicate review rubric) |
-| `P156` | *(next ID)* |
+| [P156](P156-app-icons-linux-and-windows.md) | Add proper application icons on Linux and Windows |
+| `P157` | *(next ID)* |
 
 ## Plan Template
 
