@@ -2,6 +2,11 @@
 
 Notable user-facing changes for `fiedle400` (beta `0.x`). Protocol details live in [docs/PROTOCOL.md](docs/PROTOCOL.md) and release gates in [docs/RELEASE_PLAN.md](docs/RELEASE_PLAN.md).
 
+## 0.6.6 (2026-12-25)
+
+### Changed
+- Enlarged the built-in Linux Tk file chooser (`TkFDialog`) to `860x560` (clamped to screen margins) on first map.
+
 ## 0.6.5 (2026-12-25)
 
 ### Added
