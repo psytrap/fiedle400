@@ -842,19 +842,28 @@
       'T' + pad2(now.getHours()) + pad2(now.getMinutes()) + pad2(now.getSeconds());
   }
 
-  function currentCollisionSuffix() {
+  var initialDeviceIdPrefix = sanitizeFilenamePrefix(state.device_id);
+
+  function openedFileBaseStem() {
     var pathname = (typeof window !== 'undefined' && window.location && window.location.pathname) ? String(window.location.pathname) : '';
     if (!pathname) return '';
     var basename = pathname.replace(/^.*[\\/]/, '');
     try { basename = decodeURIComponent(basename); } catch (_error) {}
-    var stem = basename.replace(/\.html?$/i, '').replace(/(?:_edited|_report)$/i, '');
-    if (/_\d{8}_\d{6}$/.test(stem)) return '';
-    var match = /_(\d+)$/.exec(stem);
-    return match ? ('_' + match[1]) : '';
+    if (!/\.html?$/i.test(basename)) return '';
+    return basename.replace(/\.html?$/i, '').replace(/(?:_edited|_report)$/i, '');
   }
 
   function suggestedFilename(frozen) {
-    return sanitizeFilenamePrefix(state.device_id) + '_' + recordingTimestampSpan() + currentCollisionSuffix() + (frozen ? '_report' : '_edited') + '.html';
+    var suffix = (frozen ? '_report' : '_edited') + '.html';
+    var currentPrefix = sanitizeFilenamePrefix(state.device_id);
+    var stem = openedFileBaseStem();
+    if (stem) {
+      if (currentPrefix !== initialDeviceIdPrefix && stem.indexOf(initialDeviceIdPrefix + '_') === 0) {
+        stem = currentPrefix + stem.slice(initialDeviceIdPrefix.length);
+      }
+      return stem + suffix;
+    }
+    return currentPrefix + '_' + recordingTimestampSpan() + suffix;
   }
 
   function buildNextState(frozen) {
