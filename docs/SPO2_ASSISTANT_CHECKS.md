@@ -84,4 +84,5 @@ operation is needed.
 | ID | What | Probe script | Result |
 | :---: | :--- | :--- | :--- |
 | T-019 | SpO2 desaturation events (§7.2) | `make_desat_probe.py` | Validated (3 runs); Basal SpO2 differed, later decoded in T-031 |
-| P035 | Pulse-rate events (§7.3), Basal SpO2 rule (§7.1) | `make_pulse_basal_probe.py` | Deferred |
+| P035 | Pulse-rate events (§7.3), Basal SpO2 rule (§7.1) | `make_pulse_basal_probe.py` | Static-analysis verified in `P152` |
+| P153 | 10 h `spo2_assistant_check.spo2` full interop + SpO2/Pulse/Basal/Artifact check | `make_spo2_assistant_check.py` | **Validated (2026-12-25, Windows 8.1 `SpO2.exe`):** 19/19 XML metrics exact match (`2` SpO2 events, `1` severe `<88%`, `1` pulse event, `Basal SpO2 = 97.0`, `Time <88% = 0.6 min`, `Artifact = 0.1%`, `36,000` samples / 10 h) |

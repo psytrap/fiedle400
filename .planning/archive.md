@@ -8,6 +8,7 @@ Minimal archive of completed plans (and historical `T-NNN` tickets migrated from
 
 | Plan | Summary |
 | :---: | :--- |
+| `P153` | Created 10 h (`36,000` s) `scripts/make_spo2_assistant_check.py` generator (`spo2_assistant_check.{spo2,html}`, `expected_summary.json`), added optional pre-flight Gate `G15` in `docs/RELEASE_PLAN.md`, and validated `spo2_assistant_check.spo2` end-to-end in real Windows 8.1 `SpO2 Assistant` (`19/19` XML report metrics exact match + full 10 h overview chart and event ticks confirmed; logged in `docs/SPO2_ASSISTANT_CHECKS.md`) |
 | `P085` | Closed as completed: resolved via `ERASE_SETTLE_SECONDS = 3.0` + `list_sessions()` 3× empty retry, with the remaining silent-device false-positive path closed in `P147` (`P082` archived) |
 | `P073` | Closed as completed: all criteria verified on real PO-400 hardware (`A1 00` → `D1 00 00`, `A1 01` → `D1 01 00`, recording erased cleanly and `sessions` empty afterward) |
 | `P072` | Closed as completed: `SpO2.exe` static analysis (`A1 00`/`A1 01`), `_clear_manual()`, `TestClearManual`, `docs/PROTOCOL.md` §3.14 G, and real PO-400 confirmation (`P073`) complete |
