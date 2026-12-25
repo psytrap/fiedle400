@@ -19,6 +19,7 @@
   - `P108` — PO-300 Bluetooth support
   - `P119` — Hardware emulator over Bluetooth and over USB HID
   - `P157` — Drop pre-v1 `po400` backward-compatibility shims (supersede `D-08`)
+  - `P158` — Verify HTML viewer Save As dialog on Windows and older browsers
 
 ## Open Plans
 
@@ -34,7 +35,8 @@
 | [P155](P155-cleanup-agents-rules.md) | Clean up `.agents/rules/` (remove obsolete rules, deduplicate review rubric) |
 | [P156](P156-app-icons-linux-and-windows.md) | Add proper application icons on Linux and Windows |
 | [P157](P157-drop-pre-v1-po400-compatibility-shims.md) | Drop pre-v1 `po400` backward-compatibility shims (supersede `D-08`) |
-| `P158` | *(next ID)* |
+| [P158](P158-viewer-save-dialog-windows-and-browsers.md) | Verify HTML viewer Save As dialog on Windows and older browsers |
+| `P159` | *(next ID)* |
 
 ## Plan Template
 
