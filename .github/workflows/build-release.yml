@@ -20,26 +20,13 @@ jobs:
   build:
     name: Build ${{ matrix.os }} (${{ matrix.arch }})
     needs: test
-    if: ${{ !cancelled() && (needs.test.result == 'success' || (inputs.windows_only && needs.test.result == 'skipped' && matrix.os == 'windows')) }}
+    if: ${{ !cancelled() && (needs.test.result == 'success' || (inputs.windows_only && needs.test.result == 'skipped')) }}
     runs-on: ${{ matrix.runner }}
     strategy:
+      # Linux is pinned to ubuntu-22.04, not ubuntu-latest (T-049): a PyInstaller binary
+      # needs at least the glibc it was built against (Ubuntu 22.04 LTS = glibc 2.35).
       matrix:
-        include:
-          - os: windows
-            runner: windows-latest
-            arch: x64
-            asset_name: fiedle400-windows-x64.exe
-          - os: linux
-            # Pinned, not ubuntu-latest (T-049): a PyInstaller binary needs at least the
-            # glibc it was built against, and Ubuntu 22.04 LTS is the minimum supported Linux
-            # (psytrap, 2026-11-02). Build on the oldest supported release: glibc 2.35.
-            runner: ubuntu-22.04
-            arch: x64
-            asset_name: fiedle400-linux-x64.tar.gz
-          - os: macos
-            runner: macos-latest
-            arch: arm64
-            asset_name: fiedle400-macos-arm64
+        include: ${{ fromJSON(inputs.windows_only && '[{"os":"windows","runner":"windows-latest","arch":"x64","asset_name":"fiedle400-windows-x64.exe"}]' || '[{"os":"windows","runner":"windows-latest","arch":"x64","asset_name":"fiedle400-windows-x64.exe"},{"os":"linux","runner":"ubuntu-22.04","arch":"x64","asset_name":"fiedle400-linux-x64.tar.gz"},{"os":"macos","runner":"macos-latest","arch":"arm64","asset_name":"fiedle400-macos-arm64"}]') }}
 
     steps:
       - name: Checkout Code
