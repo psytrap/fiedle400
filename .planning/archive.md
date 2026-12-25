@@ -8,6 +8,9 @@ Minimal archive of completed plans (and historical `T-NNN` tickets migrated from
 
 | Plan | Summary |
 | :---: | :--- |
+| `P085` | Closed as completed: resolved via `ERASE_SETTLE_SECONDS = 3.0` + `list_sessions()` 3× empty retry, with the remaining silent-device false-positive path closed in `P147` (`P082` archived) |
+| `P073` | Closed as completed: all criteria verified on real PO-400 hardware (`A1 00` → `D1 00 00`, `A1 01` → `D1 01 00`, recording erased cleanly and `sessions` empty afterward) |
+| `P072` | Closed as completed: `SpO2.exe` static analysis (`A1 00`/`A1 01`), `_clear_manual()`, `TestClearManual`, `docs/PROTOCOL.md` §3.14 G, and real PO-400 confirmation (`P073`) complete |
 | `P152` | Independently verified Basal SpO2 (`0x54ced1..0x54d059`, inclusive `start..nadir`, no `criteria` dependency) and pulse-rate events (`0x532b39..0x532c20`, all 7 args + XML `0x4fd8e1..0x4fdb63`, `0x4c2200` valid check) via `SpO2.exe` disassembly with 1:1 parity to `desaturation.py`/`spo2_viewer.js`, audited all 3 real `.SpO2` captures in `archive/captures/po400/` cleanly through `read_spo2_file`, updated `docs/SPO2_FORMAT.md` §7.1/§7.3, and closed `P021`/`P035`/`P070` |
 | `P070` | Closed after `P152` triage: `SpO2.exe` is a frozen legacy binary already runtime-validated across 3 parameter runs in `T-019`, and `tests/test_desaturation_js_parity.py` locks Python and JS parity continuously |
 | `P035` | Closed after `P152` static verification: `SpO2.exe` disassembly proved Basal SpO2 (`0x54ced1..0x54d059`) and pulse-rate event detection/reporting (`0x532b39..0x532c20`, shared detector class runtime-validated in `T-019`) with zero bugs found; proof recorded in `docs/SPO2_FORMAT.md` §7.1/§7.3 |
