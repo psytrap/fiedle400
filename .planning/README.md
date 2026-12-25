@@ -10,6 +10,8 @@
   - `P151` — Configure default event-detection parameters
 - **SpO2 Assistant check:**
   - `P153` — 10 h `spo2_assistant_check.spo2` generator & optional pre-flight gate
+- **Release:**
+  - `P154` — Ship GitHub Release after `P023`, `P151`, and `P153` complete
 - **Long end:**
   - `P074` — `fiedle400 clear -s N` (single Auto-mode session) does not erase anything on real hardware
   - `P078` — First command after idle occasionally fails to find/reach the device, succeeds on retry
@@ -31,7 +33,8 @@
 | [P119](P119-hardware-emulator-bluetooth-hid.md) | Hardware emulator over Bluetooth and over USB HID |
 | [P151](P151-configure-default-event-parameters.md) | Configure default event-detection parameters |
 | [P153](P153-e2e-spo2-assistant-validation-probe.md) | 10 h `spo2_assistant_check.spo2` generator & optional pre-flight gate |
-| `P154` | *(next ID)* |
+| [P154](P154-ship-github-release.md) | Ship GitHub Release after `P023`, `P151`, and `P153` complete |
+| `P155` | *(next ID)* |
 
 ## Plan Template
 
