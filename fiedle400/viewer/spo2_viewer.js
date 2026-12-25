@@ -94,6 +94,9 @@
     return minutes + 'm ' + seconds + 's';
   }
   meta.textContent = formatTimestamp(records[0].timestamp) + ' to ' + formatTimestamp(records[recordCount - 1].timestamp) + ' -- duration ' + formatSeconds(recordCount);
+  // Recorded series (spo2Series/pulseSeries) stay immutable and feed chart plotting,
+  // hover tooltips, and raw No-signal / probe-out counts; effective series
+  // (effectiveSpo2/effectivePulse) null-mask excluded_ranges for event detection and stats.
   var spo2Series = records.map(function (record) { return record.spo2; });
   var pulseSeries = records.map(function (record) { return record.heart_rate; });
   var rawValidSpo2Count = 0;
