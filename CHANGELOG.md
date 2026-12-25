@@ -2,6 +2,16 @@
 
 Notable user-facing changes for `fiedle400` (beta `0.x`). Protocol details live in [docs/PROTOCOL.md](docs/PROTOCOL.md) and release gates in [docs/RELEASE_PLAN.md](docs/RELEASE_PLAN.md).
 
+## 0.6.5 (2026-12-25)
+
+### Added
+- Configurable default desaturation and pulse-rate event-detection parameters via `fiedle400 config` and the desktop wizard **Event defaults** modal with a 4-row footer (`P151`).
+- Interactive HTML viewer **Exclude** area selection with live metrics/event recalculation and `#spo2-state.excluded_ranges` persistence across saved HTML files (`P023`).
+- 10-hour synthetic `.SpO2` validation generator (`scripts/generate_spo2_assistant_check.py`) and optional `G15` release gate confirming 19/19 exact match against Windows `SpO2 Assistant` (`P152`/`P153`).
+
+### Changed
+- Updated `README.md` and `docs/WIZARD_UI.md` (including rendered **Event defaults** dialog screenshot) to reflect current features and configuration options.
+
 ## 0.6.4 (2026-12-25)
 
 ### Added
