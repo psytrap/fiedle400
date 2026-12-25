@@ -112,6 +112,7 @@ def build_viewer_html(records, device_id=None, event_parameters=None):
             "desaturation_events": True,
             "pulse_events": True,
         },
+        "excluded_ranges": [],
     }
     events_json = json.dumps(analysis).replace("<", "\\u003c")
     state_json = json.dumps(state).replace("<", "\\u003c")

@@ -340,6 +340,7 @@ class TestViewerEventBandLegendMarkup(unittest.TestCase):
             state["show"],
             {"spo2": True, "heart_rate": True, "desaturation_events": True, "pulse_events": True},
         )
+        self.assertEqual(state["excluded_ranges"], [])
 
     def test_comment_section_markup_and_css(self):
         self.assertIn('<div id="commentSection">', self.html)
@@ -361,6 +362,20 @@ class TestViewerEventBandLegendMarkup(unittest.TestCase):
         self.assertIn("body.frozen #commentInput { display: none !important; }", self.html)
         self.assertIn("body.frozen #commentStatic { display: block; }", self.html)
         self.assertIn("#commentStatic { display: block !important; border: 1px solid #999; min-height: 13.5em; }", self.html)
+
+    def test_excluded_controls_bar_css_and_pulse_analysis_label(self):
+        self.assertIn('<span id="excludedLegendItem"><span class="dotHatched"></span>Excluded</span>', self.html)
+        self.assertIn('<button id="excludeModeButton" type="button" aria-pressed="false">Exclude</button>', self.html)
+        self.assertIn('<div id="excludedBar">', self.html)
+        self.assertLess(self.html.index('<div id="chartWrapper">'), self.html.index('<div id="excludedBar">'))
+        self.assertLess(self.html.index('<div id="excludedBar">'), self.html.index('<table id="stats"></table>'))
+        self.assertIn('<span id="excludedEmpty">None</span>', self.html)
+        self.assertIn('<span id="excludedChips"></span>', self.html)
+        self.assertIn('<button id="clearExcludedButton" type="button">Clear all</button>', self.html)
+        self.assertIn(".dotHatched {", self.html)
+        self.assertIn("body.frozen #excludeModeButton, body.frozen .chipRemove, body.frozen #clearExcludedButton { display: none !important; }", self.html)
+        self.assertIn(".dot, .dotHatched { -webkit-print-color-adjust: exact; print-color-adjust: exact; }", self.html)
+        self.assertIn("'Pulse-rate analysis'", self.html)
 
 
 if __name__ == "__main__":

@@ -29,6 +29,51 @@
   .actionBar button.primary:hover { background: #2c5282; }
   #legend { margin-bottom: 0.5em; font-size: 0.9em; display: flex; align-items: center; gap: 1.5em; flex-wrap: wrap; }
   .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 0.4em; }
+  #excludedLegendItem { display: inline-flex; align-items: center; }
+  .dotHatched {
+    display: inline-block; width: 12px; height: 12px; margin-right: 0.4em; border-radius: 2px;
+    border: 1px solid rgba(71,85,105,0.75);
+    background: repeating-linear-gradient(
+      -45deg,
+      rgba(100,116,139,0.18),
+      rgba(100,116,139,0.18) 2px,
+      rgba(71,85,105,0.55) 2px,
+      rgba(71,85,105,0.55) 4px
+    );
+    vertical-align: -2px;
+  }
+  #excludeModeButton {
+    font-size: 0.85em; padding: 2px 9px; border-radius: 4px;
+    border: 1px solid #cbd5e0; background: #fff; color: #334155; cursor: pointer;
+  }
+  #excludeModeButton:hover { background: #edf2f7; }
+  #excludeModeButton.active {
+    background: #475569; border-color: #475569; color: #fff;
+  }
+  #excludedBar { margin-top: 0.7em; font-size: 0.9em; }
+  #excludedBarLabel { display: block; color: #000; font-weight: bold; margin-bottom: 0.35em; }
+  #excludedListRow { display: flex; align-items: center; gap: 0.45em; flex-wrap: wrap; font-size: 0.94em; min-height: 1.9em; }
+  #excludedEmpty { display: inline-flex; align-items: center; padding: 3px 0; line-height: 1.35; color: #888; font-style: italic; }
+  #excludedChips { display: inline-flex; align-items: center; gap: 0.4em; flex-wrap: wrap; }
+  .excludedChip {
+    display: inline-flex; align-items: center; gap: 0.3em; box-sizing: border-box;
+    background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 999px;
+    padding: 2px 8px; line-height: 1.35; color: #334155;
+  }
+  .excludedChip button.chipZoom {
+    background: none; border: none; padding: 0; color: inherit; font: inherit; line-height: inherit; cursor: pointer;
+  }
+  .excludedChip button.chipZoom:hover { text-decoration: underline; }
+  .excludedChip button.chipRemove {
+    background: none; border: none; padding: 0 2px; color: #64748b; font: inherit; font-weight: bold; line-height: inherit; cursor: pointer;
+  }
+  .excludedChip button.chipRemove:hover { color: #b91c1c; }
+  #clearExcludedButton {
+    display: none; align-items: center; box-sizing: border-box;
+    font: inherit; line-height: 1.35; padding: 2px 8px; border-radius: 999px;
+    border: 1px solid #cbd5e0; background: #fff; color: #475569; cursor: pointer;
+  }
+  #clearExcludedButton:hover { background: #edf2f7; }
   #resetZoom { display: none; font-size: 0.85em; color: #2b6cb0; cursor: pointer; text-decoration: underline; background: none; border: none; padding: 0; }
   #chartWrapper { position: relative; }
   canvas { background: #fff; border: 1px solid #ddd; display: block; width: 100%; }
@@ -73,13 +118,14 @@
   body.frozen #frozenParametersSummary { display: block; }
   body.frozen #commentInput { display: none !important; }
   body.frozen #commentStatic { display: block; }
+  body.frozen #excludeModeButton, body.frozen .chipRemove, body.frozen #clearExcludedButton { display: none !important; }
   @page { size: landscape; margin: 10mm; }
   @media print {
     body { margin: 0.5em; background: #fff; }
-    .actionBar, .stateBadge, #deviceIdInput, #commentInput, #resetZoom, #legend input[type=checkbox] { display: none !important; }
+    .actionBar, .stateBadge, #deviceIdInput, #commentInput, #resetZoom, #legend input[type=checkbox], #excludeModeButton, .chipRemove, #clearExcludedButton { display: none !important; }
     #deviceIdStatic { display: inline !important; }
     #commentStatic { display: block !important; border: 1px solid #999; min-height: 13.5em; }
-    .dot { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .dot, .dotHatched { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     #tooltip { display: none !important; }
     canvas { border: 1px solid #999; }
   }
@@ -101,11 +147,21 @@
   <label><input type="checkbox" id="showHeartRate" checked><span class="dot" style="background:#c05621"></span>Heart rate (bpm, range 30-220)</label>
   <label><input type="checkbox" id="showDesaturationEvents" checked><span class="dot" style="background:rgba(197,48,48,0.45)"></span>Desaturation events</label>
   <label><input type="checkbox" id="showPulseEvents" checked><span class="dot" style="background:rgba(214,158,46,0.55)"></span>Pulse-rate events</label>
+  <span id="excludedLegendItem"><span class="dotHatched"></span>Excluded</span>
+  <button id="excludeModeButton" type="button" aria-pressed="false">Exclude</button>
   <button id="resetZoom">Reset zoom</button>
 </div>
 <div id="chartWrapper">
   <canvas id="chart" height="420"></canvas>
   <div id="tooltip"></div>
+</div>
+<div id="excludedBar">
+  <div id="excludedBarLabel">Excluded</div>
+  <div id="excludedListRow">
+    <span id="excludedEmpty">None</span>
+    <span id="excludedChips"></span>
+    <button id="clearExcludedButton" type="button">Clear all</button>
+  </div>
 </div>
 <table id="stats"></table>
 <div id="eventParametersGroup" class="parameterGroup">

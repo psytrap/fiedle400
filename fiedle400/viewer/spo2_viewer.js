@@ -32,6 +32,7 @@
       { spo2: true, heart_rate: true, desaturation_events: true, pulse_events: true },
       initialState.show || {}
     ),
+    excluded_ranges: Array.isArray(initialState.excluded_ranges) ? initialState.excluded_ranges : [],
   };
 
   var deviceIdInput = document.getElementById('deviceIdInput');
@@ -95,6 +96,58 @@
   meta.textContent = formatTimestamp(records[0].timestamp) + ' to ' + formatTimestamp(records[recordCount - 1].timestamp) + ' -- duration ' + formatSeconds(recordCount);
   var spo2Series = records.map(function (record) { return record.spo2; });
   var pulseSeries = records.map(function (record) { return record.heart_rate; });
+  var rawValidSpo2Count = 0;
+  for (var i = 0; i < spo2Series.length; i++) {
+    var rawSpo2 = spo2Series[i];
+    if (rawSpo2 !== null && rawSpo2 !== undefined && rawSpo2 >= 1 && rawSpo2 <= 100) rawValidSpo2Count++;
+  }
+
+  function normalizeExcludedRanges(ranges) {
+    if (!Array.isArray(ranges) || !recordCount) return [];
+    var cleaned = [];
+    for (var i = 0; i < ranges.length; i++) {
+      var item = ranges[i];
+      if (!Array.isArray(item) || item.length !== 2) continue;
+      var firstIndex = parseInt(item[0], 10), secondIndex = parseInt(item[1], 10);
+      if (isNaN(firstIndex) || isNaN(secondIndex)) continue;
+      var rangeStart = Math.max(0, Math.min(recordCount - 1, Math.min(firstIndex, secondIndex)));
+      var rangeEnd = Math.max(0, Math.min(recordCount - 1, Math.max(firstIndex, secondIndex)));
+      cleaned.push([rangeStart, rangeEnd]);
+    }
+    cleaned.sort(function (first, second) { return first[0] - second[0] || first[1] - second[1]; });
+    var merged = [];
+    for (var j = 0; j < cleaned.length; j++) {
+      var currentRange = cleaned[j];
+      if (merged.length && currentRange[0] <= merged[merged.length - 1][1] + 1) {
+        merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], currentRange[1]);
+      } else {
+        merged.push([currentRange[0], currentRange[1]]);
+      }
+    }
+    return merged;
+  }
+
+  state.excluded_ranges = normalizeExcludedRanges(state.excluded_ranges);
+  var effectiveSpo2 = spo2Series.slice();
+  var effectivePulse = pulseSeries.slice();
+  var excludedMask = new Uint8Array(recordCount);
+
+  function rebuildEffectiveSeries() {
+    excludedMask.fill(0);
+    for (var i = 0; i < recordCount; i++) {
+      effectiveSpo2[i] = spo2Series[i];
+      effectivePulse[i] = pulseSeries[i];
+    }
+    for (var rangeIndex = 0; rangeIndex < state.excluded_ranges.length; rangeIndex++) {
+      var range = state.excluded_ranges[rangeIndex];
+      for (var k = range[0]; k <= range[1]; k++) {
+        excludedMask[k] = 1;
+        effectiveSpo2[k] = null;
+        effectivePulse[k] = null;
+      }
+    }
+  }
+  rebuildEffectiveSeries();
 
   // BEGIN desaturation-port (extracted and run under Node by tests/test_desaturation_js_parity.py, T-027)
   // Desaturation-event detection, ported from fiedle400/desaturation.py (SPO2_FORMAT.md
@@ -234,9 +287,9 @@
     if (isNaN(drop) || drop < 1 || drop > 20) return;
     if (isNaN(minTime) || minTime < 1 || minTime > EVENT_MAX_TIME) return;
     if (isNaN(criteria) || criteria < 1 || criteria > 99) return;
-    var events = detectEvents(spo2Series, drop, minTime);
+    var events = detectEvents(effectiveSpo2, drop, minTime);
     analysis.events = events;
-    analysis.summary = summarizeEvents(spo2Series, events, criteria);
+    analysis.summary = summarizeEvents(effectiveSpo2, events, criteria);
     analysis.parameters = { drop: drop, min_time: minTime, max_time: EVENT_MAX_TIME, criteria: criteria };
     state.parameters = analysis.parameters;
     renderFrozenParameters();
@@ -249,10 +302,10 @@
     var minTime = parseInt(document.getElementById('pulseMinimumTime').value, 10);
     if (isNaN(drop) || drop < 2 || drop > 20) return;
     if (isNaN(minTime) || minTime < 1 || minTime > EVENT_MAX_TIME) return;
-    var events = detectEvents(pulseSeries, drop, minTime, PULSE_HIGH, PULSE_INVALID);
+    var events = detectEvents(effectivePulse, drop, minTime, PULSE_HIGH, PULSE_INVALID);
     analysis.pulse = {
       events: events,
-      summary: summarizePulse(pulseSeries, events),
+      summary: summarizePulse(effectivePulse, events),
       parameters: { drop: drop, min_time: minTime, max_time: EVENT_MAX_TIME },
     };
     state.pulse_parameters = analysis.pulse.parameters;
@@ -260,15 +313,16 @@
     stats(); render();
   }
 
-  // Hydrate analysis parameters from #spo2-state; recompute only if they differ from #spo2-events.
+  // Hydrate analysis parameters and exclusions from #spo2-state; recompute if they differ from #spo2-events.
   if (
+    state.excluded_ranges.length > 0 ||
     state.parameters.drop !== analysis.parameters.drop ||
     state.parameters.min_time !== analysis.parameters.min_time ||
     state.parameters.criteria !== analysis.parameters.criteria
   ) {
-    var hydratedEvents = detectEvents(spo2Series, state.parameters.drop, state.parameters.min_time);
+    var hydratedEvents = detectEvents(effectiveSpo2, state.parameters.drop, state.parameters.min_time);
     analysis.events = hydratedEvents;
-    analysis.summary = summarizeEvents(spo2Series, hydratedEvents, state.parameters.criteria);
+    analysis.summary = summarizeEvents(effectiveSpo2, hydratedEvents, state.parameters.criteria);
     analysis.parameters = {
       drop: state.parameters.drop,
       min_time: state.parameters.min_time,
@@ -279,15 +333,16 @@
   state.parameters = analysis.parameters;
 
   if (
+    state.excluded_ranges.length > 0 ||
     state.pulse_parameters.drop !== analysis.pulse.parameters.drop ||
     state.pulse_parameters.min_time !== analysis.pulse.parameters.min_time
   ) {
     var hydratedPulseEvents = detectEvents(
-      pulseSeries, state.pulse_parameters.drop, state.pulse_parameters.min_time, PULSE_HIGH, PULSE_INVALID
+      effectivePulse, state.pulse_parameters.drop, state.pulse_parameters.min_time, PULSE_HIGH, PULSE_INVALID
     );
     analysis.pulse = {
       events: hydratedPulseEvents,
-      summary: summarizePulse(pulseSeries, hydratedPulseEvents),
+      summary: summarizePulse(effectivePulse, hydratedPulseEvents),
       parameters: {
         drop: state.pulse_parameters.drop,
         min_time: state.pulse_parameters.min_time,
@@ -332,6 +387,94 @@
   var context = canvas.getContext('2d');
   var tooltip = document.getElementById('tooltip');
   var resetButton = document.getElementById('resetZoom');
+  var excludedHatchPattern = null;
+  var excludeActive = false;
+  var excludeModeButton = document.getElementById('excludeModeButton');
+  var excludedEmpty = document.getElementById('excludedEmpty');
+  var excludedChips = document.getElementById('excludedChips');
+  var clearExcludedButton = document.getElementById('clearExcludedButton');
+
+  function setExcludeActive(active) {
+    excludeActive = Boolean(active) && !state.frozen;
+    if (excludeModeButton) {
+      if (excludeModeButton.classList) {
+        if (excludeActive) excludeModeButton.classList.add('active');
+        else excludeModeButton.classList.remove('active');
+      }
+      excludeModeButton.setAttribute('aria-pressed', excludeActive ? 'true' : 'false');
+    }
+    canvas.style.cursor = excludeActive ? 'crosshair' : 'default';
+  }
+  if (excludeModeButton) {
+    excludeModeButton.addEventListener('click', function () { setExcludeActive(!excludeActive); });
+  }
+  window.addEventListener('keydown', function (keyEvent) {
+    if (keyEvent.key === 'Escape' && excludeActive) setExcludeActive(false);
+  });
+
+  function applyExcludedChanges() {
+    state.excluded_ranges = normalizeExcludedRanges(state.excluded_ranges);
+    rebuildEffectiveSeries();
+    var events = detectEvents(effectiveSpo2, analysis.parameters.drop, analysis.parameters.min_time);
+    analysis.events = events;
+    analysis.summary = summarizeEvents(effectiveSpo2, events, analysis.parameters.criteria);
+    var pulseEvents = detectEvents(
+      effectivePulse, analysis.pulse.parameters.drop, analysis.pulse.parameters.min_time, PULSE_HIGH, PULSE_INVALID
+    );
+    analysis.pulse.events = pulseEvents;
+    analysis.pulse.summary = summarizePulse(effectivePulse, pulseEvents);
+    renderExcludedChips();
+    renderFrozenParameters();
+    stats();
+    render();
+  }
+
+  function renderExcludedChips() {
+    var ranges = state.excluded_ranges;
+    if (excludedEmpty) excludedEmpty.style.display = ranges.length ? 'none' : 'inline-flex';
+    if (clearExcludedButton) clearExcludedButton.style.display = (!state.frozen && ranges.length) ? 'inline-flex' : 'none';
+    if (!excludedChips) return;
+    excludedChips.innerHTML = '';
+    if (Array.isArray(excludedChips.children)) excludedChips.children.length = 0;
+    ranges.forEach(function (range, rangeIndex) {
+      var chip = document.createElement('span');
+      chip.className = 'excludedChip';
+      var zoomButton = document.createElement('button');
+      zoomButton.type = 'button';
+      zoomButton.className = 'chipZoom';
+      zoomButton.title = 'Zoom to this excluded range';
+      var durationSeconds = range[1] - range[0] + 1;
+      zoomButton.textContent =
+        formatTime(records[range[0]].timestamp) + '\u2013' +
+        formatTime(records[range[1]].timestamp) + ' (' + formatSeconds(durationSeconds) + ')';
+      zoomButton.addEventListener('click', function () {
+        var paddingSeconds = Math.max(30, Math.round(durationSeconds * 0.25));
+        viewStart = Math.max(0, range[0] - paddingSeconds);
+        viewEnd = Math.min(recordCount - 1, range[1] + paddingSeconds);
+        render();
+      });
+      chip.appendChild(zoomButton);
+      var removeButton = document.createElement('button');
+      removeButton.type = 'button';
+      removeButton.className = 'chipRemove';
+      removeButton.setAttribute('aria-label', 'Remove excluded range');
+      removeButton.textContent = '\u00d7';
+      removeButton.addEventListener('click', function () {
+        if (state.frozen) return;
+        state.excluded_ranges.splice(rangeIndex, 1);
+        applyExcludedChanges();
+      });
+      chip.appendChild(removeButton);
+      excludedChips.appendChild(chip);
+    });
+  }
+  if (clearExcludedButton) {
+    clearExcludedButton.addEventListener('click', function () {
+      if (state.frozen) return;
+      state.excluded_ranges = [];
+      applyExcludedChanges();
+    });
+  }
   var paddingLeft = 50, paddingRight = 55, paddingTop = 20, paddingBottom = 34;
 
   // Zoom window: [viewStart, viewEnd] indices into `records`, inclusive.
@@ -470,6 +613,40 @@
       });
     }
 
+    // User-excluded ranges (P023): hatched slate-grey overlay drawn behind raw series curves.
+    if (state.excluded_ranges.length) {
+      if (!excludedHatchPattern && typeof context.createPattern === 'function') {
+        var tile = document.createElement('canvas');
+        tile.width = 10; tile.height = 10;
+        var tileContext = tile.getContext && tile.getContext('2d');
+        if (tileContext) {
+          tileContext.fillStyle = 'rgba(100,116,139,0.16)';
+          tileContext.fillRect(0, 0, 10, 10);
+          tileContext.strokeStyle = 'rgba(71,85,105,0.42)';
+          tileContext.lineWidth = 1.25;
+          tileContext.beginPath();
+          tileContext.moveTo(-2, 10); tileContext.lineTo(10, -2);
+          tileContext.moveTo(0, 12); tileContext.lineTo(12, 0);
+          tileContext.stroke();
+          excludedHatchPattern = context.createPattern(tile, 'repeat');
+        }
+      }
+      state.excluded_ranges.forEach(function (range) {
+        if (range[1] < visibleStart || range[0] > visibleEnd) return;
+        var bandStart = xPosition(Math.max(range[0], visibleStart));
+        var bandEnd = xPosition(Math.min(range[1], visibleEnd));
+        var bandWidth = Math.max(3, bandEnd - bandStart);
+        context.fillStyle = excludedHatchPattern || 'rgba(100,116,139,0.28)';
+        context.fillRect(bandStart, paddingTop, bandWidth, plotHeight);
+        context.strokeStyle = 'rgba(71,85,105,0.65)';
+        context.lineWidth = 1;
+        context.beginPath();
+        context.moveTo(bandStart, paddingTop); context.lineTo(bandStart, paddingTop + plotHeight);
+        context.moveTo(bandStart + bandWidth, paddingTop); context.lineTo(bandStart + bandWidth, paddingTop + plotHeight);
+        context.stroke();
+      });
+    }
+
     if (show.spo2) drawSeries('spo2', '#2b6cb0', ySpo2);
     if (show.heart_rate) drawSeries('heart_rate', '#c05621', yHeartRate);
 
@@ -495,7 +672,8 @@
     tooltip.style.top = (mouseEvent.clientY - rect.top - 10) + 'px';
     tooltip.innerHTML = formatTime(record.timestamp) +
       (show.spo2 ? '<br>SpO2: ' + (record.spo2 === null ? '--' : record.spo2 + '%') : '') +
-      (show.heart_rate ? '<br>HR: ' + (record.heart_rate === null ? '--' : record.heart_rate + ' bpm') : '');
+      (show.heart_rate ? '<br>HR: ' + (record.heart_rate === null ? '--' : record.heart_rate + ' bpm') : '') +
+      (excludedMask[index] ? '<br><em>(excluded)</em>' : '');
   });
   canvas.addEventListener('mouseleave', function () { tooltip.style.display = 'none'; });
 
@@ -510,6 +688,15 @@
     var rect = canvas.getBoundingClientRect();
     dragStartX = mouseEvent.clientX - rect.left;
     dragStartIndex = nearestIndex(dragStartX);
+    if (excludeActive && !state.frozen) {
+      selectionDiv.style.background = 'rgba(71,85,105,0.22)';
+      selectionDiv.style.borderLeft = '1px dashed #475569';
+      selectionDiv.style.borderRight = '1px dashed #475569';
+    } else {
+      selectionDiv.style.background = 'rgba(43,108,176,0.12)';
+      selectionDiv.style.borderLeft = '1px solid #2b6cb0';
+      selectionDiv.style.borderRight = '1px solid #2b6cb0';
+    }
     selectionDiv.style.display = 'block';
     selectionDiv.style.left = dragStartX + 'px';
     selectionDiv.style.width = '0px';
@@ -532,9 +719,17 @@
     var dragged = Math.abs(pointerX - dragStartX) > 6; // ignore accidental tiny drags (treat as a click)
     dragStartX = null;
     if (dragged && endIndex !== null && dragStartIndex !== null && endIndex !== dragStartIndex) {
-      viewStart = Math.min(dragStartIndex, endIndex);
-      viewEnd = Math.max(dragStartIndex, endIndex);
-      render();
+      var rangeStart = Math.min(dragStartIndex, endIndex);
+      var rangeEnd = Math.max(dragStartIndex, endIndex);
+      if (excludeActive && !state.frozen) {
+        state.excluded_ranges.push([rangeStart, rangeEnd]);
+        setExcludeActive(false);
+        applyExcludedChanges();
+      } else {
+        viewStart = rangeStart;
+        viewEnd = rangeEnd;
+        render();
+      }
     }
   });
 
@@ -547,24 +742,28 @@
 
   // Session statistics, computed over the whole recording regardless of zoom.
   function stats() {
-    // spo2Series / pulseSeries already hold every reading (T-115 #10). Min and max are a loop:
-    // spreading 125k+ values into one call throws RangeError and leaves a blank page (T-115 #1).
+    // effectiveSpo2 / effectivePulse reflect user exclusions while leaving raw series intact.
+    // Min and max are a loop: spreading 125k+ values into one call throws RangeError (T-115 #1).
     function present(value) { return value !== null && value !== undefined; }
-    var spo2Readings = spo2Series.filter(present);
-    var heartRateReadings = pulseSeries.filter(present);
+    var spo2Readings = effectiveSpo2.filter(present);
+    var heartRateReadings = effectivePulse.filter(present);
     var summary = analysis.summary;
     function average(values) { return values.length ? (values.reduce(function (total, value) { return total + value; }, 0) / values.length) : null; }
     function lowest(values) { return values.reduce(function (low, value) { return value < low ? value : low; }, Infinity); }
     function highest(values) { return values.reduce(function (high, value) { return value > high ? value : high; }, -Infinity); }
-    // "No-signal / probe-out" and the Time-below-criteria row below both come from
-    // analysis.summary (desaturation-port), so they use the same 1..100 valid-sample
-    // definition as every other report value instead of each filtering on its own (T-044).
+    var excludedSeconds = state.excluded_ranges.reduce(function (total, range) { return total + (range[1] - range[0] + 1); }, 0);
+    var excludedText = formatSeconds(excludedSeconds) + ' (' + (100 * excludedSeconds / recordCount).toFixed(1) + '%' +
+      (state.excluded_ranges.length ? (', ' + state.excluded_ranges.length + (state.excluded_ranges.length === 1 ? ' range' : ' ranges')) : '') + ')';
+    // Raw "No-signal / probe-out" counts only raw invalid SpO2 samples (1..100);
+    // "Non-effective (artifact)" comes from analysis.summary (union of probe-out and excluded).
     var rows = [
       ['__group__', 'Recording'],
       ['Duration', formatSeconds(recordCount) + ' (' + recordCount + ' records)'],
       ['SpO2 min / avg / max', spo2Readings.length ? lowest(spo2Readings) + '% / ' + average(spo2Readings).toFixed(1) + '% / ' + highest(spo2Readings) + '%' : 'n/a'],
       ['Heart rate min / avg / max', heartRateReadings.length ? lowest(heartRateReadings) + ' / ' + average(heartRateReadings).toFixed(1) + ' / ' + highest(heartRateReadings) + ' bpm' : 'n/a'],
-      ['No-signal / probe-out', formatSeconds(recordCount - summary.valid_samples) + ' (' + summary.artifact_percent.toFixed(1) + '%)'],
+      ['No-signal / probe-out', formatSeconds(recordCount - rawValidSpo2Count) + ' (' + (100 * (recordCount - rawValidSpo2Count) / recordCount).toFixed(1) + '%)'],
+      ['Excluded', excludedText],
+      ['Non-effective (artifact)', formatSeconds(recordCount - summary.valid_samples) + ' (' + summary.artifact_percent.toFixed(1) + '%)'],
     ];
     function formatOneDecimal(value, unit) { return value === null || value === undefined ? 'n/a' : value.toFixed(1) + unit; }
     rows.push(
@@ -578,7 +777,7 @@
     );
     var pulseSummary = analysis.pulse.summary, pulseParameters = analysis.pulse.parameters;
     rows.push(
-      ['__group__', 'Pulse-rate events'],
+      ['__group__', 'Pulse-rate analysis'],
       ['Event index', formatOneDecimal(pulseSummary.index_per_hour, ' /hr') + ' (adjusted ' + formatOneDecimal(pulseSummary.adjusted_index_per_hour, ' /hr') + ')'],
       ['Pulse-rate events', pulseSummary.total_event + ' (amber bands; fall of at least ' + pulseParameters.drop + ' bpm over ' + pulseParameters.min_time + '-' + pulseParameters.max_time + ' s)'],
       ['Average event duration', formatOneDecimal(pulseSummary.average_event_duration_seconds, ' s')]
@@ -668,6 +867,7 @@
         desaturation_events: Boolean(show.desaturation_events),
         pulse_events: Boolean(show.pulse_events),
       },
+      excluded_ranges: state.excluded_ranges.map(function (range) { return [range[0], range[1]]; }),
     };
   }
 
@@ -683,6 +883,13 @@
     }
     var clonedStats = clone.querySelector('#stats');
     if (clonedStats) clonedStats.innerHTML = '';
+    var clonedChips = clone.querySelector('#excludedChips');
+    if (clonedChips) clonedChips.innerHTML = '';
+    var clonedExcludeButton = clone.querySelector('#excludeModeButton');
+    if (clonedExcludeButton) {
+      if (clonedExcludeButton.classList) clonedExcludeButton.classList.remove('active');
+      if (typeof clonedExcludeButton.setAttribute === 'function') clonedExcludeButton.setAttribute('aria-pressed', 'false');
+    }
     var clonedSelection = clone.querySelector('#zoomSelection');
     if (clonedSelection && clonedSelection.parentNode) clonedSelection.parentNode.removeChild(clonedSelection);
     var clonedReset = clone.querySelector('#resetZoom');
@@ -775,12 +982,14 @@
     if (document.body && document.body.classList) document.body.classList.add('frozen');
     if (deviceIdInput) deviceIdInput.disabled = true;
     if (commentInput) commentInput.disabled = true;
+    if (excludeModeButton) excludeModeButton.disabled = true;
     ['dropPercent', 'minimumTime', 'criteriaLevel', 'pulseDropBpm', 'pulseMinimumTime'].forEach(function (id) {
       var input = document.getElementById(id);
       if (input) input.disabled = true;
     });
   }
 
+  renderExcludedChips();
   stats();
   render();
 })();

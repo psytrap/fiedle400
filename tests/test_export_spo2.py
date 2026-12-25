@@ -433,8 +433,8 @@ class Finding10ViewerReusesTheSeries(unittest.TestCase):
         page = spo2_viewer.build_viewer_html(_records_at(REVIEW_START, 3))
         body = page[page.index("function stats()"):]
         body = body[:body.index("\n  }\n")]
-        self.assertIn("spo2Series", body)
-        self.assertIn("pulseSeries", body)
+        self.assertIn("effectiveSpo2", body)
+        self.assertIn("effectivePulse", body)
         self.assertIsNone(re.search(r"records\.map", body))
 
 

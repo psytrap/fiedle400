@@ -5,8 +5,6 @@
 - **Roadmap:** Active below (sync on close).
 
 ## Roadmap
-- **HTML viewer features:**
-  - `P023` — Viewer area-exclusion selection
 - **Release:**
   - `P154` — Ship GitHub Release after `P023`, `P151`, and `P153` complete
 - **Docs & agent hygiene:**
@@ -23,7 +21,6 @@
 
 | Plan | Summary |
 | :--- | :--- |
-| [P023](P023-viewer-blocked-areas-and-exportable-settings.md) | Viewer area-exclusion selection |
 | [P074](P074-auto-mode-single-session-erase-does-not-work.md) | `fiedle400 clear -s N` (single Auto-mode session) does not erase anything on real hardware |
 | [P078](P078-transient-first-command-usb-hiccup.md) | First command after idle occasionally fails to find/reach the device, succeeds on retry |
 | [P080](P080-viewer-spo2-hr-histogram.md) | SpO2/HR histogram in the HTML viewer |

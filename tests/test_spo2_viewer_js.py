@@ -128,6 +128,9 @@ var context = {
       fillStyle: this.fillStyle,
       textAlign: this.textAlign
     });
+  },
+  createPattern: function (_source, repeat) {
+    return 'pattern:excluded-hatch:' + repeat;
   }
 };
 
@@ -172,6 +175,10 @@ var elements = {
   'showHeartRate': makeElement('showHeartRate', { checked: true }),
   'showDesaturationEvents': makeElement('showDesaturationEvents', { checked: true }),
   'showPulseEvents': makeElement('showPulseEvents', { checked: true }),
+  'excludeModeButton': makeElement('excludeModeButton'),
+  'excludedEmpty': makeElement('excludedEmpty', { style: { display: 'inline-flex' } }),
+  'excludedChips': makeElement('excludedChips'),
+  'clearExcludedButton': makeElement('clearExcludedButton', { style: { display: 'none' } }),
   'dropPercent': makeElement('dropPercent'),
   'minimumTime': makeElement('minimumTime'),
   'criteriaLevel': makeElement('criteriaLevel'),
@@ -212,6 +219,10 @@ var document = {
         style: Object.assign({}, elements.tooltip.style)
       });
       var cloneStats = makeElement('stats', { innerHTML: elements.stats.innerHTML });
+      var cloneExcludedChips = makeElement('excludedChips', { innerHTML: elements.excludedChips.children.length ? '<span>chip</span>' : '' });
+      var cloneExcludeModeButton = makeElement('excludeModeButton', {
+        classList: makeClassList(elements.excludeModeButton.classList.list())
+      });
       var cloneSelectionWrapper = makeElement('chartWrapper');
       var cloneSelection = makeElement('zoomSelection');
       cloneSelectionWrapper.appendChild(cloneSelection);
@@ -231,6 +242,8 @@ var document = {
         'title': cloneTitle,
         '#tooltip': cloneTooltip,
         '#stats': cloneStats,
+        '#excludedChips': cloneExcludedChips,
+        '#excludeModeButton': cloneExcludeModeButton,
         '#zoomSelection': cloneSelection,
         '#resetZoom': cloneReset,
         '#meta': cloneMeta,
@@ -247,12 +260,15 @@ var document = {
           var bodyClasses = cloneBody.classList.list().join(' ');
           var inputVal = cloneInput.getAttribute('value');
           var commentStaticClasses = cloneCommentStatic.classList.list().join(' ');
+          var excludeBtnClasses = cloneExcludeModeButton.classList.list().join(' ');
           return '<html><head><title>' + cloneTitle.textContent + '</title></head>' +
             '<body class="' + bodyClasses + '">' +
             '<input id="deviceIdInput" value="' + (inputVal === null ? '' : inputVal) + '">' +
             '<span id="deviceIdStatic">' + cloneStatic.textContent + '</span>' +
             '<div id="meta">' + cloneMeta.textContent + '</div>' +
+            '<button id="excludeModeButton" class="' + excludeBtnClasses + '">Exclude</button>' +
             '<div id="tooltip" style="display:' + cloneTooltip.style.display + '">' + cloneTooltip.innerHTML + '</div>' +
+            '<span id="excludedChips">' + cloneExcludedChips.innerHTML + '</span>' +
             '<table id="stats">' + cloneStats.innerHTML + '</table>' +
             (cloneSelectionWrapper.children.length ? '<div id="zoomSelection"></div>' : '') +
             '<div id="frozenParametersSummary">' + cloneFrozenSummary.textContent + '</div>' +
@@ -269,13 +285,25 @@ var document = {
     return elements[id];
   },
   createElement: function (tag) {
-    var el = makeElement('created:' + tag + ':' + createdElements.length, {
+    var extra = {
       click: function () {
         if (tag === 'a' && this.href && this.download) {
           savedDownloads.push({ filename: this.download, html: blobStore[this.href] || '', via: 'blob' });
         }
       }
-    });
+    };
+    if (tag === 'canvas') {
+      extra.width = 0;
+      extra.height = 0;
+      extra.getContext = function () {
+        return {
+          fillStyle: '', strokeStyle: '', lineWidth: 1,
+          fillRect: function () {}, beginPath: function () {},
+          moveTo: function () {}, lineTo: function () {}, stroke: function () {}
+        };
+      };
+    }
+    var el = makeElement('created:' + tag + ':' + createdElements.length, extra);
     createdElements.push(el);
     return el;
   }
@@ -361,8 +389,22 @@ function takeSnapshot() {
     selectionDiv: selectionDiv ? {
       display: selectionDiv.style.display,
       left: selectionDiv.style.left,
-      width: selectionDiv.style.width
+      width: selectionDiv.style.width,
+      borderLeft: selectionDiv.style.borderLeft || ''
     } : null,
+    excludeModeButton: {
+      active: elements.excludeModeButton.classList.contains('active'),
+      ariaPressed: elements.excludeModeButton.getAttribute('aria-pressed'),
+      disabled: Boolean(elements.excludeModeButton.disabled)
+    },
+    canvasCursor: canvas.style.cursor || '',
+    excludedEmptyDisplay: elements.excludedEmpty.style.display || '',
+    clearExcludedDisplay: elements.clearExcludedButton.style.display || '',
+    excludedChips: elements.excludedChips.children.map(function (chip) {
+      return {
+        text: chip.children[0] ? chip.children[0].textContent : ''
+      };
+    }),
     canvas: {
       width: canvas.width,
       height: canvas.height,
@@ -420,6 +462,10 @@ function flushMicrotasks() {
     } else if (step.action === 'set_viewport') {
       if (step.clientWidth !== undefined) parentElement.clientWidth = step.clientWidth;
       if (step.devicePixelRatio !== undefined) window.devicePixelRatio = step.devicePixelRatio;
+    } else if (step.action === 'click_chip_zoom') {
+      elements.excludedChips.children[step.index].children[0].dispatchEvent('click', {});
+    } else if (step.action === 'click_chip_remove') {
+      elements.excludedChips.children[step.index].children[1].dispatchEvent('click', {});
     } else {
       throw new Error('Unknown step action: ' + step.action);
     }
@@ -523,6 +569,7 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
     GREY_BAND = "rgba(160,160,160,0.22)"
     RED_BAND = "rgba(197,48,48,0.18)"
     AMBER_BAND = "rgba(214,158,46,0.28)"
+    EXCLUDED_PATTERN = "pattern:excluded-hatch:repeat"
     SPO2_COLOR = "#2b6cb0"
     HR_COLOR = "#c05621"
     AXIS_COLOR = "#ccc"
@@ -589,10 +636,13 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
             "1m 0s (60 records)",
             "No-signal / probe-out",
             "0m 7s (11.7%)",
+            "Excluded",
+            "0m 0s (0.0%)",
+            "Non-effective (artifact)",
             "Desaturation analysis",
             "1 (red bands; fall of at least 4% over 10-180 s)",
             "Basal SpO2",
-            "Pulse-rate events",
+            "Pulse-rate analysis",
             "1 (amber bands; fall of at least 6 bpm over 8-180 s)",
         ):
             self.assertIn(expected, stats_html)
@@ -719,6 +769,7 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
             "display": "block",
             "left": "250px",
             "width": "300px",
+            "borderLeft": "1px solid #2b6cb0",
         })
         self.assertEqual(snaps["zoomed"]["selectionDiv"]["display"], "none")
         self.assertEqual(snaps["zoomed"]["resetZoomDisplay"], "inline")
@@ -1149,6 +1200,218 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
         )["initial"]
         self.assertEqual(legacy["commentInput"], {"value": "", "disabled": False})
         self.assertEqual(legacy["commentStatic"], {"textContent": "None", "classes": ["emptyComment"]})
+
+    def test_exclude_mode_one_shot_drag_cancel_stats_and_chips(self):
+        records = _make_sample_recording()
+        # canvasLeft=20, paddingLeft=50, clientWidth=900, paddingRight=55 -> plotWidth=795
+        # index i -> clientX = 70 + round((i / 59) * 795)
+        def client_x_for(index):
+            return 70 + round((index / 59) * 795)
+
+        steps = [
+            # Toggle Exclude on, then cancel via Escape
+            {"action": "dispatch", "target": "excludeModeButton", "type": "click"},
+            {"action": "snapshot", "name": "exclude_on"},
+            {"action": "dispatch", "target": "window", "type": "keydown", "event": {"key": "Escape"}},
+            {"action": "snapshot", "name": "after_esc"},
+            # Toggle on, then cancel via second click
+            {"action": "dispatch", "target": "excludeModeButton", "type": "click"},
+            {"action": "dispatch", "target": "excludeModeButton", "type": "click"},
+            {"action": "snapshot", "name": "after_second_click"},
+            # Activate Exclude and drag across the first desat+pulse event + raw probe-out (indices 9..27)
+            {"action": "dispatch", "target": "excludeModeButton", "type": "click"},
+            {"action": "dispatch", "target": "chart", "type": "mousedown", "event": {"clientX": client_x_for(9), "clientY": 150}},
+            {"action": "dispatch", "target": "chart", "type": "mousemove", "event": {"clientX": client_x_for(27), "clientY": 150}},
+            {"action": "snapshot", "name": "during_exclude_drag"},
+            {"action": "dispatch", "target": "window", "type": "mouseup", "event": {"clientX": client_x_for(27), "clientY": 150}},
+            {"action": "snapshot", "name": "after_first_exclude"},
+            # Hover inside excluded range (index 15) and outside (index 2)
+            {"action": "dispatch", "target": "chart", "type": "mousemove", "event": {"clientX": client_x_for(15), "clientY": 150}},
+            {"action": "snapshot", "name": "hover_excluded"},
+            {"action": "dispatch", "target": "chart", "type": "mousemove", "event": {"clientX": client_x_for(2), "clientY": 150}},
+            {"action": "snapshot", "name": "hover_normal"},
+            # Next drag without clicking Exclude zooms (one-shot auto-deactivated)
+            {"action": "dispatch", "target": "chart", "type": "mousedown", "event": {"clientX": client_x_for(10), "clientY": 150}},
+            {"action": "dispatch", "target": "window", "type": "mouseup", "event": {"clientX": client_x_for(40), "clientY": 150}},
+            {"action": "snapshot", "name": "after_zoom_drag"},
+            {"action": "dispatch", "target": "resetZoom", "type": "click"},
+            # Add an adjacent range (28..30) -> merges with 9..27 into 9..30; then a separate range (45..48)
+            {"action": "dispatch", "target": "excludeModeButton", "type": "click"},
+            {"action": "dispatch", "target": "chart", "type": "mousedown", "event": {"clientX": client_x_for(28), "clientY": 150}},
+            {"action": "dispatch", "target": "window", "type": "mouseup", "event": {"clientX": client_x_for(30), "clientY": 150}},
+            {"action": "dispatch", "target": "excludeModeButton", "type": "click"},
+            {"action": "dispatch", "target": "chart", "type": "mousedown", "event": {"clientX": client_x_for(45), "clientY": 150}},
+            {"action": "dispatch", "target": "window", "type": "mouseup", "event": {"clientX": client_x_for(48), "clientY": 150}},
+            {"action": "snapshot", "name": "two_ranges"},
+            # Click chip text to zoom to second range
+            {"action": "click_chip_zoom", "index": 1},
+            {"action": "snapshot", "name": "after_chip_zoom"},
+            # Remove first chip (9..30) -> original desat & pulse events return
+            {"action": "click_chip_remove", "index": 0},
+            {"action": "snapshot", "name": "after_remove_first"},
+            # Clear all -> back to empty
+            {"action": "dispatch", "target": "clearExcludedButton", "type": "click"},
+            {"action": "snapshot", "name": "after_clear_all"},
+        ]
+        snaps = self._run_viewer(records, steps=steps)
+
+        # Initial state: no exclusions
+        self.assertEqual(snaps["initial"]["excludedEmptyDisplay"], "inline-flex")
+        self.assertEqual(snaps["initial"]["clearExcludedDisplay"], "none")
+        self.assertEqual(snaps["initial"]["excludedChips"], [])
+
+        # Exclude mode activation & cancellation
+        self.assertEqual(snaps["exclude_on"]["excludeModeButton"], {"active": True, "ariaPressed": "true", "disabled": False})
+        self.assertEqual(snaps["exclude_on"]["canvasCursor"], "crosshair")
+        self.assertEqual(snaps["after_esc"]["excludeModeButton"], {"active": False, "ariaPressed": "false", "disabled": False})
+        self.assertEqual(snaps["after_esc"]["canvasCursor"], "default")
+        self.assertEqual(snaps["after_second_click"]["excludeModeButton"]["active"], False)
+
+        # Slate dashed selection box during exclude drag
+        self.assertEqual(snaps["during_exclude_drag"]["selectionDiv"]["borderLeft"], "1px dashed #475569")
+
+        # After excluding 9..27 (19 samples; overlaps 2 raw probe-out at 26..27):
+        # Raw probe-out stays 7 (index 5, 26..29, 58..59) = 11.7%.
+        # Excluded = 19s (31.7%, 1 range).
+        # Union non-effective = 7 + 19 - 2 = 24s (40.0%).
+        # Both the 4% desat event (9..21) and 6 bpm pulse event (11..21) are eliminated.
+        first = snaps["after_first_exclude"]
+        self.assertEqual(first["excludeModeButton"]["active"], False)
+        self.assertEqual(first["canvasCursor"], "default")
+        self.assertEqual(first["excludedEmptyDisplay"], "none")
+        self.assertEqual(first["clearExcludedDisplay"], "inline-flex")
+        self.assertEqual(first["excludedChips"], [{"text": "22:00:09\u201322:00:27 (0m 19s)"}])
+        self.assertIn("<th>No-signal / probe-out</th><td>0m 7s (11.7%)</td>", first["statsHtml"])
+        self.assertIn("<th>Excluded</th><td>0m 19s (31.7%, 1 range)</td>", first["statsHtml"])
+        self.assertIn("<th>Non-effective (artifact)</th><td>0m 24s (40.0%)</td>", first["statsHtml"])
+        self.assertIn("0 (red bands; fall of at least 4% over 10-180 s)", first["statsHtml"])
+        self.assertIn("0 (amber bands; fall of at least 6 bpm over 8-180 s)", first["statsHtml"])
+        self.assertEqual(len(_fill_rects(first["ops"], self.RED_BAND)), 0)
+        self.assertEqual(len(_fill_rects(first["ops"], self.AMBER_BAND)), 0)
+
+        # Excluded hatched overlay drawn behind SpO2 & HR curves
+        excluded_rects = _fill_rects(first["ops"], self.EXCLUDED_PATTERN)
+        self.assertEqual(len(excluded_rects), 1)
+        last_excluded = max(i for i, op in enumerate(first["ops"]) if op.get("fillStyle") == self.EXCLUDED_PATTERN)
+        first_spo2 = min(i for i, op in enumerate(first["ops"]) if op["op"] == "stroke" and op["strokeStyle"] == self.SPO2_COLOR)
+        self.assertLess(last_excluded, first_spo2)
+
+        # Tooltip shows (excluded) only inside excluded range
+        self.assertIn("<br><em>(excluded)</em>", snaps["hover_excluded"]["tooltip"]["innerHTML"])
+        self.assertNotIn("(excluded)", snaps["hover_normal"]["tooltip"]["innerHTML"])
+
+        # Subsequent drag zoomed rather than adding a second exclusion
+        self.assertEqual(snaps["after_zoom_drag"]["resetZoomDisplay"], "inline")
+        self.assertEqual(len(snaps["after_zoom_drag"]["excludedChips"]), 1)
+
+        # Adjacent merge (9..27 + 28..30 -> 9..30, 22s) + separate (45..48, 4s) = 26s, 2 ranges
+        two = snaps["two_ranges"]
+        self.assertEqual(two["excludedChips"], [
+            {"text": "22:00:09\u201322:00:30 (0m 22s)"},
+            {"text": "22:00:45\u201322:00:48 (0m 4s)"},
+        ])
+        self.assertIn("<th>Excluded</th><td>0m 26s (43.3%, 2 ranges)</td>", two["statsHtml"])
+
+        # Chip zoom activates zoom window
+        self.assertEqual(snaps["after_chip_zoom"]["resetZoomDisplay"], "inline")
+
+        # Removing first chip restores both original events while keeping second chip
+        after_remove = snaps["after_remove_first"]
+        self.assertEqual(after_remove["excludedChips"], [{"text": "22:00:45\u201322:00:48 (0m 4s)"}])
+        self.assertIn("1 (red bands; fall of at least 4% over 10-180 s)", after_remove["statsHtml"])
+        self.assertIn("1 (amber bands; fall of at least 6 bpm over 8-180 s)", after_remove["statsHtml"])
+
+        # Clear all restores empty state
+        cleared = snaps["after_clear_all"]
+        self.assertEqual(cleared["excludedChips"], [])
+        self.assertEqual(cleared["excludedEmptyDisplay"], "inline-flex")
+        self.assertEqual(cleared["clearExcludedDisplay"], "none")
+        self.assertIn("<th>Excluded</th><td>0m 0s (0.0%)</td>", cleared["statsHtml"])
+
+    def test_excluded_ranges_normalization_serialization_and_frozen_mode(self):
+        records = _make_sample_recording()
+        # Hydrate unsorted, reversed, out-of-bounds, overlapping, adjacent, and malformed ranges
+        messy_state = {
+            "version": 1,
+            "state": "edited",
+            "frozen": False,
+            "device_id": "Alice",
+            "excluded_ranges": [
+                "bad",
+                [None, 5],
+                [50, 999],   # clamped to [50, 59]
+                [21, 9],     # reversed -> [9, 21]
+                [22, 24],    # adjacent to [9, 21] -> merges to [9, 24]
+                [15, 20],    # contained in [9, 24]
+                [-5, 2],     # clamped to [0, 2]
+            ],
+        }
+        snaps = self._run_viewer(
+            records,
+            state_override=messy_state,
+            steps=[
+                {"action": "dispatch", "target": "excludeModeButton", "type": "click"},
+                {"action": "dispatch", "target": "saveEditedButton", "type": "click"},
+                {"action": "dispatch", "target": "saveReportButton", "type": "click"},
+                {"action": "snapshot", "name": "after_saves"},
+            ],
+        )
+        init = snaps["initial"]
+        self.assertEqual(init["excludedChips"], [
+            {"text": "22:00:00\u201322:00:02 (0m 3s)"},
+            {"text": "22:00:09\u201322:00:24 (0m 16s)"},
+            {"text": "22:00:50\u201322:00:59 (0m 10s)"},
+        ])
+        self.assertIn("0 (red bands; fall of at least 4% over 10-180 s)", init["statsHtml"])
+        self.assertIn("0 (amber bands; fall of at least 6 bpm over 8-180 s)", init["statsHtml"])
+
+        downloads = snaps["after_saves"]["savedDownloads"]
+        self.assertEqual(len(downloads), 2)
+        edited_html, report_html = downloads[0]["html"], downloads[1]["html"]
+        self.assertIn('<span id="excludedChips"></span>', edited_html)
+        self.assertIn('<button id="excludeModeButton" class="">Exclude</button>', edited_html)
+
+        state_tag = '<script id="spo2-state" type="application/json">'
+        edited_start = edited_html.index(state_tag) + len(state_tag)
+        edited_state_json = edited_html[edited_start:edited_html.index("</script>", edited_start)]
+        edited_state = json.loads(edited_state_json)
+        self.assertEqual(edited_state["excluded_ranges"], [[0, 2], [9, 24], [50, 59]])
+
+        report_start = report_html.index(state_tag) + len(state_tag)
+        report_state_json = report_html[report_start:report_html.index("</script>", report_start)]
+        report_state = json.loads(report_state_json)
+        self.assertTrue(report_state["frozen"])
+        self.assertEqual(report_state["excluded_ranges"], [[0, 2], [9, 24], [50, 59]])
+
+        # Frozen report: read-only exclusions, chip zoom still works, remove/clear/exclude ignored
+        frozen_snaps = self._run_viewer(
+            records,
+            state_override=report_state_json,
+            steps=[
+                {"action": "dispatch", "target": "excludeModeButton", "type": "click"},
+                {"action": "click_chip_remove", "index": 0},
+                {"action": "dispatch", "target": "clearExcludedButton", "type": "click"},
+                {"action": "click_chip_zoom", "index": 1},
+                {"action": "snapshot", "name": "after_frozen_attempts"},
+            ],
+        )
+        frozen_init = frozen_snaps["initial"]
+        self.assertTrue(frozen_init["excludeModeButton"]["disabled"])
+        self.assertEqual(frozen_init["clearExcludedDisplay"], "none")
+        self.assertEqual(len(frozen_init["excludedChips"]), 3)
+
+        frozen_after = frozen_snaps["after_frozen_attempts"]
+        self.assertFalse(frozen_after["excludeModeButton"]["active"])
+        self.assertEqual(len(frozen_after["excludedChips"]), 3)
+        self.assertEqual(frozen_after["resetZoomDisplay"], "inline")
+
+        # Legacy #spo2-state without excluded_ranges hydrates cleanly to []
+        legacy = self._run_viewer(
+            records,
+            state_override=json.dumps({"version": 1, "state": "edited", "frozen": False, "device_id": "Bob"}),
+        )["initial"]
+        self.assertEqual(legacy["excludedChips"], [])
+        self.assertIn("<th>Excluded</th><td>0m 0s (0.0%)</td>", legacy["statsHtml"])
 
 
 if __name__ == "__main__":
