@@ -2,6 +2,11 @@
 
 Notable user-facing changes for `fiedle400` (beta `0.x`). Protocol details live in [docs/PROTOCOL.md](docs/PROTOCOL.md) and release gates in [docs/RELEASE_PLAN.md](docs/RELEASE_PLAN.md).
 
+## 0.6.12 (2026-12-25)
+
+### Changed
+- Restored macOS arm64 CI tests, quarantine check, and release binary (`P159`).
+
 ## 0.6.11 (2026-12-25)
 
 ### Added
