@@ -33,7 +33,7 @@ Use the real SpO2 Assistant on the Windows 8.1 laptop (setup and access as in T-
 or a VM. Never touch the oximeter for this: the probe is a file, and no device or flash
 operation is needed.
 
-1. Copy the probe files to a working folder on the laptop (T-019 used `C:\Users\mik\fiedle400\`).
+1. Copy the probe files to a working folder on the laptop (e.g., `C:\Users\<user>\fiedle400\`).
 2. Open `<name>.SpO2` in SpO2 Assistant. If it is rejected, stop: that is an interop finding
    (compare with T-011), not an algorithm finding.
 3. Open the **Analyseparameter** dialog and take a screenshot before every run, so the

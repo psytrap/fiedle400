@@ -1418,13 +1418,13 @@ class TestSpo2ViewerJsBehavior(unittest.TestCase):
         records = _make_sample_recording()
         cases = [
             (
-                "/home/mik/Documents/fiedle400/user_2026-12-24T041937_2026-12-24T095634_3.html",
+                "/home/user/Documents/fiedle400/user_2026-12-24T041937_2026-12-24T095634_3.html",
                 None,
                 "user_2026-12-24T041937_2026-12-24T095634_3_edited.html",
                 "user_2026-12-24T041937_2026-12-24T095634_3_report.html",
             ),
             (
-                "/home/mik/Documents/fiedle400/user_2026-12-24T041937_2026-12-24T095634_3_edited.html",
+                "/home/user/Documents/fiedle400/user_2026-12-24T041937_2026-12-24T095634_3_edited.html",
                 "alice",
                 "alice_2026-12-24T041937_2026-12-24T095634_3_edited.html",
                 "alice_2026-12-24T041937_2026-12-24T095634_3_report.html",
