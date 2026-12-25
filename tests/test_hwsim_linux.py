@@ -49,16 +49,13 @@ from fiedle400.hid_driver import (  # noqa: E402
 )
 from fiedle400.protocol import (  # noqa: E402
     Commands,
+    Decompression,
     Framing,
     Opcode,
     ResponseHeader,
+    Series,
     StorageSubcommand,
     calculate_checksum_7bit,
-)
-from fiedle400.protocol.commands import SERIES_PULSE, SERIES_SPO2  # noqa: E402
-from fiedle400.protocol.decompression import (  # noqa: E402
-    ED_SUBFRAME_LENGTH,
-    ED_SUBFRAME_PAYLOAD_END,
     decode_ed_subframes,
 )
 
@@ -227,23 +224,26 @@ class TestPcapTrace(unittest.TestCase):
         keys = trace().keys()
         self.assertIn(("unlock",), keys)
         self.assertIn((Opcode.SESSION_INDEX_QUERY, SESSION_INDEX_NEXT_SUBCOMMAND), keys)
-        self.assertIn((Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, SERIES_SPO2, 1, 1, 0, 0), keys)   # SpO2 page 0
-        self.assertIn((Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, SERIES_PULSE, 1, 1, 0, 0), keys)   # pulse page 0
-        self.assertNotIn((Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, SERIES_SPO2, 1, 1, 1, 0), keys)  # page 1 was never requested
+        self.assertIn((Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, Series.SPO2, 1, 1, 0, 0), keys)   # SpO2 page 0
+        self.assertIn((Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, Series.PULSE, 1, 1, 0, 0), keys)   # pulse page 0
+        self.assertNotIn((Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, Series.SPO2, 1, 1, 1, 0), keys)  # page 1 was never requested
 
     def test_every_recorded_storage_frame_has_a_valid_checksum(self):
         """Real firmware always sends a correct 7-bit checksum; the corruption tests rely on it."""
-        for series in (SERIES_SPO2, SERIES_PULSE):
+        for series in (Series.SPO2, Series.PULSE):
             key = (Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, series, 1, 1, 0, 0)
             stream = b"".join(trace().responses(key)[0])
             frames = [
-                stream[i:i + ED_SUBFRAME_LENGTH]
-                for i in range(0, len(stream) - ED_SUBFRAME_PAYLOAD_END, ED_SUBFRAME_LENGTH)
+                stream[i:i + Decompression.ED_SUBFRAME_LENGTH]
+                for i in range(0, len(stream) - Decompression.ED_SUBFRAME_PAYLOAD_END, Decompression.ED_SUBFRAME_LENGTH)
                 if stream[i] == ResponseHeader.STORED_DATA
             ]
             self.assertEqual(len(frames), 6)
             for frame in frames:
-                self.assertEqual(calculate_checksum_7bit(frame[:ED_SUBFRAME_PAYLOAD_END]), frame[ED_SUBFRAME_PAYLOAD_END])
+                self.assertEqual(
+                    calculate_checksum_7bit(frame[:Decompression.ED_SUBFRAME_PAYLOAD_END]),
+                    frame[Decompression.ED_SUBFRAME_PAYLOAD_END],
+                )
 
     def test_json_round_trip(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -447,13 +447,16 @@ class TestDownloadFlow(FlowCase):
     def test_decoded_values_match_an_independent_decompression_of_the_same_frames(self):
         records = self.download()
         series = {}
-        for data_type in (SERIES_SPO2, SERIES_PULSE):
+        for data_type in (Series.SPO2, Series.PULSE):
             stream = b"".join(trace().responses((Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, data_type, 1, 1, 0, 0))[0])
-            frames = [stream[i:i + ED_SUBFRAME_LENGTH] for i in range(0, len(stream) - ED_SUBFRAME_PAYLOAD_END, ED_SUBFRAME_LENGTH)]
-            series[data_type] = decode_ed_subframes(frames, is_spo2=(data_type == SERIES_SPO2))
-        self.assertEqual(len(series[SERIES_SPO2]), 243)   # one value per second, as the header says
-        self.assertEqual([record["spo2"] for record in records], series[SERIES_SPO2])
-        self.assertEqual([record["heart_rate"] for record in records], series[SERIES_PULSE])
+            frames = [
+                stream[i:i + Decompression.ED_SUBFRAME_LENGTH]
+                for i in range(0, len(stream) - Decompression.ED_SUBFRAME_PAYLOAD_END, Decompression.ED_SUBFRAME_LENGTH)
+            ]
+            series[data_type] = decode_ed_subframes(frames, is_spo2=(data_type == Series.SPO2))
+        self.assertEqual(len(series[Series.SPO2]), 243)   # one value per second, as the header says
+        self.assertEqual([record["spo2"] for record in records], series[Series.SPO2])
+        self.assertEqual([record["heart_rate"] for record in records], series[Series.PULSE])
 
     def test_timestamps_follow_the_session_start_at_one_per_second(self):
         records = self.download()
@@ -571,11 +574,14 @@ class TestFaults(unittest.TestCase):
 
     def test_frame_with_a_bad_checksum_is_rejected(self):
         """T5 (fixed): the detector never verified the 7-bit checksum that every real frame carries."""
-        key = (Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, SERIES_SPO2, 1, 1, 0, 0)
+        key = (Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, Series.SPO2, 1, 1, 0, 0)
         stream = b"".join(trace().responses(key)[0])
-        frame = bytearray(stream[ED_SUBFRAME_LENGTH:ED_SUBFRAME_LENGTH * 2])
+        frame = bytearray(stream[Decompression.ED_SUBFRAME_LENGTH:Decompression.ED_SUBFRAME_LENGTH * 2])
         frame[10] ^= 0x01                       # flip a data bit, leave the checksum stale
-        self.assertNotEqual(calculate_checksum_7bit(frame[:ED_SUBFRAME_PAYLOAD_END]), frame[ED_SUBFRAME_PAYLOAD_END])
+        self.assertNotEqual(
+            calculate_checksum_7bit(frame[:Decompression.ED_SUBFRAME_PAYLOAD_END]),
+            frame[Decompression.ED_SUBFRAME_PAYLOAD_END],
+        )
         buffer = SerialByteStreamBuffer()
         buffer.write(bytes(frame))
         events = SerialPacketDetector.detect_and_decode_stream(buffer)
@@ -586,7 +592,7 @@ class TestFaults(unittest.TestCase):
         read_prefix = (Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK)
 
         def corrupt(key, i, report):
-            if key[:2] == read_prefix and key[2] == SERIES_SPO2 and i == 0:
+            if key[:2] == read_prefix and key[2] == Series.SPO2 and i == 0:
                 data = bytearray(report)
                 data[40] ^= 0x01                   # inside the second frame's data
                 return bytes(data)

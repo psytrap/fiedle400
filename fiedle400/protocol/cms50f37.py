@@ -19,7 +19,6 @@ protocol B, but `FLASH_CLEAR` in the PO-400's protocol) are deliberately left ou
 from dataclasses import dataclass
 from datetime import datetime
 
-from .checksums import MSB_BIT, SEVEN_BIT_MASK
 from .models import SPO2_MAX, Framing
 
 HELLO1 = 0xA7            # stop stored data stream; answered with code 0x0C
@@ -73,9 +72,9 @@ def build_command(opcode: int, session: int = 0, user: int = 0) -> bytes:
     return bytes([
         Framing.HEADER_BYTE_0,
         Framing.HEADER_BYTE_1,
-        opcode | MSB_BIT,
-        (user & SEVEN_BIT_MASK) | MSB_BIT,
-        (session & SEVEN_BIT_MASK) | MSB_BIT,
+        opcode | Framing.MSB_BIT,
+        (user & Framing.SEVEN_BIT_MASK) | Framing.MSB_BIT,
+        (session & Framing.SEVEN_BIT_MASK) | Framing.MSB_BIT,
         Framing.PADDING_BYTE,
         Framing.PADDING_BYTE,
         Framing.PADDING_BYTE,
@@ -101,12 +100,12 @@ def split_frames(buffer: bytes, strict: bool = False) -> tuple[list[Frame], byte
             continue
         if i + length > len(buffer):
             break
-        if strict and not all(byte & MSB_BIT for byte in buffer[i + 1:i + length]):
+        if strict and not all(byte & Framing.MSB_BIT for byte in buffer[i + 1:i + length]):
             i += 1
             continue
         high = buffer[i + 1]
         data = bytes(
-            (byte & SEVEN_BIT_MASK) | (MSB_BIT if (high >> k) & 1 else 0)
+            (byte & Framing.SEVEN_BIT_MASK) | (Framing.MSB_BIT if (high >> k) & 1 else 0)
             for k, byte in enumerate(buffer[i + 2:i + length])
         )
         frames.append(Frame(code, data))

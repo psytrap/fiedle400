@@ -15,11 +15,40 @@ HEART_RATE_MAX_STORED = 254  # stored series/desaturation ceiling; 255 (0xFF) is
 
 
 class Framing(IntEnum):
-    """Protocol HID Report Framing and Header Constants."""
+    """Protocol HID Report Framing, Header, and 7-Bit Wire Constants."""
     REPORT_LENGTH = 64
     HEADER_BYTE_0 = 0x7D
     HEADER_BYTE_1 = 0x81
     PADDING_BYTE = 0x80
+    SEVEN_BIT_MASK = 0x7F
+    SEVEN_BIT_SHIFT = 7
+    MSB_BIT = 0x80
+
+
+class StorageSubcommand(IntEnum):
+    """Storage Transfer Sub-commands for 0x9D Reports."""
+    INIT = 0x02
+    READ_BLOCK = 0x04
+    DELETE = 0x7F
+
+
+class Series(IntEnum):
+    """Stored recording data series identifiers for 0x9D commands and 0xED frames."""
+    SPO2 = 0x01
+    PULSE = 0x02
+
+
+class Decompression(IntEnum):
+    """0xED stored-data subframe geometry and delta-nibble decompression constants."""
+    ED_SUBFRAME_LENGTH = 30
+    ED_SUBFRAME_PAYLOAD_END = 29
+    ED_SUBFRAME_DATA_START = 8
+    ED_SUBFRAME_MASK_BITS = 7
+    ED_STORED_SUBTYPE = 0x04
+    NIBBLE_MASK = 0x0F
+    NIBBLE_SHIFT = 4
+    DYNAMIC_BASE_ESCAPE = 0xF0
+    EOF_TERMINATOR_BYTE = 0xFF
 
 
 class Opcode(IntEnum):

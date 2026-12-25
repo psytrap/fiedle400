@@ -5,12 +5,12 @@ from datetime import datetime, timedelta
 from ..protocol import (
     HEART_RATE_MAX,
     HEART_RATE_MIN_LIVE,
-    SEVEN_BIT_MASK,
-    SEVEN_BIT_SHIFT,
     SPO2_MAX,
     SPO2_MIN_LIVE,
     DecodedPacket,
+    Decompression,
     DeviceInfo,
+    Framing,
     Parsers,
     ResponseHeader,
     calculate_checksum_7bit,
@@ -18,16 +18,7 @@ from ..protocol import (
     decode_status_flags,
     unmask_subframe_msb,
 )
-from ..protocol.decompression import (
-    DYNAMIC_BASE_ESCAPE,
-    ED_STORED_SUBTYPE,
-    ED_SUBFRAME_LENGTH,
-    ED_SUBFRAME_PAYLOAD_END,
-    EOF_TERMINATOR_BYTE,
-    NIBBLE_MASK,
-    NIBBLE_SHIFT,
-    STATUS_FLAG_PROBE_OUT,
-)
+from ..protocol.decompression import STATUS_FLAG_PROBE_OUT
 from .buffer import SerialByteStreamBuffer
 
 COMMAND_ACK_SECOND_BYTE = 0x70
@@ -247,13 +238,21 @@ class SerialPacketDetector:
         # single-sample path, losing up to 42 samples.
         return (
             has_active_series
-            or (len(unmasked) > 0 and (unmasked[0] & DYNAMIC_BASE_ESCAPE == DYNAMIC_BASE_ESCAPE))
             or (
-                sum(1 for byte in unmasked if (byte & SEVEN_BIT_MASK) not in (0x00, SEVEN_BIT_MASK))
+                len(unmasked) > 0
+                and (unmasked[0] & Decompression.DYNAMIC_BASE_ESCAPE == Decompression.DYNAMIC_BASE_ESCAPE)
+            )
+            or (
+                sum(
+                    1
+                    for byte in unmasked
+                    if (byte & Framing.SEVEN_BIT_MASK) not in (0x00, Framing.SEVEN_BIT_MASK)
+                )
                 >= SERIES_NON_TRIVIAL_MIN_BYTES
             )
             or any(
-                unmasked[i] == EOF_TERMINATOR_BYTE and unmasked[i + 1] == EOF_TERMINATOR_BYTE
+                unmasked[i] == Decompression.EOF_TERMINATOR_BYTE
+                and unmasked[i + 1] == Decompression.EOF_TERMINATOR_BYTE
                 for i in range(len(unmasked) - 1)
             )
         )
@@ -311,7 +310,9 @@ class SerialPacketDetector:
         """Fallback decoder for single-sample header / legacy stored subframes."""
         status_text = decode_status_flags(flags)
         # Bit 4 (0x10) or low nibble 0x0F marks probe-out in legacy single-sample headers.
-        is_probe_out = bool(flags & STATUS_FLAG_PROBE_OUT) or (flags & NIBBLE_MASK == NIBBLE_MASK)
+        is_probe_out = bool(flags & STATUS_FLAG_PROBE_OUT) or (
+            flags & Decompression.NIBBLE_MASK == Decompression.NIBBLE_MASK
+        )
 
         if sequence == 0:
             # Legacy single-sample offsets: SpO2 = byte[5] - 18 (valid 30..100 -> raw 48..118),
@@ -331,7 +332,7 @@ class SerialPacketDetector:
             spo2_value = None
             heart_rate_value = None
             # 12-bit PPG waveform sample packed across byte[8] (high 8 bits) and byte[9] high nibble.
-            ppg_wave = (chunk[8] << NIBBLE_SHIFT) | (chunk[9] >> NIBBLE_SHIFT)
+            ppg_wave = (chunk[8] << Decompression.NIBBLE_SHIFT) | (chunk[9] >> Decompression.NIBBLE_SHIFT)
 
         spo2_valid = spo2_value is not None and SPO2_MIN_LIVE <= spo2_value <= SPO2_MAX
         heart_rate_valid = heart_rate_value is not None and HEART_RATE_MIN_LIVE <= heart_rate_value <= HEART_RATE_MAX
@@ -357,7 +358,7 @@ class SerialPacketDetector:
     def _decode_stored_subframe(cls, chunk: bytes, base_timestamp: datetime) -> list[DecodedPacket]:
         """Decodes one 30-byte 0xED 0x04 stored download subframe."""
         block_id = chunk[2]
-        sequence = chunk[3] | (chunk[4] << SEVEN_BIT_SHIFT)  # 14 bits (PROTOCOL.md 3.5, T-113 #3)
+        sequence = chunk[3] | (chunk[4] << Framing.SEVEN_BIT_SHIFT)  # 14 bits (PROTOCOL.md 3.5, T-113 #3)
         flags = chunk[7]  # legacy single-sample frames only; for series frames byte 7 is mask m2
 
         if cls._is_flash_sentinel(chunk, block_id, sequence):
@@ -388,7 +389,11 @@ class SerialPacketDetector:
         has_active_series = same_block and (cls.base_value is not None or cls.pending_split is not None)
         has_series_payload = cls._is_series_payload(unmasked, has_active_series)
 
-        if has_series_payload and calculate_checksum_7bit(chunk[:ED_SUBFRAME_PAYLOAD_END]) != chunk[ED_SUBFRAME_PAYLOAD_END]:
+        if (
+            has_series_payload
+            and calculate_checksum_7bit(chunk[:Decompression.ED_SUBFRAME_PAYLOAD_END])
+            != chunk[Decompression.ED_SUBFRAME_PAYLOAD_END]
+        ):
             # Every real stored frame ends with the 7-bit sum of its first 29 bytes
             # (PROTOCOL.md 3.5): a mismatch means bytes were corrupted, so none are trusted
             # and carried decoder state is left untouched.
@@ -429,7 +434,9 @@ class SerialPacketDetector:
         next_sync_index = -1
         for index in range(1, len(buffer)):
             byte = buffer[index]
-            if byte == ResponseHeader.STORED_DATA and (index + 1 >= len(buffer) or buffer[index + 1] == ED_STORED_SUBTYPE):
+            if byte == ResponseHeader.STORED_DATA and (
+                index + 1 >= len(buffer) or buffer[index + 1] == Decompression.ED_STORED_SUBTYPE
+            ):
                 next_sync_index = index
                 break
             if byte == ResponseHeader.LIVE_STREAM:
@@ -527,10 +534,14 @@ class SerialPacketDetector:
             if header == ResponseHeader.STORED_DATA:
                 if len(buffer) < 2:
                     break
-                if buffer[1] == ED_STORED_SUBTYPE:
-                    if len(buffer) < ED_SUBFRAME_LENGTH:
+                if buffer[1] == Decompression.ED_STORED_SUBTYPE:
+                    if len(buffer) < Decompression.ED_SUBFRAME_LENGTH:
                         break
-                    events.extend(cls._decode_stored_subframe(stream_buffer.consume(ED_SUBFRAME_LENGTH), base_timestamp))
+                    events.extend(
+                        cls._decode_stored_subframe(
+                            stream_buffer.consume(Decompression.ED_SUBFRAME_LENGTH), base_timestamp
+                        )
+                    )
                     continue
 
             # 5. Live Streaming Sub-chunk (0xEB, 6 B)

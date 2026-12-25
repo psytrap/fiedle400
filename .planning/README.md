@@ -41,7 +41,7 @@
 | [P102](P102-po300-owner-test-run.md) | The PO-300 owner (psytrap) runs fiedle400 on their device |
 | [P108](P108-po300-bluetooth-support.md) | PO-300 Bluetooth support |
 | [P119](P119-hardware-emulator-bluetooth-hid.md) | Hardware emulator over Bluetooth and over USB HID |
-| `P150` | *(next ID)* |
+| `P151` | *(next ID)* |
 
 ## Plan Template
 

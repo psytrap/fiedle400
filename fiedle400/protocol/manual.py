@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 
-from .checksums import MSB_BIT, SEVEN_BIT_MASK, SEVEN_BIT_SHIFT, calculate_checksum_7bit
+from .checksums import calculate_checksum_7bit
 from .models import HEART_RATE_MAX_STORED, SPO2_MAX, Framing, ResponseHeader
 
 HEADER = 0xD0
@@ -72,7 +72,12 @@ def header_query() -> bytes:
 
 def series_request(opcode: int, start_subframe: int = 0) -> bytes:
     """`A3 00 lo hi` (SpO2) / `A2 00 lo hi` (pulse): send the series from that subframe on."""
-    return _report(opcode, 0x00, start_subframe & SEVEN_BIT_MASK, (start_subframe >> SEVEN_BIT_SHIFT) & SEVEN_BIT_MASK)
+    return _report(
+        opcode,
+        0x00,
+        start_subframe & Framing.SEVEN_BIT_MASK,
+        (start_subframe >> Framing.SEVEN_BIT_SHIFT) & Framing.SEVEN_BIT_MASK,
+    )
 
 
 def series_end(opcode: int) -> bytes:
@@ -151,7 +156,11 @@ def parse_header(frame: bytes) -> ManualHeader | None:
     """`D0 kind YY MM DD hh mm ss ?? ?? n0 n1 n2 chk`: the sample count is 7-bit little-endian."""
     if len(frame) < HEADER_LENGTH or frame[0] != HEADER or not _checksum_ok(frame[:HEADER_LENGTH]):
         return None
-    samples = frame[10] | (frame[11] << SEVEN_BIT_SHIFT) | (frame[12] << (SEVEN_BIT_SHIFT * 2))
+    samples = (
+        frame[10]
+        | (frame[11] << Framing.SEVEN_BIT_SHIFT)
+        | (frame[12] << (Framing.SEVEN_BIT_SHIFT * 2))
+    )
     try:
         start = datetime(YEAR_BASE + frame[2], frame[3], frame[4], frame[5], frame[6], frame[7])
     except ValueError:
@@ -160,7 +169,7 @@ def parse_header(frame: bytes) -> ManualHeader | None:
 
 
 def subframe_sequence(frame: bytes) -> int:
-    return frame[1] | (frame[2] << SEVEN_BIT_SHIFT)
+    return frame[1] | (frame[2] << Framing.SEVEN_BIT_SHIFT)
 
 
 def decode_subframe(frame: bytes) -> list[int]:
@@ -181,9 +190,9 @@ def decode_subframe(frame: bytes) -> list[int]:
     payload = bytearray(frame[SUBFRAME_BASE_OFFSET:SUBFRAME_BASE_OFFSET + SUBFRAME_PAYLOAD_LENGTH])
     for i in range(SUBFRAME_MSB_GROUP_SIZE):
         if msb_lo & (1 << i):
-            payload[i] |= MSB_BIT
+            payload[i] |= Framing.MSB_BIT
         if msb_hi & (1 << i):
-            payload[i + SUBFRAME_MSB_GROUP_SIZE] |= MSB_BIT
+            payload[i + SUBFRAME_MSB_GROUP_SIZE] |= Framing.MSB_BIT
     base = payload[0]
     if base <= 0 or base > high:
         base = bad

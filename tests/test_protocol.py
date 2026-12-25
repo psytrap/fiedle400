@@ -7,10 +7,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hwsim  # noqa: E402
 
 from fiedle400.protocol import (  # noqa: E402
-    MSB_BIT,
-    SEVEN_BIT_MASK,
-    SEVEN_BIT_SHIFT,
     Commands,
+    Decompression,
     Framing,
     Opcode,
     Parsers,
@@ -18,20 +16,13 @@ from fiedle400.protocol import (  # noqa: E402
     SessionInfo,
     StorageSubcommand,
     calculate_checksum_7bit,
+    decode_ed_subframes,
     decode_usb_vid_pid,
     manual,
 )
 from fiedle400.protocol.commands import (  # noqa: E402
     SET_DEVICE_ID_SUBINDEX,
-    STORAGE_DELETE_SUBCOMMAND,
     build_storage_block_command,
-)
-from fiedle400.protocol.decompression import (  # noqa: E402
-    ED_STORED_SUBTYPE,
-    ED_SUBFRAME_MASK_BITS,
-    ED_SUBFRAME_PAYLOAD_END,
-    EOF_TERMINATOR_BYTE,
-    decode_ed_subframes,
 )
 from fiedle400.protocol.parsers import (  # noqa: E402
     PROFILE_INFO_DEVICE_ID_SUBINDEX,
@@ -52,15 +43,17 @@ def _pack_ed_subframe(block_id: int, sequence: int, payload_21: bytes) -> bytes:
     assert len(payload_21) == hwsim.ED_PAYLOAD_BYTES
     masks = [0, 0, 0]
     for index, byte in enumerate(payload_21):
-        if byte & MSB_BIT:
-            masks[index // ED_SUBFRAME_MASK_BITS] |= 1 << (index % ED_SUBFRAME_MASK_BITS)
+        if byte & Framing.MSB_BIT:
+            masks[index // Decompression.ED_SUBFRAME_MASK_BITS] |= 1 << (
+                index % Decompression.ED_SUBFRAME_MASK_BITS
+            )
     frame = [
         ResponseHeader.STORED_DATA,
-        ED_STORED_SUBTYPE,
+        Decompression.ED_STORED_SUBTYPE,
         block_id,
-        sequence & SEVEN_BIT_MASK,
-        (sequence >> SEVEN_BIT_SHIFT) & SEVEN_BIT_MASK,
-    ] + masks + [byte & SEVEN_BIT_MASK for byte in payload_21]
+        sequence & Framing.SEVEN_BIT_MASK,
+        (sequence >> Framing.SEVEN_BIT_SHIFT) & Framing.SEVEN_BIT_MASK,
+    ] + masks + [byte & Framing.SEVEN_BIT_MASK for byte in payload_21]
     frame.append(calculate_checksum_7bit(frame))
     return bytes(frame)
 
@@ -91,9 +84,9 @@ class TestProtocol(unittest.TestCase):
         # ed 04 01 00 00 03 00 00 76 71 10 00 ... chk=0x7D
         # 0x76, 0x71 with m0=0x03 unmask to 0xF6 0xF1 -> Base SpO2 = 97.
         # Byte 10: 0x10 -> Delta nibbles: 97-1 = 96%, 97-0 = 97%.
-        raw = bytes([ResponseHeader.STORED_DATA, ED_STORED_SUBTYPE, 0x01, 0x00, 0x00, 0x03, 0x00, 0x00, 0x76, 0x71, 0x10] + [0] * 18)
-        checksum = calculate_checksum_7bit(raw[:ED_SUBFRAME_PAYLOAD_END])
-        raw_full = raw[:ED_SUBFRAME_PAYLOAD_END] + bytes([checksum])
+        raw = bytes([ResponseHeader.STORED_DATA, Decompression.ED_STORED_SUBTYPE, 0x01, 0x00, 0x00, 0x03, 0x00, 0x00, 0x76, 0x71, 0x10] + [0] * 18)
+        checksum = calculate_checksum_7bit(raw[:Decompression.ED_SUBFRAME_PAYLOAD_END])
+        raw_full = raw[:Decompression.ED_SUBFRAME_PAYLOAD_END] + bytes([checksum])
 
         points = Parsers.parse_ed_frames(raw_full)
         self.assertGreater(len(points), 0)
@@ -169,7 +162,7 @@ class TestProtocol(unittest.TestCase):
         command_delete = Commands.delete_all()
         self.assertEqual(len(command_delete), Framing.REPORT_LENGTH)
         self.assertEqual(command_delete[0], Opcode.STORAGE_READ)
-        self.assertEqual(command_delete[1], STORAGE_DELETE_SUBCOMMAND)
+        self.assertEqual(command_delete[1], StorageSubcommand.DELETE)
 
 
 
@@ -245,9 +238,9 @@ class TestSplitTerminatorAcrossSubframes(unittest.TestCase):
 
     def test_split_ff_ff_terminator_stops_decoding(self):
         # Frame 0: base 96 (0xF6 0xF0), 18 zero-delta bytes (36 samples of 96), then 0xFF at index 20
-        payload_0 = bytes([0xF6, 0xF0]) + bytes([0x00] * 18) + bytes([EOF_TERMINATOR_BYTE])
+        payload_0 = bytes([0xF6, 0xF0]) + bytes([0x00] * 18) + bytes([Decompression.EOF_TERMINATOR_BYTE])
         # Frame 1: starts with 0xFF (completing 0xFF 0xFF terminator), followed by trailing data that must not decode
-        payload_1 = bytes([EOF_TERMINATOR_BYTE]) + bytes([0x00] * 20)
+        payload_1 = bytes([Decompression.EOF_TERMINATOR_BYTE]) + bytes([0x00] * 20)
         subframe_0 = _pack_ed_subframe(1, 0, payload_0)
         subframe_1 = _pack_ed_subframe(1, 1, payload_1)
 
@@ -260,19 +253,25 @@ class TestSplitTerminatorAcrossSubframes(unittest.TestCase):
 class Finding06And07ParserChecksum(unittest.TestCase):
     def test_a_bad_checksum_gives_no_samples(self):
         frame = _series_frames([95] * 42)[0]
-        broken = frame[:ED_SUBFRAME_PAYLOAD_END] + bytes([(frame[ED_SUBFRAME_PAYLOAD_END] + 1) & SEVEN_BIT_MASK])
+        broken = (
+            frame[:Decompression.ED_SUBFRAME_PAYLOAD_END]
+            + bytes([(frame[Decompression.ED_SUBFRAME_PAYLOAD_END] + 1) & Framing.SEVEN_BIT_MASK])
+        )
         self.assertEqual(parse_ed_data_frames(broken, REVIEW_START), [])
 
     def test_a_bad_checksum_is_not_read_as_a_live_frame(self):
         # Bytes 3 and 5 (sequence 60, mask 95) used to come back as hr=60, spo2=95.
-        frame = bytes([ResponseHeader.STORED_DATA, ED_STORED_SUBTYPE, 0x01, 60, 0, 95, 0, 0] + [0x11] * hwsim.ED_PAYLOAD_BYTES)
-        broken = frame + bytes([(calculate_checksum_7bit(frame) + 1) & SEVEN_BIT_MASK])
+        frame = bytes([ResponseHeader.STORED_DATA, Decompression.ED_STORED_SUBTYPE, 0x01, 60, 0, 95, 0, 0] + [0x11] * hwsim.ED_PAYLOAD_BYTES)
+        broken = frame + bytes([(calculate_checksum_7bit(frame) + 1) & Framing.SEVEN_BIT_MASK])
         self.assertEqual(parse_ed_data_frames(broken, REVIEW_START), [])
 
     def test_a_zero_checksum_byte_is_not_a_pass(self):
         frame = _series_frames([95] * 42)[0]
-        self.assertNotEqual(frame[ED_SUBFRAME_PAYLOAD_END], 0)
-        self.assertEqual(parse_ed_data_frames(frame[:ED_SUBFRAME_PAYLOAD_END] + b"\x00", REVIEW_START), [])
+        self.assertNotEqual(frame[Decompression.ED_SUBFRAME_PAYLOAD_END], 0)
+        self.assertEqual(
+            parse_ed_data_frames(frame[:Decompression.ED_SUBFRAME_PAYLOAD_END] + b"\x00", REVIEW_START),
+            [],
+        )
 
 
 class Finding08ParserSeriesAndState(unittest.TestCase):
@@ -308,7 +307,7 @@ class Finding11SevenBitCommand(unittest.TestCase):
     def test_checksum_and_ids_are_7_bit(self):
         command = build_storage_block_command(1, 93)
         self.assertEqual(command[8], calculate_checksum_7bit(command[:8]))
-        self.assertTrue(all(byte < MSB_BIT for byte in command[1:9]))
+        self.assertTrue(all(byte < Framing.MSB_BIT for byte in command[1:9]))
 
 
 class Finding12ManualResync(unittest.TestCase):

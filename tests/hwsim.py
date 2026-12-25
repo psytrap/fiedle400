@@ -52,29 +52,15 @@ from collections.abc import Callable
 from unittest import mock
 
 from fiedle400.protocol import (
-    MSB_BIT,
-    SEVEN_BIT_MASK,
-    SEVEN_BIT_SHIFT,
+    Decompression,
     Framing,
     Opcode,
     ResponseHeader,
+    Series,
     StorageSubcommand,
     calculate_checksum_7bit,
     cms50f37,
     manual,
-)
-from fiedle400.protocol.commands import (
-    SERIES_PULSE,
-    SERIES_SPO2,
-    STORAGE_DELETE_SUBCOMMAND,
-)
-from fiedle400.protocol.decompression import (
-    DYNAMIC_BASE_ESCAPE,
-    ED_STORED_SUBTYPE,
-    ED_SUBFRAME_MASK_BITS,
-    EOF_TERMINATOR_BYTE,
-    NIBBLE_MASK,
-    NIBBLE_SHIFT,
 )
 
 
@@ -101,7 +87,7 @@ COMMAND_ACK_FRAME = bytes([ResponseHeader.COMMAND_ACK, COMMAND_ACK_STATUS])
 SESSION_INDEX_RESET_SUBCOMMAND = 0x80
 SESSION_INDEX_NEXT_SUBCOMMAND = 0x01
 SESSION_HEADER_LAST_FLAG = 0x40
-ED_PAYLOAD_BYTES = ED_SUBFRAME_MASK_BITS * 3  # 21 unmasked payload bytes per 30-byte 0xED subframe
+ED_PAYLOAD_BYTES = Decompression.ED_SUBFRAME_MASK_BITS * 3  # 21 unmasked payload bytes per 30-byte 0xED subframe
 
 MANUAL_SYNC_OPCODE = 0x80
 SECTOR_QUERY_OPCODE = 0x94
@@ -110,7 +96,7 @@ SECTOR_QUERY_SAFE_ARG = 0x14
 PROTOCOL_B_COMMAND_LENGTH = 9
 PROTOCOL_B_ERASE_OPCODE = 0xAE
 PROTOCOL_B_REPLY_USER_COUNT = 0x10
-PROTOCOL_B_NO_SPO2 = SEVEN_BIT_MASK
+PROTOCOL_B_NO_SPO2 = Framing.SEVEN_BIT_MASK
 
 # Opcodes that might change stored data. The vendor's real deletes are 0x9D with mode 0x7F
 # (handled in command_key; PROTOCOL.md 3.13, T-037) for Auto-mode recordings, and 0xA1 for the
@@ -169,7 +155,7 @@ def command_key(report: bytes) -> tuple | None:
         # Mode 0x7F deletes recordings (PROTOCOL.md 3.13, T-037).
         if len(data) < 2:
             return None
-        if data[1] == STORAGE_DELETE_SUBCOMMAND:
+        if data[1] == StorageSubcommand.DELETE:
             return ("destructive", opcode)
         return (opcode, data[1]) + (tuple(data[2:7]) if data[1] == StorageSubcommand.READ_BLOCK else ())
     if opcode not in _KEY_ARGS:
@@ -235,10 +221,10 @@ class Trace:
         """A copy whose 0xEC session headers announce ``raw_samples`` samples (to model a
         longer session than the recording holds; the data replies are unchanged)."""
         packed = bytes([
-            raw_samples & SEVEN_BIT_MASK,
-            (raw_samples >> SEVEN_BIT_SHIFT) & SEVEN_BIT_MASK,
-            (raw_samples >> (SEVEN_BIT_SHIFT * 2)) & SEVEN_BIT_MASK,
-            (raw_samples >> (SEVEN_BIT_SHIFT * 3)) & SEVEN_BIT_MASK,
+            raw_samples & Framing.SEVEN_BIT_MASK,
+            (raw_samples >> Framing.SEVEN_BIT_SHIFT) & Framing.SEVEN_BIT_MASK,
+            (raw_samples >> (Framing.SEVEN_BIT_SHIFT * 2)) & Framing.SEVEN_BIT_MASK,
+            (raw_samples >> (Framing.SEVEN_BIT_SHIFT * 3)) & Framing.SEVEN_BIT_MASK,
         ])
         session_header_prefix = bytes([ResponseHeader.SESSION_INDEX])
         trace = Trace(source=self.source + f" (header: {raw_samples} raw samples)")
@@ -663,13 +649,13 @@ def encode_series(values: list[int]) -> bytes:
         if base is None or max(pair) > base or base - min(pair) > 14:
             base = max(pair)
             payload += bytes([
-                DYNAMIC_BASE_ESCAPE | (base >> NIBBLE_SHIFT),
-                DYNAMIC_BASE_ESCAPE | (base & NIBBLE_MASK),
+                Decompression.DYNAMIC_BASE_ESCAPE | (base >> Decompression.NIBBLE_SHIFT),
+                Decompression.DYNAMIC_BASE_ESCAPE | (base & Decompression.NIBBLE_MASK),
             ])
-        low = (base - pair[1]) if len(pair) == 2 else NIBBLE_MASK
-        payload.append(((base - pair[0]) << NIBBLE_SHIFT) | low)
-    payload += bytes([EOF_TERMINATOR_BYTE, EOF_TERMINATOR_BYTE])
-    payload += bytes([EOF_TERMINATOR_BYTE]) * (-len(payload) % ED_PAYLOAD_BYTES)
+        low = (base - pair[1]) if len(pair) == 2 else Decompression.NIBBLE_MASK
+        payload.append(((base - pair[0]) << Decompression.NIBBLE_SHIFT) | low)
+    payload += bytes([Decompression.EOF_TERMINATOR_BYTE, Decompression.EOF_TERMINATOR_BYTE])
+    payload += bytes([Decompression.EOF_TERMINATOR_BYTE]) * (-len(payload) % ED_PAYLOAD_BYTES)
     return bytes(payload)
 
 
@@ -681,15 +667,17 @@ def ed_frames(series: int, payload: bytes) -> list[bytes]:
         chunk = payload[start:start + ED_PAYLOAD_BYTES]
         masks = [0, 0, 0]
         for position, byte in enumerate(chunk):
-            if byte & MSB_BIT:
-                masks[position // ED_SUBFRAME_MASK_BITS] |= 1 << (position % ED_SUBFRAME_MASK_BITS)
+            if byte & Framing.MSB_BIT:
+                masks[position // Decompression.ED_SUBFRAME_MASK_BITS] |= 1 << (
+                    position % Decompression.ED_SUBFRAME_MASK_BITS
+                )
         frame = [
             ResponseHeader.STORED_DATA,
-            ED_STORED_SUBTYPE,
+            Decompression.ED_STORED_SUBTYPE,
             series,
-            sequence & SEVEN_BIT_MASK,
-            (sequence >> SEVEN_BIT_SHIFT) & SEVEN_BIT_MASK,
-        ] + masks + [b & SEVEN_BIT_MASK for b in chunk]
+            sequence & Framing.SEVEN_BIT_MASK,
+            (sequence >> Framing.SEVEN_BIT_SHIFT) & Framing.SEVEN_BIT_MASK,
+        ] + masks + [b & Framing.SEVEN_BIT_MASK for b in chunk]
         frame.append(calculate_checksum_7bit(frame))
         out.append(bytes(frame))
     return out
@@ -699,10 +687,10 @@ def session_header(user: int, entry: int, start, samples: int, last: bool) -> by
     """A 0xEC index entry as the reference capture shows it (PROTOCOL.md 3.2); byte 1 bit 6
     marks the last entry."""
     packed = [
-        samples & SEVEN_BIT_MASK,
-        (samples >> SEVEN_BIT_SHIFT) & SEVEN_BIT_MASK,
-        (samples >> (SEVEN_BIT_SHIFT * 2)) & SEVEN_BIT_MASK,
-        (samples >> (SEVEN_BIT_SHIFT * 3)) & SEVEN_BIT_MASK,
+        samples & Framing.SEVEN_BIT_MASK,
+        (samples >> Framing.SEVEN_BIT_SHIFT) & Framing.SEVEN_BIT_MASK,
+        (samples >> (Framing.SEVEN_BIT_SHIFT * 2)) & Framing.SEVEN_BIT_MASK,
+        (samples >> (Framing.SEVEN_BIT_SHIFT * 3)) & Framing.SEVEN_BIT_MASK,
     ]
     frame = [
         ResponseHeader.SESSION_INDEX,
@@ -731,7 +719,7 @@ class HidFramer:
     ``test_preflight_long.py``. Packets are never split by fill. Seeded, so a failure
     repeats."""
 
-    FILL = EOF_TERMINATOR_BYTE
+    FILL = Decompression.EOF_TERMINATOR_BYTE
 
     def __init__(self, seed: int = 117, gap_chance: float = 0.25, max_gap: int = 80):
         self.random = random.Random(seed)
@@ -824,16 +812,20 @@ class SyntheticOximeter(_SyntheticDevice):
 
     def _answer_series_read(self, data: bytes) -> None:
         series, user, entry = data[2], data[3], data[4]
-        offset = data[5] | (data[6] << SEVEN_BIT_SHIFT) | (data[7] << (SEVEN_BIT_SHIFT * 2))
+        offset = (
+            data[5]
+            | (data[6] << Framing.SEVEN_BIT_SHIFT)
+            | (data[7] << (Framing.SEVEN_BIT_SHIFT * 2))
+        )
         recording = next((index for index, session in enumerate(self.sessions)
                           if session[0] == user and session[1] == entry), None)
-        if recording is None or series not in (SERIES_SPO2, SERIES_PULSE):
+        if recording is None or series not in (Series.SPO2, Series.PULSE):
             return
         self.offsets_read.append((entry, series, offset))
         samples = self.sessions[recording][3]
         if offset > samples:
             return  # past the end marker the device sends nothing
-        value = long_spo2 if series == SERIES_SPO2 else long_pulse
+        value = long_spo2 if series == Series.SPO2 else long_pulse
         end = min(samples, offset + self.reply_samples)
         values = [value(recording, second) for second in range(offset, end)]
         self._emit(ed_frames(series, encode_series(values)))
@@ -880,9 +872,9 @@ def manual_header_frame(start=MANUAL_START, samples: int = MANUAL_SAMPLES) -> by
         *start,
         0,
         0,
-        samples & SEVEN_BIT_MASK,
-        (samples >> SEVEN_BIT_SHIFT) & SEVEN_BIT_MASK,
-        (samples >> (SEVEN_BIT_SHIFT * 2)) & SEVEN_BIT_MASK,
+        samples & Framing.SEVEN_BIT_MASK,
+        (samples >> Framing.SEVEN_BIT_SHIFT) & Framing.SEVEN_BIT_MASK,
+        (samples >> (Framing.SEVEN_BIT_SHIFT * 2)) & Framing.SEVEN_BIT_MASK,
     ]
     return bytes(frame + [calculate_checksum_7bit(frame)])
 
@@ -913,17 +905,17 @@ def manual_data_subframe(opcode: int, sequence: int, values: list[int | None]) -
     msb_lo = 0
     msb_hi = 0
     for i in range(manual.SUBFRAME_MSB_GROUP_SIZE):
-        if payload[i] & MSB_BIT:
+        if payload[i] & Framing.MSB_BIT:
             msb_lo |= 1 << i
-        if payload[i + manual.SUBFRAME_MSB_GROUP_SIZE] & MSB_BIT:
+        if payload[i + manual.SUBFRAME_MSB_GROUP_SIZE] & Framing.MSB_BIT:
             msb_hi |= 1 << i
     body = [
         opcode,
-        sequence & SEVEN_BIT_MASK,
-        (sequence >> SEVEN_BIT_SHIFT) & SEVEN_BIT_MASK,
+        sequence & Framing.SEVEN_BIT_MASK,
+        (sequence >> Framing.SEVEN_BIT_SHIFT) & Framing.SEVEN_BIT_MASK,
         msb_lo,
         msb_hi,
-    ] + [b & SEVEN_BIT_MASK for b in payload]
+    ] + [b & Framing.SEVEN_BIT_MASK for b in payload]
     return bytes(body + [calculate_checksum_7bit(body)])
 
 
@@ -963,7 +955,7 @@ class SyntheticManualOximeter(_SyntheticDevice):
         ):
             self._inbox.clear()
         elif data[0] in (manual.PULSE_REQUEST, manual.SPO2_REQUEST) and len(data) > 3 and data[1] == 0x00:
-            start = data[2] | (data[3] << SEVEN_BIT_SHIFT)
+            start = data[2] | (data[3] << Framing.SEVEN_BIT_SHIFT)
             self.requests.append((data[0], start))
             self._send_series(data[0], start)
         elif data[0] == manual.BLOCK_ACK_REQUEST and len(data) > 1 and data[1] in (0x00, 0x01):
@@ -1010,11 +1002,11 @@ def po250_sample(recording: int, second: int) -> tuple[int | None, int | None]:
 
 def protocol_b_frame(code: int, data: list[int]) -> bytes:
     """A protocol-B reply frame: code, the high bits of the data, then the data with bit 7 set."""
-    high = MSB_BIT
+    high = Framing.MSB_BIT
     for index, byte in enumerate(data):
-        if byte & MSB_BIT:
+        if byte & Framing.MSB_BIT:
             high |= 1 << index
-    return bytes([code, high] + [MSB_BIT | (byte & SEVEN_BIT_MASK) for byte in data])
+    return bytes([code, high] + [Framing.MSB_BIT | (byte & Framing.SEVEN_BIT_MASK) for byte in data])
 
 
 class SyntheticPo250Port:
@@ -1052,7 +1044,7 @@ class SyntheticPo250Port:
                 break
             command = self._partial[start:start + PROTOCOL_B_COMMAND_LENGTH]
             self._partial = self._partial[start + PROTOCOL_B_COMMAND_LENGTH:]
-            self._answer(command[2], command[4] & SEVEN_BIT_MASK, command)
+            self._answer(command[2], command[4] & Framing.SEVEN_BIT_MASK, command)
         self._partial = self._partial[-(PROTOCOL_B_COMMAND_LENGTH - 1):]
         return len(data)
 

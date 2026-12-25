@@ -16,28 +16,21 @@ from hwsim import VirtualClock  # noqa: E402
 from fiedle400 import cli  # noqa: E402
 from fiedle400.engine import device as engine_device  # noqa: E402
 from fiedle400.protocol import (  # noqa: E402
-    MSB_BIT,
-    SEVEN_BIT_MASK,
-    SEVEN_BIT_SHIFT,
     Commands,
+    Decompression,
     Framing,
     Opcode,
     ResponseHeader,
+    Series,
     SessionInfo,
     StorageSubcommand,
     calculate_checksum_7bit,
+    decode_ed_subframes,
     manual,
 )
 from fiedle400.protocol.commands import (  # noqa: E402
-    SERIES_PULSE,
     SET_DEVICE_ID_SUBINDEX,
-    STORAGE_DELETE_SUBCOMMAND,
     build_session_page_command,
-)
-from fiedle400.protocol.decompression import (  # noqa: E402
-    ED_STORED_SUBTYPE,
-    ED_SUBFRAME_MASK_BITS,
-    decode_ed_subframes,
 )
 from fiedle400.protocol.parsers import PROFILE_INFO_DEVICE_ID_SUBINDEX  # noqa: E402
 from fiedle400.serial_engine import (  # noqa: E402
@@ -46,7 +39,7 @@ from fiedle400.serial_engine import (  # noqa: E402
     SerialPacketDetector,
 )
 
-ED_STORED_PREFIX = [ResponseHeader.STORED_DATA, ED_STORED_SUBTYPE]
+ED_STORED_PREFIX = [ResponseHeader.STORED_DATA, Decompression.ED_STORED_SUBTYPE]
 
 
 def _pad64(*body: int) -> bytes:
@@ -117,7 +110,7 @@ class TestSerialEngine(unittest.TestCase):
 
     def test_packet_detector_flash_sentinel(self):
         # Flash sentinel: block_id=0, seq=0, all 0x7F bytes
-        sentinel_report = _pad64(*ED_STORED_PREFIX, 0x00, 0x00, 0, *([SEVEN_BIT_MASK] * 5))
+        sentinel_report = _pad64(*ED_STORED_PREFIX, 0x00, 0x00, 0, *([Framing.SEVEN_BIT_MASK] * 5))
         events = SerialPacketDetector.detect_and_decode(sentinel_report)
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].packet_type, "FLASH_SENTINEL")
@@ -207,10 +200,10 @@ class TestSerialEngine(unittest.TestCase):
         session_entry = _pad64(ResponseHeader.SESSION_INDEX, hwsim.SESSION_HEADER_LAST_FLAG, 0x01, 0x01, 26, 9, 5, 14, 0, 0, 10, 0)
         erase_done = _pad64(
             ResponseHeader.STORED_DATA,
-            STORAGE_DELETE_SUBCOMMAND,
-            SEVEN_BIT_MASK,
-            SEVEN_BIT_MASK,
-            SEVEN_BIT_MASK,
+            StorageSubcommand.DELETE,
+            Framing.SEVEN_BIT_MASK,
+            Framing.SEVEN_BIT_MASK,
+            Framing.SEVEN_BIT_MASK,
             0x00,
             0x69,
         )
@@ -232,14 +225,14 @@ class TestSerialEngine(unittest.TestCase):
     def test_boundary_straddling_subchunks(self):
         buffer = SerialByteStreamBuffer()
         # Part 1: Tail end of HID report contains first 3 bytes of 0xED 0x04 sub-chunk
-        buffer.write(bytes([SEVEN_BIT_MASK, SEVEN_BIT_MASK, ResponseHeader.STORED_DATA]))
+        buffer.write(bytes([Framing.SEVEN_BIT_MASK, Framing.SEVEN_BIT_MASK, ResponseHeader.STORED_DATA]))
         events1 = SerialPacketDetector.detect_and_decode_stream(buffer)
         self.assertEqual(len(events1), 0)
         self.assertEqual(len(buffer), 1)  # Noise bytes 0x7F 0x7F consumed; 0xED retained!
 
         # Part 2: Head of next HID report completes the 30-byte 0xED 0x04 sub-chunk
         # block_id=1, seq=0 (block header): c[5]=0x73=115 → SpO2=97, c[9]=0x79=121 → HR=65
-        buffer.write(bytes([ED_STORED_SUBTYPE, 0x01, 0x00, 0, 0x73, 0, 0x00, 0x00, 0x79] + [0] * 20))
+        buffer.write(bytes([Decompression.ED_STORED_SUBTYPE, 0x01, 0x00, 0, 0x73, 0, 0x00, 0x00, 0x79] + [0] * 20))
         events2 = SerialPacketDetector.detect_and_decode_stream(buffer)
         self.assertEqual(len(events2), 1)
         self.assertEqual(events2[0].packet_type, "STORED_BLOCK")
@@ -297,7 +290,7 @@ class TestSerialEngine(unittest.TestCase):
         # Valid block-header: block_id=1, seq=0, c[5]=0x73=97 SpO2, c[9]=0x79=65 HR
         valid_frame  = bytes([*ED_STORED_PREFIX, 0x01, 0x00, 0, 0x73, 0, 0x00, 0, 0x79] + [0] * 20)
         # Flash sentinel: block_id=0
-        sentinel_frame = bytes([*ED_STORED_PREFIX, 0x00, 0x00, 0, *([SEVEN_BIT_MASK] * 5)] + [0] * 20)
+        sentinel_frame = bytes([*ED_STORED_PREFIX, 0x00, 0x00, 0, *([Framing.SEVEN_BIT_MASK] * 5)] + [0] * 20)
 
         responses = [eb_frame] * 10 + [None, unlock_ack, None, init_ack, None, valid_frame, sentinel_frame]
 
@@ -414,14 +407,16 @@ def _pack_ed_subframe(block_id: int, sequence: int, payload_21: bytes) -> bytes:
     assert len(payload_21) == hwsim.ED_PAYLOAD_BYTES
     masks = [0, 0, 0]
     for index, byte in enumerate(payload_21):
-        if byte & MSB_BIT:
-            masks[index // ED_SUBFRAME_MASK_BITS] |= 1 << (index % ED_SUBFRAME_MASK_BITS)
+        if byte & Framing.MSB_BIT:
+            masks[index // Decompression.ED_SUBFRAME_MASK_BITS] |= 1 << (
+                index % Decompression.ED_SUBFRAME_MASK_BITS
+            )
     frame = [
         *ED_STORED_PREFIX,
         block_id,
-        sequence & SEVEN_BIT_MASK,
-        (sequence >> SEVEN_BIT_SHIFT) & SEVEN_BIT_MASK,
-    ] + masks + [byte & SEVEN_BIT_MASK for byte in payload_21]
+        sequence & Framing.SEVEN_BIT_MASK,
+        (sequence >> Framing.SEVEN_BIT_SHIFT) & Framing.SEVEN_BIT_MASK,
+    ] + masks + [byte & Framing.SEVEN_BIT_MASK for byte in payload_21]
     frame.append(calculate_checksum_7bit(frame))
     return bytes(frame)
 
@@ -535,7 +530,7 @@ class TestBlockSwitchStateOrdering(unittest.TestCase):
 
         # Valid legacy single-sample header on Pulse block (block_id=2, seq=0):
         # byte[5]=0x73 -> SpO2=97, byte[9]=0x79 -> HR=65, byte[29]=0x00 (not a 7-bit series checksum)
-        legacy_pulse_frame = bytes([*ED_STORED_PREFIX, SERIES_PULSE, 0x00, 0x00, 0x73, 0x00, 0x00, 0x00, 0x79] + [0] * 20)
+        legacy_pulse_frame = bytes([*ED_STORED_PREFIX, Series.PULSE, 0x00, 0x00, 0x73, 0x00, 0x00, 0x00, 0x79] + [0] * 20)
         buffer.write(legacy_pulse_frame)
         events = SerialPacketDetector.detect_and_decode_stream(buffer, P132_START)
         self.assertEqual(len(events), 1)
@@ -760,7 +755,7 @@ def header_frame(sequence=0):
 
 
 def manual_subframe(opcode, sequence, base=97):
-    body = [opcode, sequence & SEVEN_BIT_MASK, sequence >> SEVEN_BIT_SHIFT, 0, 0, base] + [0] * 13
+    body = [opcode, sequence & Framing.SEVEN_BIT_MASK, sequence >> Framing.SEVEN_BIT_SHIFT, 0, 0, base] + [0] * 13
     return bytes(body + [calculate_checksum_7bit(body)])
 
 
@@ -880,15 +875,15 @@ class Finding01OffsetPast14Bits(unittest.TestCase):
         self.assertEqual(command[8], calculate_checksum_7bit(command[:8]))
 
     def test_short_offsets_send_the_same_bytes_as_before(self):
-        command = build_session_page_command(SERIES_PULSE, 3, 300, 1)
+        command = build_session_page_command(Series.PULSE, 3, 300, 1)
         expected_body = [
             Opcode.STORAGE_READ,
             StorageSubcommand.READ_BLOCK,
-            SERIES_PULSE,
+            Series.PULSE,
             0x01,
             0x03,
-            300 & SEVEN_BIT_MASK,
-            300 >> SEVEN_BIT_SHIFT,
+            300 & Framing.SEVEN_BIT_MASK,
+            300 >> Framing.SEVEN_BIT_SHIFT,
             0x00,
         ]
         self.assertEqual(list(command[:9]), expected_body + [calculate_checksum_7bit(expected_body)])
@@ -917,7 +912,7 @@ class Finding03LongPageReply(unittest.TestCase):
             records = engine.download_session(SessionInfo(session_id=1, user_id=1, record_count=40,
                                                           stored_duration_seconds=40))
         self.assertEqual(len(records), 40)
-        pulse_prefix = bytes([Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, SERIES_PULSE])
+        pulse_prefix = bytes([Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, Series.PULSE])
         pulse_requests = [index for index, (kind, data) in enumerate(device.log)
                           if kind == "write" and data[:3] == pulse_prefix]
         last_frame_read = max(index for index, (kind, data) in enumerate(device.log) if kind == "read" and data)

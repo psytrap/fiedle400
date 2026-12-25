@@ -4,19 +4,13 @@ Exports all wire framing, data models, checksums, commands, parsers, and decompr
 """
 
 from .checksums import (
-    MSB_BIT,
-    SEVEN_BIT_MASK,
-    SEVEN_BIT_SHIFT,
     calculate_checksum_7bit,
     unpack_7bit_le_28bit,
 )
 from .commands import (
     DEVICE_ID_ALLOWED_DESCRIPTION,
     DEVICE_ID_MAX_LEN,
-    SUBCOMMAND_STORAGE_INIT,
-    SUBCOMMAND_STORAGE_READ_BLOCK,
     Commands,
-    StorageSubcommand,
     build_data_stream_query_command,
     build_hid_command,
     build_read_time_command,
@@ -58,11 +52,14 @@ from .models import (
     SPO2_MIN_STORED,
     DataPoint,
     DecodedPacket,
+    Decompression,
     DeviceInfo,
     Framing,
     Opcode,
     ResponseHeader,
+    Series,
     SessionInfo,
+    StorageSubcommand,
 )
 from .parsers import (
     Parsers,
@@ -78,10 +75,13 @@ from .parsers import (
 )
 
 __all__ = [
-    # Models
+    # Models & Namespaces
     "Framing",
     "Opcode",
+    "StorageSubcommand",
+    "Series",
     "ResponseHeader",
+    "Decompression",
     "SPO2_MIN_LIVE",
     "SPO2_MIN_STORED",
     "SPO2_MAX",
@@ -94,9 +94,6 @@ __all__ = [
     "DeviceInfo",
     "DecodedPacket",
     # Checksums
-    "SEVEN_BIT_MASK",
-    "SEVEN_BIT_SHIFT",
-    "MSB_BIT",
     "calculate_checksum_7bit",
     "unpack_7bit_le_28bit",
     # Decompression
@@ -109,9 +106,6 @@ __all__ = [
     "DEVICE_ID_ALLOWED_DESCRIPTION",
     "validate_device_id",
     "build_set_device_id_command",
-    "StorageSubcommand",
-    "SUBCOMMAND_STORAGE_INIT",
-    "SUBCOMMAND_STORAGE_READ_BLOCK",
     "build_hid_command",
     "build_unlock_negotiate_handshake",
     "build_session_data_command",

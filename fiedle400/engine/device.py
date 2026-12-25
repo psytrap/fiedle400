@@ -10,19 +10,18 @@ from typing import Any, TextIO
 
 from ..device_helpers import ERASE_REFUSED, erase_supported
 from ..protocol import (
-    SEVEN_BIT_MASK,
     Commands,
     DeviceInfo,
     Framing,
     Opcode,
     Parsers,
     ResponseHeader,
+    Series,
     SessionInfo,
     calculate_checksum_7bit,
     manual,
     validate_device_id,
 )
-from ..protocol.commands import SERIES_PULSE, SERIES_SPO2
 from .buffer import SerialByteStreamBuffer
 from .detector import DecodedPacket, SerialPacketDetector
 
@@ -89,7 +88,7 @@ MANUAL_STOP_QUIET = 0.05
 MANUAL_HEADER_TIMEOUT = 0.5
 MANUAL_SERIES_ROUND_TIMEOUT = 2.0
 MANUAL_ACK_TIMEOUT = 0.3
-ERASE_REPLY_MARKER = bytes([ResponseHeader.STORED_DATA, SEVEN_BIT_MASK])
+ERASE_REPLY_MARKER = bytes([ResponseHeader.STORED_DATA, Framing.SEVEN_BIT_MASK])
 ERASE_REPLY_LENGTH = 7
 ERASE_REPLY_STATUS_OFFSET = 5
 
@@ -676,7 +675,7 @@ class SerialDeviceEngine:
 
             transfer.flash_sentinel_hit = False
             page_received_packets = self._read_series_page(
-                transfer, page_index, SERIES_SPO2, "SpO2", transfer.block_spo2_packets, debug=debug
+                transfer, page_index, Series.SPO2, "SpO2", transfer.block_spo2_packets, debug=debug
             )
 
             if transfer.flash_sentinel_hit:
@@ -686,7 +685,7 @@ class SerialDeviceEngine:
             # Query Pulse page (unless mock has already satisfied target or dual frame)
             if not self._is_mock or (len(transfer.records) < transfer.target_records and not transfer.block_spo2_packets):
                 if self._read_series_page(
-                    transfer, page_index, SERIES_PULSE, "Pulse", transfer.block_heart_rate_packets, debug=debug
+                    transfer, page_index, Series.PULSE, "Pulse", transfer.block_heart_rate_packets, debug=debug
                 ):
                     page_received_packets = True
 
@@ -1414,7 +1413,7 @@ class SerialDeviceEngine:
         """
         steps = [(Commands.delete_entry(target.user_id, target.session_id, series),
                   f"Delete user {target.user_id} entry {target.session_id}, series {series} (0x9D 0x7F 0x0{series})")
-                 for series in (SERIES_PULSE, SERIES_SPO2)]
+                 for series in (Series.PULSE, Series.SPO2)]
         for step_number, (command, description) in enumerate(steps):
             if int(debug) >= 1:
                 print(f"[DEBUG OUT] {description}: {command[:16].hex()}")

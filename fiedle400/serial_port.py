@@ -17,14 +17,13 @@ import time
 from typing import Any
 
 from .protocol import cms50f37, manual
-from .protocol.checksums import MSB_BIT, SEVEN_BIT_MASK, calculate_checksum_7bit
+from .protocol.checksums import calculate_checksum_7bit
 from .protocol.commands import (
-    STORAGE_DELETE_SUBCOMMAND,
     build_hid_command,
     build_unlock_negotiate_handshake,
 )
 from .protocol.hardware import SERIAL_USB_IDS
-from .protocol.models import Framing, Opcode, ResponseHeader
+from .protocol.models import Framing, Opcode, ResponseHeader, StorageSubcommand
 
 BAUD_RATE = 115200  # SpO2.exe's connect routine, PROTOCOL.md §5
 PROTOCOL_A_BAUD_RATE = 19200  # CMS50 legacy Protocol A (CMS50_COMPATIBILITY.md §1)
@@ -105,7 +104,7 @@ def _fixed_length(data: bytes) -> int:
         return 0
     if data[0] == Opcode.STORAGE_READ:
         # 9D 7F: erase (vendor's 8 bytes); 9D 02 / 04: 9
-        return STORAGE_ERASE_CMD_LENGTH if data[1] == STORAGE_DELETE_SUBCOMMAND else STORAGE_CMD_LENGTH
+        return STORAGE_ERASE_CMD_LENGTH if data[1] == StorageSubcommand.DELETE else STORAGE_CMD_LENGTH
     if data[0] in (manual.PULSE_REQUEST, manual.SPO2_REQUEST) and data[1] in (0x00, manual.SERIES_STOP_FLAG):
         return MANUAL_SERIES_CMD_LENGTH  # Manual series request / stop: A3 00 lo hi chk (PROTOCOL.md 3.14)
     return 0
@@ -232,7 +231,7 @@ def find_model_frame(data: bytes) -> str | None:
             or frame[MODEL_FRAME_LENGTH - 1] != calculate_checksum_7bit(frame[:MODEL_FRAME_LENGTH - 1])
         ):
             continue
-        if all(PRINTABLE_ASCII_MIN <= byte < SEVEN_BIT_MASK for byte in frame[1:MODEL_FRAME_LENGTH - 1]):
+        if all(PRINTABLE_ASCII_MIN <= byte < Framing.SEVEN_BIT_MASK for byte in frame[1:MODEL_FRAME_LENGTH - 1]):
             return frame[1:MODEL_FRAME_LENGTH - 1].decode("ascii").strip()
     return None
 
@@ -341,7 +340,7 @@ def has_protocol_a_frame(data: bytes) -> bool:
         return False
     for i in range(len(data) - PROTOCOL_A_FRAME_LENGTH + 1):
         frame = data[i:i + PROTOCOL_A_FRAME_LENGTH]
-        if (frame[0] & MSB_BIT) and all((byte & MSB_BIT) == 0 for byte in frame[1:]):
+        if (frame[0] & Framing.MSB_BIT) and all((byte & Framing.MSB_BIT) == 0 for byte in frame[1:]):
             return True
     return False
 

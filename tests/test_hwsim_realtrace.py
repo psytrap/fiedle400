@@ -39,22 +39,13 @@ from fiedle400.engine import (  # noqa: E402
 )
 from fiedle400.hid_driver import PulsoxHidDevice  # noqa: E402
 from fiedle400.protocol import (  # noqa: E402
-    MSB_BIT,
-    SEVEN_BIT_MASK,
-    SEVEN_BIT_SHIFT,
+    Decompression,
     Framing,
     Opcode,
     ResponseHeader,
+    Series,
     StorageSubcommand,
     calculate_checksum_7bit,
-)
-from fiedle400.protocol.commands import SERIES_PULSE, SERIES_SPO2  # noqa: E402
-from fiedle400.protocol.decompression import (  # noqa: E402
-    ED_STORED_SUBTYPE,
-    ED_SUBFRAME_LENGTH,
-    ED_SUBFRAME_MASK_BITS,
-    ED_SUBFRAME_PAYLOAD_END,
-    EOF_TERMINATOR_BYTE,
     decode_ed_subframes,
     unmask_subframe_msb,
 )
@@ -62,7 +53,7 @@ from fiedle400.protocol.parsers import PROFILE_INFO_DEVICE_ID_SUBINDEX  # noqa: 
 
 FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "cli-exchange.trace.json")
 PROBE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "probe.trace.json")
-SPO2, PULSE = SERIES_SPO2, SERIES_PULSE
+SPO2, PULSE = Series.SPO2, Series.PULSE
 
 _TRACE = None
 
@@ -82,7 +73,10 @@ def probe_trace() -> Trace:
 def window(series: int, offset: int):
     """The samples of one stored-data reply (one per second), decoded independently of the engine."""
     stream = b"".join(real_trace().responses((Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, series, 1, 1, offset, 0))[0])
-    frames = [stream[i:i + ED_SUBFRAME_LENGTH] for i in range(0, len(stream) - ED_SUBFRAME_PAYLOAD_END, ED_SUBFRAME_LENGTH)]
+    frames = [
+        stream[i:i + Decompression.ED_SUBFRAME_LENGTH]
+        for i in range(0, len(stream) - Decompression.ED_SUBFRAME_PAYLOAD_END, Decompression.ED_SUBFRAME_LENGTH)
+    ]
     return decode_ed_subframes(frames, is_spo2=(series == SPO2))
 
 
@@ -133,9 +127,13 @@ class TestRecordedSession(unittest.TestCase):
             for offset in (0, 1, 2):
                 stream = b"".join(real_trace().responses((Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, series, 1, 1, offset, 0))[0])
                 self.assertEqual(len(stream), Framing.REPORT_LENGTH * 3)
-                for i in range(0, ED_SUBFRAME_LENGTH * 6, ED_SUBFRAME_LENGTH):   # six frames, then padding to three 64-byte reports
-                    frame = stream[i:i + ED_SUBFRAME_LENGTH]
-                    self.assertEqual(calculate_checksum_7bit(frame[:ED_SUBFRAME_PAYLOAD_END]), frame[ED_SUBFRAME_PAYLOAD_END], (series, offset, i))
+                for i in range(0, Decompression.ED_SUBFRAME_LENGTH * 6, Decompression.ED_SUBFRAME_LENGTH):   # six frames, then padding to three 64-byte reports
+                    frame = stream[i:i + Decompression.ED_SUBFRAME_LENGTH]
+                    self.assertEqual(
+                        calculate_checksum_7bit(frame[:Decompression.ED_SUBFRAME_PAYLOAD_END]),
+                        frame[Decompression.ED_SUBFRAME_PAYLOAD_END],
+                        (series, offset, i),
+                    )
                     checked += 1
         self.assertEqual(checked, 36)
 
@@ -153,16 +151,19 @@ class TestRecordedSession(unittest.TestCase):
         for offset, count in ((1, 213), (50, 164), (107, 107), (150, 64), (213, 1)):
             stream = b"".join(probe_trace().responses((
                 Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, SPO2, 1, 1,
-                offset & SEVEN_BIT_MASK, offset >> SEVEN_BIT_SHIFT,
+                offset & Framing.SEVEN_BIT_MASK, offset >> Framing.SEVEN_BIT_SHIFT,
             ))[0])
-            frames = [stream[i:i + ED_SUBFRAME_LENGTH] for i in range(0, len(stream) - ED_SUBFRAME_PAYLOAD_END, ED_SUBFRAME_LENGTH)]
+            frames = [
+        stream[i:i + Decompression.ED_SUBFRAME_LENGTH]
+        for i in range(0, len(stream) - Decompression.ED_SUBFRAME_PAYLOAD_END, Decompression.ED_SUBFRAME_LENGTH)
+    ]
             got = decode_ed_subframes(frames, is_spo2=True)
             self.assertEqual((len(got), got == full[offset:]), (count, True), offset)
 
     def test_the_last_frame_of_a_reply_is_a_short_filler_frame_whose_mask_bytes_are_0x7f(self):
         stream = b"".join(real_trace().responses((Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, SPO2, 1, 1, 0, 0))[0])
-        last = stream[ED_SUBFRAME_LENGTH * 5:ED_SUBFRAME_LENGTH * 6]
-        self.assertEqual((last[3], last[7]), (5, SEVEN_BIT_MASK))
+        last = stream[Decompression.ED_SUBFRAME_LENGTH * 5:Decompression.ED_SUBFRAME_LENGTH * 6]
+        self.assertEqual((last[3], last[7]), (5, Framing.SEVEN_BIT_MASK))
         self.assertEqual(len(decode_ed_subframes([last], is_spo2=True)), 8)
 
 
@@ -271,7 +272,7 @@ class TestDownloadPastTheEnd(RealFlow):
         self.assertEqual(len(records), 214)
         spo2_prefix = (Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, SPO2)
         keys = [command_key(report) for report in self.fake.sent if command_key(report)[:3] == spo2_prefix]
-        offsets = [k[5] | (k[6] << SEVEN_BIT_SHIFT) for k in keys]
+        offsets = [k[5] | (k[6] << Framing.SEVEN_BIT_SHIFT) for k in keys]
         self.assertEqual(sorted(set(offsets)), [0, 214])
         self.assertEqual(offsets.count(214), 3, "an answer without samples reads as silence: one request plus two retries")
         self.assertEqual(self.fake.destructive, [])
@@ -279,18 +280,18 @@ class TestDownloadPastTheEnd(RealFlow):
     def test_the_end_marker_is_a_frame_of_0xff_filler_and_offsets_beyond_it_are_not_answered(self):
         end_marker = probe_trace().responses((
             Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, SPO2, 1, 1,
-            214 & SEVEN_BIT_MASK, 214 >> SEVEN_BIT_SHIFT,
+            214 & Framing.SEVEN_BIT_MASK, 214 >> Framing.SEVEN_BIT_SHIFT,
         ))[0]
         self.assertEqual(end_marker[0][:8].hex(), "ed0401000" + "07b7f7f"[0:7])
         self.assertEqual(
-            unmask_subframe_msb(end_marker[0][:ED_SUBFRAME_LENGTH])[:2],
-            bytearray([EOF_TERMINATOR_BYTE, EOF_TERMINATOR_BYTE]),
+            unmask_subframe_msb(end_marker[0][:Decompression.ED_SUBFRAME_LENGTH])[:2],
+            bytearray([Decompression.EOF_TERMINATOR_BYTE, Decompression.EOF_TERMINATOR_BYTE]),
         )   # decodes to the terminator
         for offset in (215, 300):
             self.assertEqual(
                 probe_trace().responses((
                     Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, SPO2, 1, 1,
-                    offset & SEVEN_BIT_MASK, offset >> SEVEN_BIT_SHIFT,
+                    offset & Framing.SEVEN_BIT_MASK, offset >> Framing.SEVEN_BIT_SHIFT,
                 )),
                 [[]],
                 offset,
@@ -340,19 +341,19 @@ class TestInfo(RealFlow):
 # --------------------------------------------------------------------------
 def stored_frame(series: int, sequence: int, data: bytes) -> bytes:
     """A 30-byte 0xED frame: header, three MSB masks, 21 data bytes (0xFF padded), 7-bit checksum."""
-    data = bytes(data) + bytes([EOF_TERMINATOR_BYTE]) * (ED_PAYLOAD_BYTES - len(data))
+    data = bytes(data) + bytes([Decompression.EOF_TERMINATOR_BYTE]) * (ED_PAYLOAD_BYTES - len(data))
     masks = [0, 0, 0]
     low = bytearray()
     for i, value in enumerate(data):
-        if value & MSB_BIT:
-            masks[i // ED_SUBFRAME_MASK_BITS] |= 1 << (i % ED_SUBFRAME_MASK_BITS)
-        low.append(value & SEVEN_BIT_MASK)
+        if value & Framing.MSB_BIT:
+            masks[i // Decompression.ED_SUBFRAME_MASK_BITS] |= 1 << (i % Decompression.ED_SUBFRAME_MASK_BITS)
+        low.append(value & Framing.SEVEN_BIT_MASK)
     body = bytes([
         ResponseHeader.STORED_DATA,
-        ED_STORED_SUBTYPE,
+        Decompression.ED_STORED_SUBTYPE,
         series,
-        sequence & SEVEN_BIT_MASK,
-        sequence >> SEVEN_BIT_SHIFT,
+        sequence & Framing.SEVEN_BIT_MASK,
+        sequence >> Framing.SEVEN_BIT_SHIFT,
         *masks,
     ]) + bytes(low)
     return body + bytes([calculate_checksum_7bit(body)])
@@ -380,7 +381,9 @@ class TestFingerOut(unittest.TestCase):
     def test_status_byte_values_in_the_mask_position_do_not_change_the_result(self):
         frame = bytearray(stored_frame(SPO2, 0, bytes([0xF6, 0xF2, 0x00, 0x11])))
         frame[7] |= 0x70            # m2 with bits for data bytes that are 0xFF padding anyway
-        frame[ED_SUBFRAME_PAYLOAD_END] = calculate_checksum_7bit(frame[:ED_SUBFRAME_PAYLOAD_END])
+        frame[Decompression.ED_SUBFRAME_PAYLOAD_END] = calculate_checksum_7bit(
+            frame[:Decompression.ED_SUBFRAME_PAYLOAD_END]
+        )
         SerialPacketDetector.reset_decoder_state()
         buffer = SerialByteStreamBuffer()
         buffer.write(bytes(frame))

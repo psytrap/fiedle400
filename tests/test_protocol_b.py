@@ -30,15 +30,15 @@ from hwsim import (  # noqa: E402
 from fiedle400 import cli, serial_engine, serial_port  # noqa: E402
 from fiedle400.engine import Cms50F37Engine  # noqa: E402
 from fiedle400.hid_driver import PulsoxHidDevice  # noqa: E402
-from fiedle400.protocol import MSB_BIT, Framing, Opcode  # noqa: E402
+from fiedle400.protocol import Framing, Opcode  # noqa: E402
 from fiedle400.protocol import cms50f37 as protocol_b  # noqa: E402
 
 FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "cms50f37-download.trace.json")
 ANNOUNCED, RECEIVED = 20904, 8202
 START = datetime(2014, 8, 3, 3, 18, 48)
 NEVER_SENT = {Opcode.FLASH_CLEAR, PROTOCOL_B_ERASE_OPCODE}  # the PO-400's FLASH_CLEAR, protocol B's erase
-PROTOCOL_B_ZERO_BYTE = MSB_BIT  # 0x80: 0 with bit 7 set in protocol B framing
-PROTOCOL_B_MODEL_CONTINUATION = MSB_BIT | 0x01  # 0x81: second 0x02 model frame index
+PROTOCOL_B_ZERO_BYTE = Framing.MSB_BIT  # 0x80: 0 with bit 7 set in protocol B framing
+PROTOCOL_B_MODEL_CONTINUATION = Framing.MSB_BIT | 0x01  # 0x81: second 0x02 model frame index
 
 
 def capture_replies() -> dict:
@@ -57,9 +57,9 @@ def model_reply(model: str) -> bytes:
     name = model.encode("ascii").ljust(12, b" ")
     return (
         bytes([protocol_b.REPLY_MODEL, PROTOCOL_B_ZERO_BYTE, PROTOCOL_B_ZERO_BYTE])
-        + bytes(byte | MSB_BIT for byte in name[:6])
+        + bytes(byte | Framing.MSB_BIT for byte in name[:6])
         + bytes([protocol_b.REPLY_MODEL, PROTOCOL_B_ZERO_BYTE, PROTOCOL_B_MODEL_CONTINUATION])
-        + bytes(byte | MSB_BIT for byte in name[6:12])
+        + bytes(byte | Framing.MSB_BIT for byte in name[6:12])
     )
 
 
@@ -172,7 +172,7 @@ class TestDecoders(unittest.TestCase):
     def test_strict_framing_drops_bytes_without_bit_7(self):
         self.assertEqual(protocol_b.split_frames(bytes([protocol_b.REPLY_HELLO, 0x00]), strict=True)[0], [])
         self.assertEqual(
-            [frame.code for frame in protocol_b.split_frames(bytes([protocol_b.REPLY_HELLO, MSB_BIT]), strict=True)[0]],
+            [frame.code for frame in protocol_b.split_frames(bytes([protocol_b.REPLY_HELLO, Framing.MSB_BIT]), strict=True)[0]],
             [protocol_b.REPLY_HELLO],
         )
 
@@ -467,7 +467,7 @@ class TestClocklessPo250(Po250Case):
             PROTOCOL_B_ZERO_BYTE,
             PROTOCOL_B_ZERO_BYTE,
             PROTOCOL_B_ZERO_BYTE,
-            MSB_BIT | (3 * protocol_b.BYTES_PER_SAMPLE),
+            Framing.MSB_BIT | (3 * protocol_b.BYTES_PER_SAMPLE),
             PROTOCOL_B_ZERO_BYTE,
             PROTOCOL_B_ZERO_BYTE,
             PROTOCOL_B_ZERO_BYTE,
@@ -475,9 +475,9 @@ class TestClocklessPo250(Po250Case):
         three_samples = bytes([
             protocol_b.REPLY_DATA,
             PROTOCOL_B_ZERO_BYTE,
-            97 | MSB_BIT, 60 | MSB_BIT,
-            96 | MSB_BIT, 61 | MSB_BIT,
-            95 | MSB_BIT, 62 | MSB_BIT,
+            97 | Framing.MSB_BIT, 60 | Framing.MSB_BIT,
+            96 | Framing.MSB_BIT, 61 | Framing.MSB_BIT,
+            95 | Framing.MSB_BIT, 62 | Framing.MSB_BIT,
         ])
         original_replies = dict(self.port.REPLIES)
         original_replies[protocol_b.SESSION_TIME] = zero_start

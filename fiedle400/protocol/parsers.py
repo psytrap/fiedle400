@@ -3,18 +3,14 @@
 from datetime import datetime
 
 from .checksums import calculate_checksum_7bit, unpack_7bit_le_28bit
-from .decompression import (
-    ED_STORED_SUBTYPE,
-    ED_SUBFRAME_LENGTH,
-    ED_SUBFRAME_PAYLOAD_END,
-    decode_ed_subframes,
-)
+from .decompression import decode_ed_subframes
 from .models import (
     HEART_RATE_MAX,
     HEART_RATE_MIN_LIVE,
     SPO2_MAX,
     SPO2_MIN_LIVE,
     DataPoint,
+    Decompression,
     DeviceInfo,
     Framing,
     ResponseHeader,
@@ -272,18 +268,23 @@ def parse_ed_data_frames(report_bytes: bytes, base_timestamp: datetime | None = 
 
     # 1. Check for 30-byte 0xED 0x04 Subframe
     if (
-        len(report_bytes) >= ED_SUBFRAME_LENGTH
+        len(report_bytes) >= Decompression.ED_SUBFRAME_LENGTH
         and report_bytes[0] == ResponseHeader.STORED_DATA
-        and report_bytes[1] == ED_STORED_SUBTYPE
+        and report_bytes[1] == Decompression.ED_STORED_SUBTYPE
     ):
         # T-113 #6/#7: a frame that fails its checksum gives nothing (it used to fall through to
         # the live-frame fallback below), and a 0x00 checksum byte is no free pass.
-        if calculate_checksum_7bit(report_bytes[:ED_SUBFRAME_PAYLOAD_END]) != report_bytes[ED_SUBFRAME_PAYLOAD_END]:
+        if (
+            calculate_checksum_7bit(report_bytes[:Decompression.ED_SUBFRAME_PAYLOAD_END])
+            != report_bytes[Decompression.ED_SUBFRAME_PAYLOAD_END]
+        ):
             return datapoints
         data_type = report_bytes[2]
         flags = report_bytes[7]
         is_spo2 = data_type % 2 == 1  # odd block ids are SpO2, as in the detector (T-113 #8)
-        samples = decode_ed_subframes([report_bytes[:ED_SUBFRAME_LENGTH]], is_spo2=is_spo2, state=state)
+        samples = decode_ed_subframes(
+            [report_bytes[:Decompression.ED_SUBFRAME_LENGTH]], is_spo2=is_spo2, state=state
+        )
         for sample in samples:
             datapoints.append(DataPoint(
                 timestamp=base_timestamp,

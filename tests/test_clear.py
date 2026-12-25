@@ -22,19 +22,14 @@ from hwsim import (  # noqa: E402
 
 from fiedle400.engine.device import SerialDeviceEngine  # noqa: E402
 from fiedle400.protocol import (  # noqa: E402
-    SEVEN_BIT_MASK,
     Commands,
     Framing,
     Opcode,
     ResponseHeader,
+    Series,
     StorageSubcommand,
     calculate_checksum_7bit,
     manual,
-)
-from fiedle400.protocol.commands import (  # noqa: E402
-    SERIES_PULSE,
-    SERIES_SPO2,
-    STORAGE_DELETE_SUBCOMMAND,
 )
 from fiedle400.protocol.parsers import PROFILE_INFO_DEVICE_ID_SUBINDEX  # noqa: E402
 
@@ -47,21 +42,21 @@ LEGACY_DESTRUCTIVE_CANDIDATES = {
 
 class TestBytes(unittest.TestCase):
     def test_delete_all_is_byte_for_byte_the_vendors(self):
-        delete_prefix = bytes([Opcode.STORAGE_READ, STORAGE_DELETE_SUBCOMMAND])
+        delete_prefix = bytes([Opcode.STORAGE_READ, StorageSubcommand.DELETE])
         vendor = [sent for sent, _, _ in base.trace().groups if sent[:2] == delete_prefix]
         self.assertTrue(vendor)
         self.assertEqual({bytes(sent) for sent in vendor}, {Commands.delete_all()})
         self.assertEqual(Commands.delete_all()[:8].hex(" "), "9d 7f 7f 7f 7f 00 00 19")
 
     def test_delete_one_names_series_user_and_entry(self):
-        expected_body = [Opcode.STORAGE_READ, STORAGE_DELETE_SUBCOMMAND, SERIES_PULSE, 1, 3, 0, 0]
+        expected_body = [Opcode.STORAGE_READ, StorageSubcommand.DELETE, Series.PULSE, 1, 3, 0, 0]
         self.assertEqual(
             Commands.delete_entry(1, 3)[:8],
             bytes(expected_body + [calculate_checksum_7bit(expected_body)]),
         )
         self.assertEqual(
-            Commands.delete_entry(1, 3, SERIES_SPO2)[:3],
-            bytes([Opcode.STORAGE_READ, STORAGE_DELETE_SUBCOMMAND, SERIES_SPO2]),
+            Commands.delete_entry(1, 3, Series.SPO2)[:3],
+            bytes([Opcode.STORAGE_READ, StorageSubcommand.DELETE, Series.SPO2]),
         )
 
     def test_both_count_as_destructive_in_the_simulator(self):
@@ -90,7 +85,7 @@ class TestClear(base.FlowCase):
         self.assertFalse(ok)  # the simulator did not erase, and clear noticed
 
     def _erase_reply_after_first_delete(self, status):
-        frame = [ResponseHeader.STORED_DATA, STORAGE_DELETE_SUBCOMMAND, SERIES_PULSE, 1, 1, status]
+        frame = [ResponseHeader.STORED_DATA, StorageSubcommand.DELETE, Series.PULSE, 1, 1, status]
         reply = _pad_report(bytes(frame + [calculate_checksum_7bit(frame)]))
         real_read = self.engine.device.read_report
         sent = []
@@ -107,19 +102,19 @@ class TestClear(base.FlowCase):
         self.engine.clear_memory(1)
         self.assertEqual(
             self.fake.destructive,
-            [Commands.delete_entry(1, 1, SERIES_PULSE), Commands.delete_entry(1, 1, SERIES_SPO2)],
+            [Commands.delete_entry(1, 1, Series.PULSE), Commands.delete_entry(1, 1, Series.SPO2)],
         )
         self.assertFalse(self.engine.single_erase_unsupported)
 
     def test_clear_one_stops_when_the_device_reports_a_failed_erase(self):
         self._erase_reply_after_first_delete(ERASE_STATUS_FAILED)
         self.engine.clear_memory(1)
-        self.assertEqual(self.fake.destructive, [Commands.delete_entry(1, 1, SERIES_PULSE)])
+        self.assertEqual(self.fake.destructive, [Commands.delete_entry(1, 1, Series.PULSE)])
 
     def test_clear_one_stops_and_says_so_when_the_device_does_not_answer(self):
         # T-074: a real PO-400 answers 9D 7F 02 with the generic F0 70 ack only and erases nothing.
         ok = self.engine.clear_memory(1)
-        self.assertEqual(self.fake.destructive, [Commands.delete_entry(1, 1, SERIES_PULSE)])
+        self.assertEqual(self.fake.destructive, [Commands.delete_entry(1, 1, Series.PULSE)])
         self.assertTrue(self.engine.single_erase_unsupported)
         self.assertFalse(ok)
 
@@ -240,10 +235,10 @@ def _pad_report(frame: bytes) -> bytes:
 def _erase_all_reply(status: int) -> bytes:
     body = bytes([
         ResponseHeader.STORED_DATA,
-        SEVEN_BIT_MASK,
-        SEVEN_BIT_MASK,
-        SEVEN_BIT_MASK,
-        SEVEN_BIT_MASK,
+        Framing.SEVEN_BIT_MASK,
+        Framing.SEVEN_BIT_MASK,
+        Framing.SEVEN_BIT_MASK,
+        Framing.SEVEN_BIT_MASK,
         status,
     ])
     return _pad_report(body + bytes([calculate_checksum_7bit(body)]))

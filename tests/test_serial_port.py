@@ -47,7 +47,6 @@ from fiedle400.engine import SerialDeviceEngine  # noqa: E402
 from fiedle400.engine import cms50f37 as engine_b  # noqa: E402
 from fiedle400.hid_driver import PulsoxHidDevice, _uevent_matches  # noqa: E402
 from fiedle400.protocol import (  # noqa: E402
-    MSB_BIT,
     Framing,
     Opcode,
     ResponseHeader,
@@ -463,14 +462,16 @@ class Cms50f37Port:
         self.written.append(bytes(data))
         if len(data) == PROTOCOL_B_COMMAND_LENGTH and data[:2] == HID_HEADER_PREFIX:
             if data[2] in (protocol_b.HELLO1, protocol_b.HELLO2):
-                self._output += bytes([protocol_b.REPLY_HELLO, MSB_BIT])
+                self._output += bytes([protocol_b.REPLY_HELLO, Framing.MSB_BIT])
             elif data[2] == protocol_b.USER_COUNT:
-                self._output += bytes([PROTOCOL_B_REPLY_USER_COUNT, MSB_BIT, MSB_BIT | 0x01])
+                self._output += bytes([PROTOCOL_B_REPLY_USER_COUNT, Framing.MSB_BIT, Framing.MSB_BIT | 0x01])
             elif data[2] == protocol_b.MODEL:
                 name = self.model.encode("ascii").ljust(12, b" ")
                 self._output += (
-                    bytes([protocol_b.REPLY_MODEL, MSB_BIT, MSB_BIT]) + bytes(byte | MSB_BIT for byte in name[:6])
-                    + bytes([protocol_b.REPLY_MODEL, MSB_BIT, MSB_BIT | 0x01]) + bytes(byte | MSB_BIT for byte in name[6:])
+                    bytes([protocol_b.REPLY_MODEL, Framing.MSB_BIT, Framing.MSB_BIT])
+                    + bytes(byte | Framing.MSB_BIT for byte in name[:6])
+                    + bytes([protocol_b.REPLY_MODEL, Framing.MSB_BIT, Framing.MSB_BIT | 0x01])
+                    + bytes(byte | Framing.MSB_BIT for byte in name[6:])
                 )
         return len(data)
 

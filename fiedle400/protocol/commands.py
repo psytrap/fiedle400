@@ -2,31 +2,16 @@
 
 import re
 from datetime import datetime
-from enum import IntEnum
 
-from .checksums import SEVEN_BIT_MASK, SEVEN_BIT_SHIFT, calculate_checksum_7bit
-from .models import Framing, Opcode
-
-
-class StorageSubcommand(IntEnum):
-    """Storage Transfer Sub-commands for 0x9D Reports."""
-    INIT = 0x02
-    READ_BLOCK = 0x04
-
-
-# Legacy Storage Subcommand Aliases
-SUBCOMMAND_STORAGE_INIT = StorageSubcommand.INIT
-SUBCOMMAND_STORAGE_READ_BLOCK = StorageSubcommand.READ_BLOCK
+from .checksums import calculate_checksum_7bit
+from .models import Framing, Opcode, Series, StorageSubcommand
 
 # Bare-report framing and command payload constants
 BARE_REPORT_PADDING = 0x00
 UNLOCK_SUBFRAME_PADDING = 6
-STORAGE_INIT_FILL = SEVEN_BIT_MASK
+STORAGE_INIT_FILL = Framing.SEVEN_BIT_MASK
 STORAGE_INIT_CHECKSUM = 0x1C
-STORAGE_DELETE_SUBCOMMAND = 0x7F
 DEFAULT_USER_ID = 0x01
-SERIES_SPO2 = 1
-SERIES_PULSE = 2
 
 SESSION_INDEX_QUERY_ARGS = [0x01, 0x1D]
 SESSION_INDEX_RESET_ARGS = [0x80, 0x00]
@@ -72,7 +57,7 @@ def build_set_device_id_command(device_id: str) -> bytes:
     and `chk = sum(frame[:9]) & 0x7F` (SpO2.exe static analysis, PROTOCOL.md §3.8).
     """
     validated = validate_device_id(device_id)
-    padded = [byte & SEVEN_BIT_MASK for byte in validated.rjust(DEVICE_ID_MAX_LEN, " ").encode("ascii")]
+    padded = [byte & Framing.SEVEN_BIT_MASK for byte in validated.rjust(DEVICE_ID_MAX_LEN, " ").encode("ascii")]
     frame = [Opcode.SET_DEVICE_INFO, SET_DEVICE_ID_SUBINDEX, *padded]
     frame.append(calculate_checksum_7bit(frame))
     return bytes(frame + [BARE_REPORT_PADDING] * (Framing.REPORT_LENGTH - len(frame)))
@@ -126,10 +111,10 @@ def build_session_data_command(sub_command: int, block_id: int, session_id: int)
         # 7-bit fields and checksum, like every other command (T-113 #11).
         base = [
             Opcode.STORAGE_READ,
-            sub_command & SEVEN_BIT_MASK,
-            block_id & SEVEN_BIT_MASK,
+            sub_command & Framing.SEVEN_BIT_MASK,
+            block_id & Framing.SEVEN_BIT_MASK,
             DEFAULT_USER_ID,
-            session_id & SEVEN_BIT_MASK,
+            session_id & Framing.SEVEN_BIT_MASK,
             0x00,
             0x00,
             0x00,
@@ -155,9 +140,9 @@ def build_session_page_command(data_type: int, session_id: int, page_index: int 
     on Pulse returned exact `full[offset:]` data with no wrap-around. Before T-112 it was always
     0, so an offset past 16383 s (about 4 h 33 min) wrapped to the start of the recording.
     """
-    sub_low = page_index & SEVEN_BIT_MASK
-    sub_high = (page_index >> SEVEN_BIT_SHIFT) & SEVEN_BIT_MASK
-    sub_top = (page_index >> (SEVEN_BIT_SHIFT * 2)) & SEVEN_BIT_MASK
+    sub_low = page_index & Framing.SEVEN_BIT_MASK
+    sub_high = (page_index >> Framing.SEVEN_BIT_SHIFT) & Framing.SEVEN_BIT_MASK
+    sub_top = (page_index >> (Framing.SEVEN_BIT_SHIFT * 2)) & Framing.SEVEN_BIT_MASK
     base = [
         Opcode.STORAGE_READ,
         StorageSubcommand.READ_BLOCK,
@@ -217,7 +202,7 @@ def build_delete_all_command() -> bytes:
     """
     command = [
         Opcode.STORAGE_READ,
-        STORAGE_DELETE_SUBCOMMAND,
+        StorageSubcommand.DELETE,
         STORAGE_INIT_FILL,
         STORAGE_INIT_FILL,
         STORAGE_INIT_FILL,
@@ -228,16 +213,16 @@ def build_delete_all_command() -> bytes:
     return bytes(command + [BARE_REPORT_PADDING] * (Framing.REPORT_LENGTH - len(command)))
 
 
-def build_delete_entry_command(user_id: int, entry: int, series: int = SERIES_PULSE) -> bytes:
+def build_delete_entry_command(user_id: int, entry: int, series: int = Series.PULSE) -> bytes:
     """DESTRUCTIVE: `9D 7F [series] [user] [entry] 00 00 [chk]`, SpO2 Assistant's "Delete" of one
     data series (2 = pulse, 1 = SpO2) of one recording (PROTOCOL.md 3.13). Decoded from SpO2.exe;
     never captured on the wire."""
     command = [
         Opcode.STORAGE_READ,
-        STORAGE_DELETE_SUBCOMMAND,
-        series & SEVEN_BIT_MASK,
-        user_id & SEVEN_BIT_MASK,
-        entry & SEVEN_BIT_MASK,
+        StorageSubcommand.DELETE,
+        series & Framing.SEVEN_BIT_MASK,
+        user_id & Framing.SEVEN_BIT_MASK,
+        entry & Framing.SEVEN_BIT_MASK,
         0x00,
         0x00,
     ]
@@ -324,7 +309,7 @@ class Commands:
         return build_delete_all_command()
 
     @staticmethod
-    def delete_entry(user_id: int, entry: int, series: int = SERIES_PULSE) -> bytes:
+    def delete_entry(user_id: int, entry: int, series: int = Series.PULSE) -> bytes:
         return build_delete_entry_command(user_id, entry, series)
 
     @staticmethod

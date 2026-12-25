@@ -15,7 +15,7 @@
 - **JS & owned keys:** Viewer JS uses `camelCase` (`formatSeconds`, `plotWidth`, `EVENT_MAX_TIME`); HTML ids and `fiedle400`-owned CSV/JSON keys are spelled out. External keys (`hidapi` attributes, third-party CSV columns like `pr`, recorded probe `expected.json` keys) keep their upstream spelling.
 
 ## 2. Magic Numbers & Constants
-- **Name** wire opcodes, bitmasks/shifts (`SEVEN_BIT_MASK`, `MSB_BIT`), frame/subframe lengths, sentinel/escape bytes, physiological bounds, binary header offsets, and pacing/retry/poll timeouts. Reuse existing `Opcode`, `StorageSubcommand`, `ResponseHeader`, and `Framing` definitions.
+- **Name** wire opcodes, bitmasks/shifts (`Framing.SEVEN_BIT_MASK`, `Framing.MSB_BIT`), frame/subframe lengths, sentinel/escape bytes, physiological bounds, binary header offsets, and pacing/retry/poll timeouts. Reuse existing `Opcode`, `StorageSubcommand`, `Series`, `ResponseHeader`, `Framing`, and `Decompression` definitions.
 - **Keep inline** trivial/self-evident literals: `0`/`1`/`2` indices or loop steps, fixed positional byte indices inside documented frame parsers, standard calendar/clock math (`60`, `3600`, `24`), CLI column widths, and GUI/SVG layout pixels.
 
 ## 3. Function Shape & Decomposition

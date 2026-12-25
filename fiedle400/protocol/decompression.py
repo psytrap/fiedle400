@@ -2,14 +2,13 @@
 
 from typing import Any
 
-from .checksums import MSB_BIT
-from .models import HEART_RATE_MAX_STORED, SPO2_MAX, ResponseHeader
-
-ED_SUBFRAME_LENGTH = 30
-ED_SUBFRAME_PAYLOAD_END = 29
-ED_SUBFRAME_DATA_START = 8
-ED_SUBFRAME_MASK_BITS = 7
-ED_STORED_SUBTYPE = 0x04
+from .models import (
+    HEART_RATE_MAX_STORED,
+    SPO2_MAX,
+    Decompression,
+    Framing,
+    ResponseHeader,
+)
 
 STATUS_FLAG_PROBE_OUT = 0x10
 STATUS_FLAG_SEARCHING = 0x20
@@ -18,10 +17,6 @@ STATUS_FLAG_KNOWN_MASK = (
     STATUS_FLAG_PROBE_OUT | STATUS_FLAG_SEARCHING | STATUS_FLAG_LOW_PERFUSION
 )
 
-NIBBLE_MASK = 0x0F
-NIBBLE_SHIFT = 4
-DYNAMIC_BASE_ESCAPE = 0xF0
-EOF_TERMINATOR_BYTE = 0xFF
 FALLBACK_SPO2_BASE = 98
 FALLBACK_HEART_RATE_BASE = 60
 
@@ -34,18 +29,18 @@ def unmask_subframe_msb(chunk: bytes | bytearray) -> bytearray:
         Bytes 15..21: B[i] |= ((m1 << (22 - i)) & 0x80) -> Bit (i - 15) of m1
         Bytes 22..28: B[i] |= ((m2 << (29 - i)) & 0x80) -> Bit (i - 22) of m2
     """
-    if len(chunk) < ED_SUBFRAME_PAYLOAD_END:
+    if len(chunk) < Decompression.ED_SUBFRAME_PAYLOAD_END:
         return bytearray()
 
     m0, m1, m2 = chunk[5], chunk[6], chunk[7]
-    unmasked = bytearray(chunk[ED_SUBFRAME_DATA_START:ED_SUBFRAME_PAYLOAD_END])
-    for i in range(ED_SUBFRAME_MASK_BITS):
+    unmasked = bytearray(chunk[Decompression.ED_SUBFRAME_DATA_START:Decompression.ED_SUBFRAME_PAYLOAD_END])
+    for i in range(Decompression.ED_SUBFRAME_MASK_BITS):
         if (m0 >> i) & 1:
-            unmasked[i] |= MSB_BIT
+            unmasked[i] |= Framing.MSB_BIT
         if (m1 >> i) & 1:
-            unmasked[i + ED_SUBFRAME_MASK_BITS] |= MSB_BIT
+            unmasked[i + Decompression.ED_SUBFRAME_MASK_BITS] |= Framing.MSB_BIT
         if (m2 >> i) & 1:
-            unmasked[i + (ED_SUBFRAME_MASK_BITS * 2)] |= MSB_BIT
+            unmasked[i + (Decompression.ED_SUBFRAME_MASK_BITS * 2)] |= Framing.MSB_BIT
     return unmasked
 
 
@@ -62,14 +57,14 @@ def decode_status_flags(flags: int) -> str:
     if flags == 0x00:
         return "ok"
     parts = []
-    if flags & STATUS_FLAG_PROBE_OUT or (flags & NIBBLE_MASK == NIBBLE_MASK):
+    if flags & STATUS_FLAG_PROBE_OUT or (flags & Decompression.NIBBLE_MASK == Decompression.NIBBLE_MASK):
         parts.append("probe-out")
     if flags & STATUS_FLAG_SEARCHING:
         parts.append("searching")
     if flags & STATUS_FLAG_LOW_PERFUSION:
         parts.append("low-perfusion")
     unknown = flags & ~STATUS_FLAG_KNOWN_MASK
-    if unknown and not (flags & NIBBLE_MASK == NIBBLE_MASK):
+    if unknown and not (flags & Decompression.NIBBLE_MASK == Decompression.NIBBLE_MASK):
         parts.append(f"0x{unknown:02x}")
     return ",".join(parts) if parts else f"0x{flags:02x}"
 
@@ -88,21 +83,21 @@ def _consume_escape_byte(
     byte = unmasked[position]
 
     if pending_split is not None:
-        if pending_split == DYNAMIC_BASE_ESCAPE and byte == EOF_TERMINATOR_BYTE:
+        if pending_split == Decompression.DYNAMIC_BASE_ESCAPE and byte == Decompression.EOF_TERMINATOR_BYTE:
             return base_value, None, 1, True
-        return pending_split | (byte & NIBBLE_MASK), None, 1, False
+        return pending_split | (byte & Decompression.NIBBLE_MASK), None, 1, False
 
-    if (byte & DYNAMIC_BASE_ESCAPE) != DYNAMIC_BASE_ESCAPE:
+    if (byte & Decompression.DYNAMIC_BASE_ESCAPE) != Decompression.DYNAMIC_BASE_ESCAPE:
         return base_value, None, 0, False
 
     if position == len(unmasked) - 1:
-        return base_value, (byte & NIBBLE_MASK) << NIBBLE_SHIFT, 1, False
+        return base_value, (byte & Decompression.NIBBLE_MASK) << Decompression.NIBBLE_SHIFT, 1, False
 
     next_byte = unmasked[position + 1]
-    if byte == EOF_TERMINATOR_BYTE and next_byte == EOF_TERMINATOR_BYTE:
+    if byte == Decompression.EOF_TERMINATOR_BYTE and next_byte == Decompression.EOF_TERMINATOR_BYTE:
         return base_value, None, 2, True
-    if (next_byte & DYNAMIC_BASE_ESCAPE) == DYNAMIC_BASE_ESCAPE:
-        new_base = ((byte & NIBBLE_MASK) << NIBBLE_SHIFT) | (next_byte & NIBBLE_MASK)
+    if (next_byte & Decompression.DYNAMIC_BASE_ESCAPE) == Decompression.DYNAMIC_BASE_ESCAPE:
+        new_base = ((byte & Decompression.NIBBLE_MASK) << Decompression.NIBBLE_SHIFT) | (next_byte & Decompression.NIBBLE_MASK)
         return new_base, None, 2, False
 
     return base_value, None, 0, False
@@ -110,12 +105,12 @@ def _consume_escape_byte(
 
 def _decode_nibble_pair(byte: int, base_value: int, max_value: int) -> list[int | None]:
     """Decompresses one delta-nibble byte into 1 or 2 range-validated samples."""
-    high_nibble = (byte >> NIBBLE_SHIFT) & NIBBLE_MASK
-    low_nibble = byte & NIBBLE_MASK
+    high_nibble = (byte >> Decompression.NIBBLE_SHIFT) & Decompression.NIBBLE_MASK
+    low_nibble = byte & Decompression.NIBBLE_MASK
 
     high_sample = base_value - high_nibble
     high_value = high_sample if (0 < high_sample <= max_value) else None
-    if low_nibble == NIBBLE_MASK:
+    if low_nibble == Decompression.NIBBLE_MASK:
         return [high_value]
 
     low_sample = base_value - low_nibble
@@ -150,9 +145,9 @@ def decode_ed_subframes(
 
     for subframe in subframes:
         if (
-            len(subframe) < ED_SUBFRAME_LENGTH
+            len(subframe) < Decompression.ED_SUBFRAME_LENGTH
             or subframe[0] != ResponseHeader.STORED_DATA
-            or subframe[1] != ED_STORED_SUBTYPE
+            or subframe[1] != Decompression.ED_STORED_SUBTYPE
         ):
             continue
 

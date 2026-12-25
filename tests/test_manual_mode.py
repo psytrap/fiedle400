@@ -24,8 +24,7 @@ from hwsim import (  # noqa: E402
 )
 
 from fiedle400.protocol import (  # noqa: E402
-    MSB_BIT,
-    SEVEN_BIT_MASK,
+    Framing,
     Opcode,
     calculate_checksum_7bit,
     manual,
@@ -57,7 +56,7 @@ class TestFrames(unittest.TestCase):
     def test_header_with_a_wrong_checksum_is_ignored(self):
         (frame,) = reply((manual.HEADER_QUERY, 0))
         checksum_index = manual.HEADER_LENGTH - 1
-        bad_checksum = (frame[checksum_index] + 1) & SEVEN_BIT_MASK
+        bad_checksum = (frame[checksum_index] + 1) & Framing.SEVEN_BIT_MASK
         self.assertIsNone(manual.parse_header(frame[:checksum_index] + bytes([bad_checksum])))
 
     def test_one_report_holds_three_subframes_numbered_0_to_2(self):
@@ -86,7 +85,7 @@ class TestFrames(unittest.TestCase):
         # Negative deltas in high nibbles across both byte 3 (bytes 6..11) and byte 4 (bytes 12..18).
         spo2_expected = [98, 97, 97, 95, 95, 92, 92, 90, 90, 88, 88, 86, 86, 84, 84] + [None] * 12
         frame = manual_data_subframe(manual.SPO2_DATA, 0, spo2_expected)
-        self.assertTrue(all(b < MSB_BIT for b in frame[1:]))  # 7-bit-safe wire bytes
+        self.assertTrue(all(b < Framing.MSB_BIT for b in frame[1:]))  # 7-bit-safe wire bytes
         self.assertNotEqual(frame[3], 0)
         self.assertNotEqual(frame[4], 0)
         decoded = manual.decode_subframe(frame)
@@ -107,8 +106,8 @@ class TestFrames(unittest.TestCase):
 
     def test_all_ff_pulse_subframe_decodes_to_probe_out(self):
         frame = manual_data_subframe(manual.PULSE_DATA, 0, [None] * manual.SAMPLES_PER_SUBFRAME)
-        self.assertEqual(frame[3:5], bytes([SEVEN_BIT_MASK, SEVEN_BIT_MASK]))
-        self.assertEqual(frame[5:19], bytes([SEVEN_BIT_MASK] * manual.SUBFRAME_PAYLOAD_LENGTH))
+        self.assertEqual(frame[3:5], bytes([Framing.SEVEN_BIT_MASK, Framing.SEVEN_BIT_MASK]))
+        self.assertEqual(frame[5:19], bytes([Framing.SEVEN_BIT_MASK] * manual.SUBFRAME_PAYLOAD_LENGTH))
         self.assertEqual(manual.decode_subframe(frame), [manual.NO_PULSE] * manual.SAMPLES_PER_SUBFRAME)
 
     def test_d0_header_preserves_kind_0_1_and_4(self):

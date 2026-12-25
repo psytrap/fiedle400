@@ -202,16 +202,11 @@ class FramerSmoke(HidBackendCase):
     """Default suite: the framer and a short download through it (seconds, not minutes)."""
 
     def test_reports_are_64_bytes_with_0xff_fill_and_offset_packets(self):
-        from fiedle400.protocol import ResponseHeader
-        from fiedle400.protocol.decompression import (
-            ED_STORED_SUBTYPE,
-            ED_SUBFRAME_LENGTH,
-            EOF_TERMINATOR_BYTE,
-        )
+        from fiedle400.protocol import Decompression, ResponseHeader
         framer = hwsim.HidFramer(seed=3)
-        ed_prefix = bytes([ResponseHeader.STORED_DATA, ED_STORED_SUBTYPE])
-        fill_byte = bytes([EOF_TERMINATOR_BYTE])
-        packets = [ed_prefix + bytes(ED_SUBFRAME_LENGTH - 2) for _ in range(6)]
+        ed_prefix = bytes([ResponseHeader.STORED_DATA, Decompression.ED_STORED_SUBTYPE])
+        fill_byte = bytes([Decompression.EOF_TERMINATOR_BYTE])
+        packets = [ed_prefix + bytes(Decompression.ED_SUBFRAME_LENGTH - 2) for _ in range(6)]
         reports = framer.reports(packets)
         self.assertTrue(all(len(report) == hwsim.REPORT_LENGTH for report in reports))
         stream = b"".join(reports)
