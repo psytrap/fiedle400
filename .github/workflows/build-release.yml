@@ -247,6 +247,7 @@ jobs:
   installer-windows:
     name: Windows Installer
     needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: windows-latest
     steps:
       - name: Checkout Code
