@@ -2,6 +2,11 @@
 
 Notable user-facing changes for `fiedle400` (beta `0.x`). Protocol details live in [docs/PROTOCOL.md](docs/PROTOCOL.md) and release gates in [docs/RELEASE_PLAN.md](docs/RELEASE_PLAN.md).
 
+## 0.6.7 (2026-12-25)
+
+### Fixed
+- Hid owned Windows console windows (`ShowWindow(SW_HIDE)`) and redirected detached `stdio` streams in GUI mode, fixing `WinError 6` (invalid handle) during session downloads.
+
 ## 0.6.6 (2026-12-25)
 
 ### Changed
