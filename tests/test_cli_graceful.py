@@ -452,12 +452,16 @@ class Finding05SetTimeReportsTheTruth(unittest.TestCase):
 
     def test_engine_needs_the_f3_reply(self):
         # The A7 handshake reply is flushed, then the F3 reply to 0x83 confirms.
-        engine = SerialDeviceEngine(_ScriptedDevice([_report(0xF0, 0x70), None, _report(0xF3, 0x00, 0x73)]))
+        from fiedle400.protocol import ResponseHeader, calculate_checksum_7bit
+        ack = _report(ResponseHeader.COMMAND_ACK, 0x70)
+        rtc_ack = _report(ResponseHeader.SET_RTC_ACK, 0x00, calculate_checksum_7bit([ResponseHeader.SET_RTC_ACK, 0x00]))
+        engine = SerialDeviceEngine(_ScriptedDevice([ack, None, rtc_ack]))
         self.assertTrue(engine.set_rtc_time(datetime(2026, 11, 5, 7, 0, 0)))
 
     def test_engine_does_not_take_another_report_as_confirmation(self):
-        stream = _report(0xEB, 0x00, 0x05, 0x62, 0x48)  # a live-stream report, not a clock-set reply
-        engine = SerialDeviceEngine(_ScriptedDevice([None, stream, _report(0xF0, 0x70)]))
+        from fiedle400.protocol import ResponseHeader
+        stream = _report(ResponseHeader.LIVE_STREAM, 0x00, 0x05, 0x62, 0x48)  # a live-stream report, not a clock-set reply
+        engine = SerialDeviceEngine(_ScriptedDevice([None, stream, _report(ResponseHeader.COMMAND_ACK, 0x70)]))
         self.assertFalse(engine.set_rtc_time(datetime(2026, 11, 5, 7, 0, 0)))
 
 

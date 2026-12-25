@@ -15,14 +15,42 @@ from hwsim import VirtualClock  # noqa: E402
 
 from fiedle400 import cli  # noqa: E402
 from fiedle400.engine import device as engine_device  # noqa: E402
-from fiedle400.protocol import Commands, SessionInfo, manual  # noqa: E402
-from fiedle400.protocol.commands import build_session_page_command  # noqa: E402
-from fiedle400.protocol.decompression import decode_ed_subframes  # noqa: E402
+from fiedle400.protocol import (  # noqa: E402
+    MSB_BIT,
+    SEVEN_BIT_MASK,
+    SEVEN_BIT_SHIFT,
+    Commands,
+    Framing,
+    Opcode,
+    ResponseHeader,
+    SessionInfo,
+    StorageSubcommand,
+    calculate_checksum_7bit,
+    manual,
+)
+from fiedle400.protocol.commands import (  # noqa: E402
+    SERIES_PULSE,
+    SET_DEVICE_ID_SUBINDEX,
+    STORAGE_DELETE_SUBCOMMAND,
+    build_session_page_command,
+)
+from fiedle400.protocol.decompression import (  # noqa: E402
+    ED_STORED_SUBTYPE,
+    ED_SUBFRAME_MASK_BITS,
+    decode_ed_subframes,
+)
+from fiedle400.protocol.parsers import PROFILE_INFO_DEVICE_ID_SUBINDEX  # noqa: E402
 from fiedle400.serial_engine import (  # noqa: E402
     SerialByteStreamBuffer,
     SerialDeviceEngine,
     SerialPacketDetector,
 )
+
+ED_STORED_PREFIX = [ResponseHeader.STORED_DATA, ED_STORED_SUBTYPE]
+
+
+def _pad64(*body: int) -> bytes:
+    return bytes(body) + bytes(Framing.REPORT_LENGTH - len(body))
 
 
 class _TickingClock(VirtualClock):
@@ -60,7 +88,7 @@ class TestSerialEngine(unittest.TestCase):
         self.assertEqual(len(buffer), 0)
 
     def test_packet_detector_ack(self):
-        ack_report = bytes([0xF0, 0x70] + [0] * 62)
+        ack_report = _pad64(ResponseHeader.COMMAND_ACK, hwsim.COMMAND_ACK_STATUS)
         events = SerialPacketDetector.detect_and_decode(ack_report)
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].packet_type, "COMMAND_ACK")
@@ -69,7 +97,7 @@ class TestSerialEngine(unittest.TestCase):
     def test_packet_detector_stored_block_header(self):
         # Block header sub-chunk (seq=0, block_id=1):
         # c[5]=0x73=115 → SpO2=115-18=97, c[9]=0x79=121 → HR=121-56=65, flags=0x00
-        stored_report = bytes([0xED, 0x04, 0x01, 0x00, 0, 0x73, 0, 0x00, 0x00, 0x79] + [0] * 54)
+        stored_report = _pad64(*ED_STORED_PREFIX, 0x01, 0x00, 0, 0x73, 0, 0x00, 0x00, 0x79)
         events = SerialPacketDetector.detect_and_decode(stored_report)
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].packet_type, "STORED_BLOCK")
@@ -79,7 +107,7 @@ class TestSerialEngine(unittest.TestCase):
 
     def test_packet_detector_stored_block_ppg_sample(self):
         # PPG sample sub-chunk (seq=1, block_id=1): SpO2 and HR must be None
-        ppg_report = bytes([0xED, 0x04, 0x01, 0x01, 0, 0x00, 0, 0x00, 0x11, 0x11] + [0] * 54)
+        ppg_report = _pad64(*ED_STORED_PREFIX, 0x01, 0x01, 0, 0x00, 0, 0x00, 0x11, 0x11)
         events = SerialPacketDetector.detect_and_decode(ppg_report)
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].packet_type, "STORED_BLOCK")
@@ -89,14 +117,14 @@ class TestSerialEngine(unittest.TestCase):
 
     def test_packet_detector_flash_sentinel(self):
         # Flash sentinel: block_id=0, seq=0, all 0x7F bytes
-        sentinel_report = bytes([0xED, 0x04, 0x00, 0x00, 0, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F] + [0] * 54)
+        sentinel_report = _pad64(*ED_STORED_PREFIX, 0x00, 0x00, 0, *([SEVEN_BIT_MASK] * 5))
         events = SerialPacketDetector.detect_and_decode(sentinel_report)
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].packet_type, "FLASH_SENTINEL")
 
     def test_packet_detector_block0_high_sequence_not_sentinel(self):
         # Sub-chunk in Block 0 with seq=0x42 (66) and valid payload must be STORED_BLOCK, not FLASH_SENTINEL
-        block0_seq66_report = bytes([0xED, 0x04, 0x00, 0x42, 0, 0x00, 0, 0x5F, 0x11, 0x22] + [0] * 54)
+        block0_seq66_report = _pad64(*ED_STORED_PREFIX, 0x00, 0x42, 0, 0x00, 0, 0x5F, 0x11, 0x22)
         events = SerialPacketDetector.detect_and_decode(block0_seq66_report)
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].packet_type, "STORED_BLOCK")
@@ -104,7 +132,7 @@ class TestSerialEngine(unittest.TestCase):
         self.assertEqual(events[0].sequence, 0x42)
 
     def test_packet_detector_live_stream(self):
-        live_report = bytes([0xEB, 0x00, 0x04, 64, 0x00, 96] + [0] * 58)
+        live_report = _pad64(ResponseHeader.LIVE_STREAM, 0x00, 0x04, 64, 0x00, 96)
         events = SerialPacketDetector.detect_and_decode(live_report)
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].packet_type, "LIVE_STREAM")
@@ -115,7 +143,7 @@ class TestSerialEngine(unittest.TestCase):
 
     def test_packet_detector_device_info(self):
         # 0x81 firmware version report: [0x81, 2, 0, 1] -> v2.0.1
-        firmware_report = bytes([0x81, 2, 0, 1] + [0] * 60)
+        firmware_report = _pad64(ResponseHeader.FIRMWARE_VERSION, 2, 0, 1)
         events = SerialPacketDetector.detect_and_decode(firmware_report)
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].packet_type, "DEVICE_INFO")
@@ -123,15 +151,16 @@ class TestSerialEngine(unittest.TestCase):
 
     def test_read_device_info_engine(self):
         from fiedle400.serial_engine import SerialDeviceEngine
+        serial_profile = _pad64(ResponseHeader.SERIAL_PROFILE, 0x53, 0x4E, 0x31, 0x32, 0x33, 0x00)
         mock_device = MockHidDevice(responses=[
-            bytes([0xF0, 0x70, 0x01] + [0] * 61), # unlock negotiation ACK
-            bytes([0xF2, 0, 0, 2, 7, 1, 12, 7, 0] + [0] * 55), # RTC clock 2002-07-01 12:07:00
-            bytes([0xF0, 0xAD, 2, 0, 0] + [0] * 59), # AD info
-            bytes([0x81, 2, 0, 0] + [0] * 60), # 0x81 firmware v2.0.0
-            bytes([0x8E, 0x53, 0x4E, 0x31, 0x32, 0x33, 0x00] + [0] * 57), # 0x8E serial/profile
-            bytes([0x8E, 0x53, 0x4E, 0x31, 0x32, 0x33, 0x00] + [0] * 57),
-            bytes([0x8E, 0x53, 0x4E, 0x31, 0x32, 0x33, 0x00] + [0] * 57),
-            bytes([0x9E, 0x40, 0x04] + [0] * 61), # 0x9E geometry
+            _pad64(ResponseHeader.COMMAND_ACK, hwsim.COMMAND_ACK_STATUS, 0x01),  # unlock negotiation ACK
+            _pad64(ResponseHeader.RTC_RESPONSE, 0, 0, 2, 7, 1, 12, 7, 0),        # RTC clock 2002-07-01 12:07:00
+            _pad64(ResponseHeader.COMMAND_ACK, Opcode.HARDWARE_INFO, 2, 0, 0),   # AD info
+            _pad64(ResponseHeader.FIRMWARE_VERSION, 2, 0, 0),                    # 0x81 firmware v2.0.0
+            serial_profile,
+            serial_profile,
+            serial_profile,
+            _pad64(ResponseHeader.GEOMETRY, 0x40, 0x04),                         # 0x9E geometry
         ])
         engine = SerialDeviceEngine(mock_device)
         result = engine.read_device_info()
@@ -143,12 +172,12 @@ class TestSerialEngine(unittest.TestCase):
     def test_list_sessions_engine(self):
         from fiedle400.serial_engine import SerialDeviceEngine
         mock_device = MockHidDevice(responses=[
-            bytes([0xF0, 0x70, 0x01] + [0] * 61), # unlock ACK
+            _pad64(ResponseHeader.COMMAND_ACK, hwsim.COMMAND_ACK_STATUS, 0x01),  # unlock ACK
             None,
-            bytes([0xF0, 0x70, 0x00] + [0] * 61), # reset index ACK
+            _pad64(ResponseHeader.COMMAND_ACK, hwsim.COMMAND_ACK_STATUS, 0x00),  # reset index ACK
             None,
-            bytes([0xEC, 0x00, 0x01, 0x01, 26, 9, 5, 14, 0, 0, 10, 0] + [0] * 52), # session 1 (10s)
-            bytes([0xEC, 0x40, 0x01, 0x02, 26, 9, 5, 14, 10, 0, 5, 0] + [0] * 52), # session 2 (5s, end flag 0x40)
+            _pad64(ResponseHeader.SESSION_INDEX, 0x00, 0x01, 0x01, 26, 9, 5, 14, 0, 0, 10, 0),  # session 1 (10s)
+            _pad64(ResponseHeader.SESSION_INDEX, hwsim.SESSION_HEADER_LAST_FLAG, 0x01, 0x02, 26, 9, 5, 14, 10, 0, 5, 0),
         ])
         engine = SerialDeviceEngine(mock_device)
         sessions = engine.list_sessions()
@@ -160,14 +189,14 @@ class TestSerialEngine(unittest.TestCase):
         """The recorded 0xF2 reply is 8 bytes and never changes (PROTOCOL.md §3.3): no time is decoded."""
         from fiedle400.serial_engine import SerialDeviceEngine
         recorded = bytes.fromhex("f200000207000c07")
-        mock_device = MockHidDevice(responses=[recorded + bytes(56)])
+        mock_device = MockHidDevice(responses=[recorded + bytes(Framing.REPORT_LENGTH - len(recorded))])
         engine = SerialDeviceEngine(mock_device)
         self.assertEqual(engine.read_rtc_time(), recorded)
 
     def test_unlock_handshake_engine(self):
         from fiedle400.serial_engine import SerialDeviceEngine
         mock_device = MockHidDevice(responses=[
-            bytes([0xF0, 0x70, 0x02] + [0] * 61),
+            _pad64(ResponseHeader.COMMAND_ACK, hwsim.COMMAND_ACK_STATUS, 0x02),
         ])
         engine = SerialDeviceEngine(mock_device)
         user_id = engine.unlock_handshake()
@@ -175,12 +204,20 @@ class TestSerialEngine(unittest.TestCase):
 
     def test_clear_memory_engine_mock(self):
         from fiedle400.serial_engine import SerialDeviceEngine
-        session_entry = bytes([0xEC, 0x40, 0x01, 0x01, 26, 9, 5, 14, 0, 0, 10, 0] + [0] * 52)
-        erase_done = bytes([0xED, 0x7F, 0x7F, 0x7F, 0x7F, 0x00, 0x69] + [0] * 57)
+        session_entry = _pad64(ResponseHeader.SESSION_INDEX, hwsim.SESSION_HEADER_LAST_FLAG, 0x01, 0x01, 26, 9, 5, 14, 0, 0, 10, 0)
+        erase_done = _pad64(
+            ResponseHeader.STORED_DATA,
+            STORAGE_DELETE_SUBCOMMAND,
+            SEVEN_BIT_MASK,
+            SEVEN_BIT_MASK,
+            SEVEN_BIT_MASK,
+            0x00,
+            0x69,
+        )
         mock_device = MockHidDevice(responses=[
-            bytes([0xF0, 0x70, 0x01] + [0] * 61),  # before: unlock ACK
+            _pad64(ResponseHeader.COMMAND_ACK, hwsim.COMMAND_ACK_STATUS, 0x01),  # before: unlock ACK
             None,
-            bytes([0xF0, 0x70, 0x00] + [0] * 61),  # before: reset index ACK
+            _pad64(ResponseHeader.COMMAND_ACK, hwsim.COMMAND_ACK_STATUS, 0x00),  # before: reset index ACK
             None,
             session_entry,                          # before: session #1 present
             None,                                   # storage_init flush
@@ -195,14 +232,14 @@ class TestSerialEngine(unittest.TestCase):
     def test_boundary_straddling_subchunks(self):
         buffer = SerialByteStreamBuffer()
         # Part 1: Tail end of HID report contains first 3 bytes of 0xED 0x04 sub-chunk
-        buffer.write(bytes([0x7F, 0x7F, 0xED]))
+        buffer.write(bytes([SEVEN_BIT_MASK, SEVEN_BIT_MASK, ResponseHeader.STORED_DATA]))
         events1 = SerialPacketDetector.detect_and_decode_stream(buffer)
         self.assertEqual(len(events1), 0)
         self.assertEqual(len(buffer), 1)  # Noise bytes 0x7F 0x7F consumed; 0xED retained!
 
         # Part 2: Head of next HID report completes the 30-byte 0xED 0x04 sub-chunk
         # block_id=1, seq=0 (block header): c[5]=0x73=115 → SpO2=97, c[9]=0x79=121 → HR=65
-        buffer.write(bytes([0x04, 0x01, 0x00, 0, 0x73, 0, 0x00, 0x00, 0x79] + [0] * 20))
+        buffer.write(bytes([ED_STORED_SUBTYPE, 0x01, 0x00, 0, 0x73, 0, 0x00, 0x00, 0x79] + [0] * 20))
         events2 = SerialPacketDetector.detect_and_decode_stream(buffer)
         self.assertEqual(len(events2), 1)
         self.assertEqual(events2[0].packet_type, "STORED_BLOCK")
@@ -213,7 +250,7 @@ class TestSerialEngine(unittest.TestCase):
     def test_wait_for_10_eb_messages(self):
         from fiedle400.serial_engine import SerialDeviceEngine
         mock_device = MockHidDevice(responses=[
-            bytes([0xEB, 0x00, 0x04, 64, 0x00, 96] + [0] * 58) for _ in range(15)
+            _pad64(ResponseHeader.LIVE_STREAM, 0x00, 0x04, 64, 0x00, 96) for _ in range(15)
         ])
         engine = SerialDeviceEngine(mock_device)
         eb_count = engine.wait_for_eb_stream(target_count=10, max_timeout=2.0)
@@ -222,9 +259,9 @@ class TestSerialEngine(unittest.TestCase):
     def test_protocol_frame_lengths(self):
         buffer = SerialByteStreamBuffer()
         # 30-byte 0xED 0x04 stream unit (c[5]=108 -> 108-18=90 SpO2, c[9]=114 -> 114-56=58 HR)
-        ed_frame = bytes([0xED, 0x04, 0x01, 0, 0, 108, 0, 0x00, 0, 114] + [0] * 20)
+        ed_frame = bytes([*ED_STORED_PREFIX, 0x01, 0, 0, 108, 0, 0x00, 0, 114] + [0] * 20)
         # 6-byte 0xEB frame
-        eb_frame = bytes([0xEB, 0x00, 0x04, 64, 0x00, 96])
+        eb_frame = bytes([ResponseHeader.LIVE_STREAM, 0x00, 0x04, 64, 0x00, 96])
         buffer.write(ed_frame + eb_frame)
 
         events = SerialPacketDetector.detect_and_decode_stream(buffer)
@@ -240,7 +277,7 @@ class TestSerialEngine(unittest.TestCase):
         # Write 5 junk bytes followed by a valid 30-byte 0xED 0x04 stream unit
         junk = bytes([0x12, 0x34, 0x56, 0x78, 0x90])
         # seq=0, block_id=1: c[5]=118 -> SpO2=100%, c[9]=114 -> HR=58
-        ed_frame = bytes([0xED, 0x04, 0x01, 0, 0, 118, 0, 0x00, 0, 114] + [0] * 20)
+        ed_frame = bytes([*ED_STORED_PREFIX, 0x01, 0, 0, 118, 0, 0x00, 0, 114] + [0] * 20)
         buffer.write(junk + ed_frame)
 
         events = SerialPacketDetector.detect_and_decode_stream(buffer)
@@ -254,13 +291,13 @@ class TestSerialEngine(unittest.TestCase):
         from fiedle400.protocol import SessionInfo
         from fiedle400.serial_engine import SerialDeviceEngine
 
-        eb_frame     = bytes([0xEB, 0x00, 0x04, 64, 0x00, 96] + [0] * 58)
-        unlock_ack   = bytes([0xF0, 0x70, 0x01] + [0] * 61)
-        init_ack     = bytes([0xF0, 0x70, 0x01] + [0] * 61)
+        eb_frame     = _pad64(ResponseHeader.LIVE_STREAM, 0x00, 0x04, 64, 0x00, 96)
+        unlock_ack   = _pad64(ResponseHeader.COMMAND_ACK, hwsim.COMMAND_ACK_STATUS, 0x01)
+        init_ack     = _pad64(ResponseHeader.COMMAND_ACK, hwsim.COMMAND_ACK_STATUS, 0x01)
         # Valid block-header: block_id=1, seq=0, c[5]=0x73=97 SpO2, c[9]=0x79=65 HR
-        valid_frame  = bytes([0xED, 0x04, 0x01, 0x00, 0, 0x73, 0, 0x00, 0, 0x79] + [0] * 20)
+        valid_frame  = bytes([*ED_STORED_PREFIX, 0x01, 0x00, 0, 0x73, 0, 0x00, 0, 0x79] + [0] * 20)
         # Flash sentinel: block_id=0
-        sentinel_frame = bytes([0xED, 0x04, 0x00, 0x00, 0, 0x7F, 0x7F, 0x7F, 0x7F, 0x7F] + [0] * 20)
+        sentinel_frame = bytes([*ED_STORED_PREFIX, 0x00, 0x00, 0, *([SEVEN_BIT_MASK] * 5)] + [0] * 20)
 
         responses = [eb_frame] * 10 + [None, unlock_ack, None, init_ack, None, valid_frame, sentinel_frame]
 
@@ -280,14 +317,14 @@ class TestSerialEngine(unittest.TestCase):
         from fiedle400.protocol import SessionInfo
         from fiedle400.serial_engine import SerialDeviceEngine
 
-        eb_frame   = bytes([0xEB, 0x00, 0x04, 64, 0x00, 96] + [0] * 58)
-        unlock_ack = bytes([0xF0, 0x70, 0x01] + [0] * 61)
-        init_ack   = bytes([0xF0, 0x70, 0x01] + [0] * 61)
+        eb_frame   = _pad64(ResponseHeader.LIVE_STREAM, 0x00, 0x04, 64, 0x00, 96)
+        unlock_ack = _pad64(ResponseHeader.COMMAND_ACK, hwsim.COMMAND_ACK_STATUS, 0x01)
+        init_ack   = _pad64(ResponseHeader.COMMAND_ACK, hwsim.COMMAND_ACK_STATUS, 0x01)
 
         # Block 1: block-header (seq=0) with probe-out flag (0x0F)
         # Block 2: block-header (seq=0) with valid SpO2=97, HR=65
-        dummy_header = bytes([0xED, 0x04, 0x01, 0x00, 0, 0x0F, 0, 0x0F, 0, 0x79] + [0] * 20)
-        valid_header = bytes([0xED, 0x04, 0x02, 0x00, 0, 0x73, 0, 0x00, 0, 0x79] + [0] * 20)
+        dummy_header = bytes([*ED_STORED_PREFIX, 0x01, 0x00, 0, 0x0F, 0, 0x0F, 0, 0x79] + [0] * 20)
+        valid_header = bytes([*ED_STORED_PREFIX, 0x02, 0x00, 0, 0x73, 0, 0x00, 0, 0x79] + [0] * 20)
 
         responses = [eb_frame] * 10 + [None, unlock_ack, None, init_ack, None, dummy_header, None, valid_header]
 
@@ -304,10 +341,10 @@ class TestSerialEngine(unittest.TestCase):
 
     def test_sequence_gap_detection(self):
         """Sequential sub-chunks (0, 1, 2) produce no gap; jumping to 5 flags sequence_gap=True."""
-        chunk0 = bytes([0xED, 0x04, 0x01, 0x00, 0, 0x00, 0, 0x00, 0x73, 0x79] + [0] * 20)
-        chunk1 = bytes([0xED, 0x04, 0x01, 0x01, 0, 0x00, 0, 0x00, 0x11, 0x11] + [0] * 20)
-        chunk2 = bytes([0xED, 0x04, 0x01, 0x02, 0, 0x00, 0, 0x00, 0x22, 0x22] + [0] * 20)
-        chunk5 = bytes([0xED, 0x04, 0x01, 0x05, 0, 0x00, 0, 0x00, 0x55, 0x55] + [0] * 20)
+        chunk0 = bytes([*ED_STORED_PREFIX, 0x01, 0x00, 0, 0x00, 0, 0x00, 0x73, 0x79] + [0] * 20)
+        chunk1 = bytes([*ED_STORED_PREFIX, 0x01, 0x01, 0, 0x00, 0, 0x00, 0x11, 0x11] + [0] * 20)
+        chunk2 = bytes([*ED_STORED_PREFIX, 0x01, 0x02, 0, 0x00, 0, 0x00, 0x22, 0x22] + [0] * 20)
+        chunk5 = bytes([*ED_STORED_PREFIX, 0x01, 0x05, 0, 0x00, 0, 0x00, 0x55, 0x55] + [0] * 20)
 
         buffer = SerialByteStreamBuffer()
         buffer.write(chunk0 + chunk1 + chunk2 + chunk5)
@@ -328,14 +365,14 @@ class TestSerialEngine(unittest.TestCase):
         from fiedle400.protocol import SessionInfo
         from fiedle400.serial_engine import SerialDeviceEngine
 
-        eb_frame   = bytes([0xEB, 0x00, 0x04, 64, 0x00, 96] + [0] * 58)
-        unlock_ack = bytes([0xF0, 0x70, 0x01] + [0] * 61)
-        init_ack   = bytes([0xF0, 0x70, 0x01] + [0] * 61)
+        eb_frame   = _pad64(ResponseHeader.LIVE_STREAM, 0x00, 0x04, 64, 0x00, 96)
+        unlock_ack = _pad64(ResponseHeader.COMMAND_ACK, hwsim.COMMAND_ACK_STATUS, 0x01)
+        init_ack   = _pad64(ResponseHeader.COMMAND_ACK, hwsim.COMMAND_ACK_STATUS, 0x01)
 
         # Page 0: SpO2 frame + Pulse frame
-        page0_spo2_frame = bytes([0xED, 0x04, 0x01, 0x00, 0, 0x73, 0, 0x00, 0, 0x79] + [0] * 20)
+        page0_spo2_frame = bytes([*ED_STORED_PREFIX, 0x01, 0x00, 0, 0x73, 0, 0x00, 0, 0x79] + [0] * 20)
         # Page 1: SpO2 frame
-        page1_spo2_frame = bytes([0xED, 0x04, 0x01, 0x00, 0, 0x74, 0, 0x00, 0, 0x7A] + [0] * 20)
+        page1_spo2_frame = bytes([*ED_STORED_PREFIX, 0x01, 0x00, 0, 0x74, 0, 0x00, 0, 0x7A] + [0] * 20)
 
         responses = [eb_frame] * 10 + [None, unlock_ack, None, init_ack, None, page0_spo2_frame, None, page1_spo2_frame]
         mock_device = MockHidDevice(responses=responses)
@@ -359,7 +396,7 @@ class MockHidDevice:
     def write_report(self, data):
         self.written.append(data)
 
-    def read_report(self, size=64):
+    def read_report(self, size=Framing.REPORT_LENGTH):
         if self.responses:
             return self.responses.pop(0)
         return None
@@ -374,15 +411,18 @@ DETECTOR_START = datetime(2026, 11, 5, 22, 0, 0)
 
 def _pack_ed_subframe(block_id: int, sequence: int, payload_21: bytes) -> bytes:
     """Packs a 21-byte unmasked payload into a valid 30-byte 0xED 0x04 subframe."""
-    assert len(payload_21) == 21
+    assert len(payload_21) == hwsim.ED_PAYLOAD_BYTES
     masks = [0, 0, 0]
     for index, byte in enumerate(payload_21):
-        if byte & 0x80:
-            masks[index // 7] |= 1 << (index % 7)
-    frame = [0xED, 0x04, block_id, sequence & 0x7F, (sequence >> 7) & 0x7F] + masks + [
-        byte & 0x7F for byte in payload_21
-    ]
-    frame.append(sum(frame) & 0x7F)
+        if byte & MSB_BIT:
+            masks[index // ED_SUBFRAME_MASK_BITS] |= 1 << (index % ED_SUBFRAME_MASK_BITS)
+    frame = [
+        *ED_STORED_PREFIX,
+        block_id,
+        sequence & SEVEN_BIT_MASK,
+        (sequence >> SEVEN_BIT_SHIFT) & SEVEN_BIT_MASK,
+    ] + masks + [byte & SEVEN_BIT_MASK for byte in payload_21]
+    frame.append(calculate_checksum_7bit(frame))
     return bytes(frame)
 
 
@@ -400,7 +440,7 @@ class _StubDescriptorDevice:
         self.written.append(bytes(data))
         return len(data)
 
-    def read_report(self, size=64):
+    def read_report(self, size=Framing.REPORT_LENGTH):
         return self._replies.pop(0) if self._replies else None
 
     def close(self):
@@ -495,7 +535,7 @@ class TestBlockSwitchStateOrdering(unittest.TestCase):
 
         # Valid legacy single-sample header on Pulse block (block_id=2, seq=0):
         # byte[5]=0x73 -> SpO2=97, byte[9]=0x79 -> HR=65, byte[29]=0x00 (not a 7-bit series checksum)
-        legacy_pulse_frame = bytes([0xED, 0x04, 0x02, 0x00, 0x00, 0x73, 0x00, 0x00, 0x00, 0x79] + [0] * 20)
+        legacy_pulse_frame = bytes([*ED_STORED_PREFIX, SERIES_PULSE, 0x00, 0x00, 0x73, 0x00, 0x00, 0x00, 0x79] + [0] * 20)
         buffer.write(legacy_pulse_frame)
         events = SerialPacketDetector.detect_and_decode_stream(buffer, P132_START)
         self.assertEqual(len(events), 1)
@@ -572,7 +612,7 @@ class TestResyncStopsOnNonAckF0(unittest.TestCase):
 
     def test_junk_before_non_ack_f0_device_info_is_resynced(self):
         junk = bytes([0x12, 0x34, 0x56])
-        device_info_frame = bytes([0xF0, 0xAD, 2, 1, 3] + [0] * 11)
+        device_info_frame = bytes([ResponseHeader.COMMAND_ACK, Opcode.HARDWARE_INFO, 2, 1, 3] + [0] * 11)
         events = SerialPacketDetector.detect_and_decode(junk + device_info_frame, P132_START)
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].packet_type, "DEVICE_INFO")
@@ -586,7 +626,7 @@ class TestCorruptFramesAppendedToDownloadWarnings(unittest.TestCase):
         frames = hwsim.ed_frames(1, hwsim.encode_series([96] * 42))
         corrupt = bytearray(frames[0])
         corrupt[10] ^= 0x01  # break checksum
-        corrupt_report = bytes(corrupt) + bytes(64 - len(corrupt))
+        corrupt_report = bytes(corrupt) + bytes(Framing.REPORT_LENGTH - len(corrupt))
 
         device = _StubDescriptorDevice(
             {"vid_hex": "28E9", "pid_hex": "028A"},
@@ -618,11 +658,11 @@ class DetectorTest(unittest.TestCase):
 
 class Finding01InfoChunkWithoutInfo(DetectorTest):
     def test_an_empty_firmware_chunk_does_not_raise(self):
-        self.assertEqual(SerialPacketDetector.detect_and_decode(bytes([0x81] + [0] * 15)), [])
+        self.assertEqual(SerialPacketDetector.detect_and_decode(bytes([ResponseHeader.FIRMWARE_VERSION] + [0] * 15)), [])
 
     def test_a_9e_chunk_does_not_swallow_the_next_frame(self):
         frames = series_frames([95] * 42)
-        events = SerialPacketDetector.detect_and_decode(bytes([0x9E] + [0] * 15) + b"".join(frames))
+        events = SerialPacketDetector.detect_and_decode(bytes([ResponseHeader.GEOMETRY] + [0] * 15) + b"".join(frames))
         self.assertEqual(len(stored(events)), 42)
 
 
@@ -660,7 +700,7 @@ class Finding05SampleTimestamps(DetectorTest):
     def test_one_second_per_sample_across_reads_and_other_events(self):
         frames = series_frames([95] * 84)
         buffer = SerialByteStreamBuffer()
-        buffer.write(bytes([0xF0, 0x70]) + frames[0])
+        buffer.write(hwsim.COMMAND_ACK_FRAME + frames[0])
         first = stored(SerialPacketDetector.detect_and_decode_stream(buffer, DETECTOR_START))
         buffer.write(frames[1])
         second = stored(SerialPacketDetector.detect_and_decode_stream(buffer, DETECTOR_START))
@@ -699,7 +739,7 @@ class ScriptedDevice:
     def write_report(self, data):
         self.log.append(("write", bytes(data)))
 
-    def read_report(self, size=64):
+    def read_report(self, size=Framing.REPORT_LENGTH):
         if self.clock is not None:
             self.clock.now += self.step
         report = self.responses.pop(0) if self.responses else None
@@ -716,12 +756,12 @@ def quiet():
 
 def header_frame(sequence=0):
     # A single-sample stored frame as the older tests build it: SpO2 97, pulse 65.
-    return bytes([0xED, 0x04, 0x01, sequence, 0, 0x73, 0, 0x00, 0, 0x79] + [0] * 20)
+    return bytes([*ED_STORED_PREFIX, 0x01, sequence, 0, 0x73, 0, 0x00, 0, 0x79] + [0] * 20)
 
 
 def manual_subframe(opcode, sequence, base=97):
-    body = [opcode, sequence & 0x7F, sequence >> 7, 0, 0, base] + [0] * 13
-    return bytes(body + [sum(body) & 0x7F])
+    body = [opcode, sequence & SEVEN_BIT_MASK, sequence >> SEVEN_BIT_SHIFT, 0, 0, base] + [0] * 13
+    return bytes(body + [calculate_checksum_7bit(body)])
 
 
 class LongRecordingDownload(unittest.TestCase):
@@ -830,19 +870,28 @@ class LongManualRecordingDownload(unittest.TestCase):
 
     def test_both_series_are_read_in_one_request_each(self):
         device, _, _, _ = self.download()
-        self.assertEqual(device.requests, [(0xA3, 0), (0xA2, 0)])  # 1600 subframes, no resume
+        self.assertEqual(device.requests, [(manual.SPO2_REQUEST, 0), (manual.PULSE_REQUEST, 0)])  # 1600 subframes, no resume
 
 
 class Finding01OffsetPast14Bits(unittest.TestCase):
     def test_third_offset_byte(self):
         command = build_session_page_command(1, 1, 16384 + 5, 1)
         self.assertEqual(list(command[5:8]), [5, 0, 1])
-        self.assertEqual(command[8], sum(command[:8]) & 0x7F)
+        self.assertEqual(command[8], calculate_checksum_7bit(command[:8]))
 
     def test_short_offsets_send_the_same_bytes_as_before(self):
-        command = build_session_page_command(2, 3, 300, 1)
-        self.assertEqual(list(command[:9]), [0x9D, 0x04, 0x02, 0x01, 0x03, 300 & 0x7F, 300 >> 7, 0x00,
-                                             (0x9D + 0x04 + 0x02 + 0x01 + 0x03 + 44 + 2) & 0x7F])
+        command = build_session_page_command(SERIES_PULSE, 3, 300, 1)
+        expected_body = [
+            Opcode.STORAGE_READ,
+            StorageSubcommand.READ_BLOCK,
+            SERIES_PULSE,
+            0x01,
+            0x03,
+            300 & SEVEN_BIT_MASK,
+            300 >> SEVEN_BIT_SHIFT,
+            0x00,
+        ]
+        self.assertEqual(list(command[:9]), expected_body + [calculate_checksum_7bit(expected_body)])
 
 
 class Finding02ManualFrameAcrossReads(unittest.TestCase):
@@ -868,21 +917,22 @@ class Finding03LongPageReply(unittest.TestCase):
             records = engine.download_session(SessionInfo(session_id=1, user_id=1, record_count=40,
                                                           stored_duration_seconds=40))
         self.assertEqual(len(records), 40)
+        pulse_prefix = bytes([Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, SERIES_PULSE])
         pulse_requests = [index for index, (kind, data) in enumerate(device.log)
-                          if kind == "write" and data[:3] == bytes([0x9D, 0x04, 0x02])]
+                          if kind == "write" and data[:3] == pulse_prefix]
         last_frame_read = max(index for index, (kind, data) in enumerate(device.log) if kind == "read" and data)
         self.assertTrue(not pulse_requests or pulse_requests[0] > last_frame_read)
 
 
-EB = bytes([0xEB, 0x00, 0x04, 64, 0x00, 96] + [0] * 58)
+EB = _pad64(ResponseHeader.LIVE_STREAM, 0x00, 0x04, 64, 0x00, 96)
 
 
 class Finding04And05StreamDrain(unittest.TestCase):
     def test_non_stream_reply_after_the_stream_is_kept(self):
-        reply = bytes([0xF0, 0x70]) + bytes(62)
+        reply = hwsim.COMMAND_ACK_FRAME + bytes(Framing.REPORT_LENGTH - len(hwsim.COMMAND_ACK_FRAME))
         engine = SerialDeviceEngine(ScriptedDevice([EB] * 10 + [EB, reply]))
         engine.wait_for_eb_stream(target_count=10, max_timeout=2.0)
-        self.assertEqual(engine.buffer.peek(2), bytes([0xF0, 0x70]))
+        self.assertEqual(engine.buffer.peek(2), hwsim.COMMAND_ACK_FRAME)
 
     def test_drain_waits_200_ms_for_late_stream_reports(self):
         device = ScriptedDevice([EB] * 10 + [None, None, None, EB])
@@ -894,14 +944,14 @@ class Finding04And05StreamDrain(unittest.TestCase):
 class Finding06FlushClearsTheBuffer(unittest.TestCase):
     def test_partial_frame_is_dropped(self):
         engine = SerialDeviceEngine(ScriptedDevice([]))
-        engine.buffer.write(bytes([0xED, 0x04, 0x01]))
-        engine._manual_carry = b"\xd3\x00"
+        engine.buffer.write(bytes([*ED_STORED_PREFIX, 0x01]))
+        engine._manual_carry = bytes([manual.SPO2_DATA, 0x00])
         engine._flush_before_command()
         self.assertEqual((len(engine.buffer), engine._manual_carry), (0, b""))
 
 
 class FailingDevice:
-    def read_report(self, size=64):
+    def read_report(self, size=Framing.REPORT_LENGTH):
         raise OSError(19, "No such device")
 
     def write_report(self, data):
@@ -966,19 +1016,21 @@ class Finding10LateReplyKeepsTheSerial(unittest.TestCase):
     def test_first_serial_reply_wins(self):
         def text_report(opcode, text):
             body = bytes([opcode]) + text.encode().ljust(15, b"\x00")
-            return body + bytes(64 - len(body))
+            return body + bytes(Framing.REPORT_LENGTH - len(body))
 
         responses = [None, None, None, None,  # handshake, clock, AD, 81
                      None,                    # nothing stale before 8E: the flush ends here
-                     text_report(0xF1, "SN123456"), text_report(0xF1, "LATE9999"), None]
+                     text_report(ResponseHeader.MODEL_DESCRIPTOR, "SN123456"),
+                     text_report(ResponseHeader.MODEL_DESCRIPTOR, "LATE9999"),
+                     None]
         engine = SerialDeviceEngine(ScriptedDevice(responses))
         with patch("fiedle400.engine.device.time.sleep"):
             info = engine.read_device_info()["device_info"]
         self.assertEqual(info.serial_number, "SN123456")
 
     def test_stale_reply_before_the_query_is_flushed(self):
-        stale = bytes([0xF1]) + b"STALE000".ljust(15, b"\x00") + bytes(48)
-        real = bytes([0xF1]) + b"SN123456".ljust(15, b"\x00") + bytes(48)
+        stale = bytes([ResponseHeader.MODEL_DESCRIPTOR]) + b"STALE000".ljust(15, b"\x00") + bytes(Framing.REPORT_LENGTH - 16)
+        real = bytes([ResponseHeader.MODEL_DESCRIPTOR]) + b"SN123456".ljust(15, b"\x00") + bytes(Framing.REPORT_LENGTH - 16)
         engine = SerialDeviceEngine(ScriptedDevice([None, None, None, None, stale, None, real]))
         with patch("fiedle400.engine.device.time.sleep"):
             info = engine.read_device_info()["device_info"]
@@ -995,7 +1047,8 @@ class Finding11StaleRepeatsDoNotEndARound(unittest.TestCase):
             engine = SerialDeviceEngine(device)
             values = engine._manual_series(manual.SPO2_REQUEST, manual.SPO2_DATA, 2 * manual.SAMPLES_PER_SUBFRAME)
         self.assertEqual(len(values), 54)
-        resumes = [data for kind, data in device.log if kind == "write" and data[:2] == bytes([0xA3, 0x7F])]
+        stop_prefix = bytes([manual.SPO2_REQUEST, manual.SERIES_STOP_FLAG])
+        resumes = [data for kind, data in device.log if kind == "write" and data[:2] == stop_prefix]
         self.assertEqual(resumes, [])
 
 
@@ -1028,12 +1081,15 @@ class Finding13EveryCommandIsInTheDump(unittest.TestCase):
 
 class TestSetDeviceIdEngine(unittest.TestCase):
     def _fe03_reply(self, text: str) -> bytes:
-        frame = bytearray([0xFE, 0x03]) + bytearray(text.rjust(7, " ").encode("ascii"))
-        frame.append(sum(frame) & 0x7F)
-        return bytes(frame) + bytes(64 - len(frame))
+        frame = bytearray([ResponseHeader.USER_PROFILE, PROFILE_INFO_DEVICE_ID_SUBINDEX]) + bytearray(
+            text.rjust(7, " ").encode("ascii")
+        )
+        frame.append(calculate_checksum_7bit(frame))
+        return bytes(frame) + bytes(Framing.REPORT_LENGTH - len(frame))
 
     def test_detector_decodes_ff_ack_and_fe03_profile(self):
-        events = SerialPacketDetector.detect_and_decode(bytes.fromhex("ff007f") + bytes(61))
+        ack_frame = bytes.fromhex("ff007f")
+        events = SerialPacketDetector.detect_and_decode(ack_frame + bytes(Framing.REPORT_LENGTH - len(ack_frame)))
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].packet_type, "SET_DEVICE_INFO_ACK")
         self.assertEqual(events[0].status_flags, 0)
@@ -1044,7 +1100,8 @@ class TestSetDeviceIdEngine(unittest.TestCase):
         self.assertEqual(profile_events[0].device_info.device_id, "Alice")
 
     def test_set_device_id_writes_verifies_ack_and_rereads(self):
-        ack = bytes.fromhex("ff007f") + bytes(61)
+        ack_frame = bytes.fromhex("ff007f")
+        ack = ack_frame + bytes(Framing.REPORT_LENGTH - len(ack_frame))
         reread = self._fe03_reply("Alice")
         # Replies: unlock flush (None), 0xFF ACK, read_device_id flush (None), 0xFE 03 reply
         device = ScriptedDevice([None, ack, None, reread])
@@ -1052,13 +1109,15 @@ class TestSetDeviceIdEngine(unittest.TestCase):
         confirmed = engine.set_device_id("Alice")
         self.assertEqual(confirmed, "Alice")
         writes = [data for kind, data in device.log if kind == "write"]
-        self.assertTrue(any(w[:2] == bytes([0x8F, 0x03]) for w in writes))
-        set_write = next(w for w in writes if w[:2] == bytes([0x8F, 0x03]))
+        set_prefix = bytes([Opcode.SET_DEVICE_INFO, SET_DEVICE_ID_SUBINDEX])
+        self.assertTrue(any(w[:2] == set_prefix for w in writes))
+        set_write = next(w for w in writes if w[:2] == set_prefix)
         self.assertEqual(set_write[2:9], b"  Alice")
-        self.assertEqual(set_write[9], sum(set_write[:9]) & 0x7F)
+        self.assertEqual(set_write[9], calculate_checksum_7bit(set_write[:9]))
 
     def test_set_device_id_raises_on_nack_or_timeout(self):
-        nack = bytes([0xFF, 0x01, (0xFF + 0x01) & 0x7F]) + bytes(61)
+        nack_body = [ResponseHeader.SET_DEVICE_INFO_ACK, 0x01]
+        nack = _pad64(*nack_body, calculate_checksum_7bit(nack_body))
         engine_nack = SerialDeviceEngine(ScriptedDevice([None, nack]))
         with self.assertRaises(RuntimeError) as caught:
             engine_nack.set_device_id("Alice")
@@ -1071,7 +1130,8 @@ class TestSetDeviceIdEngine(unittest.TestCase):
         self.assertIn("no 0xFF ACK", str(caught_timeout.exception))
 
     def test_set_device_id_raises_on_readback_mismatch(self):
-        ack = bytes.fromhex("ff007f") + bytes(61)
+        ack_frame = bytes.fromhex("ff007f")
+        ack = ack_frame + bytes(Framing.REPORT_LENGTH - len(ack_frame))
         stale_reread = self._fe03_reply("user")
         device = ScriptedDevice([None, ack, None, stale_reread])
         engine = SerialDeviceEngine(device)
@@ -1082,7 +1142,7 @@ class TestSetDeviceIdEngine(unittest.TestCase):
     def test_corrupt_fe03_noise_resyncs_without_swallowing_following_frame(self):
         # Corrupt 0xFE 0x03 prefix (3 bytes of noise) followed immediately by a valid
         # 0xFF 0x00 0x7F ACK and a valid 0xFE 0x03 Device ID reply.
-        corrupt_prefix = bytes([0xFE, 0x03, 0x00])
+        corrupt_prefix = bytes([ResponseHeader.USER_PROFILE, PROFILE_INFO_DEVICE_ID_SUBINDEX, 0x00])
         valid_ack = bytes.fromhex("ff007f")
         valid_profile = self._fe03_reply("Bob")[:10]
         stream = corrupt_prefix + valid_ack + valid_profile
@@ -1097,8 +1157,8 @@ class TestBackgroundReaderFlushBarrier(unittest.TestCase):
     background HID reader thread active."""
 
     def test_in_flight_stale_report_is_discarded_across_flush_barrier(self):
-        stale_report = bytes([0xF1]) + b"STALE000".ljust(63, b"\x00")
-        fresh_report = bytes([0xF1]) + b"FRESH001".ljust(63, b"\x00")
+        stale_report = bytes([ResponseHeader.MODEL_DESCRIPTOR]) + b"STALE000".ljust(Framing.REPORT_LENGTH - 1, b"\x00")
+        fresh_report = bytes([ResponseHeader.MODEL_DESCRIPTOR]) + b"FRESH001".ljust(Framing.REPORT_LENGTH - 1, b"\x00")
         read_started = threading.Event()
         release_stale = threading.Event()
         post_flush: queue.Queue[bytes] = queue.Queue()
@@ -1107,7 +1167,7 @@ class TestBackgroundReaderFlushBarrier(unittest.TestCase):
             def __init__(self):
                 self._first = True
 
-            def read_report(self, size=64):
+            def read_report(self, size=Framing.REPORT_LENGTH):
                 if self._first:
                     self._first = False
                     read_started.set()
@@ -1167,12 +1227,12 @@ class TestBackgroundReaderFlushBarrier(unittest.TestCase):
 
             def write_report(self, data):
                 tx_id = data[0]
-                reply = bytes([0xF1, tx_id]) + bytes(62)
+                reply = _pad64(ResponseHeader.MODEL_DESCRIPTOR, tx_id)
                 with self._lock:
                     self._inbound.append(reply)
                 return len(data)
 
-            def read_report(self, size=64):
+            def read_report(self, size=Framing.REPORT_LENGTH):
                 with self._lock:
                     return self._inbound.pop(0) if self._inbound else None
 
@@ -1184,24 +1244,28 @@ class TestBackgroundReaderFlushBarrier(unittest.TestCase):
         self.addCleanup(engine.close)
         self.assertTrue(engine._use_background_reader)
 
-        stale = bytes([0xEE, 0xFF]) + bytes(62)
+        stale = _pad64(0xEE, 0xFF)
         for tx_id in range(1, 51):
             # Queue stale reports right before flushing.
             device.inject_stale(stale)
             device.inject_stale(stale)
             engine._flush_before_command()
-            engine._write_report(bytes([tx_id]) + bytes(63))
+            engine._write_report(_pad64(tx_id))
             reply = engine.read_raw_report(timeout=1.0)
             self.assertIsNotNone(reply, f"missing reply on tx {tx_id}")
             assert reply is not None
-            self.assertEqual(reply[:2], bytes([0xF1, tx_id]), f"cross-transaction leak on tx {tx_id}")
+            self.assertEqual(
+                reply[:2],
+                bytes([ResponseHeader.MODEL_DESCRIPTOR, tx_id]),
+                f"cross-transaction leak on tx {tx_id}",
+            )
 
     def test_disconnect_during_flush_wakes_barrier_and_raises_on_next_dequeue(self):
         read_started = threading.Event()
         release_error = threading.Event()
 
         class DisconnectMidReadDevice:
-            def read_report(self, size=64):
+            def read_report(self, size=Framing.REPORT_LENGTH):
                 read_started.set()
                 release_error.wait(timeout=2.0)
                 raise OSError(19, "No such device")

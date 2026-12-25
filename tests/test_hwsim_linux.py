@@ -23,6 +23,11 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hwsim import (  # noqa: E402
+    COMMAND_ACK_FRAME,
+    SECTOR_QUERY_OPCODE,
+    SESSION_HEADER_LAST_FLAG,
+    SESSION_INDEX_NEXT_SUBCOMMAND,
+    SESSION_INDEX_RESET_SUBCOMMAND,
     FakeOximeter,
     HidrawSim,
     Trace,
@@ -42,8 +47,20 @@ from fiedle400.hid_driver import (  # noqa: E402
     PulsoxHidDevice,
     find_pulsox_hid_devices,
 )
-from fiedle400.protocol import Commands  # noqa: E402
-from fiedle400.protocol.decompression import decode_ed_subframes  # noqa: E402
+from fiedle400.protocol import (  # noqa: E402
+    Commands,
+    Framing,
+    Opcode,
+    ResponseHeader,
+    StorageSubcommand,
+    calculate_checksum_7bit,
+)
+from fiedle400.protocol.commands import SERIES_PULSE, SERIES_SPO2  # noqa: E402
+from fiedle400.protocol.decompression import (  # noqa: E402
+    ED_SUBFRAME_LENGTH,
+    ED_SUBFRAME_PAYLOAD_END,
+    decode_ed_subframes,
+)
 
 LINUX = sys.platform.startswith("linux")
 PCAP = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "analysis", "bum400_20260906_100516.pcap"))
@@ -125,9 +142,13 @@ class TestCommandKey(unittest.TestCase):
         self.assertEqual(len(keys), 4)
 
     def test_destructive_opcodes_are_recognised(self):
-        for opcode in (0xAA, 0xAB, 0xAC, 0x91, 0x92, 0x93, 0x95, 0x96):
-            self.assertEqual(command_key(Commands.build_hid(opcode, [0x80, 0x80])), ("destructive", opcode), hex(opcode))
-        self.assertEqual(command_key(bytes.fromhex("9406")), ("destructive", 0x94))
+        for opcode in (Opcode.FLASH_CLEAR, 0xAB, 0xAC, 0x91, 0x92, 0x93, 0x95, 0x96):
+            self.assertEqual(
+                command_key(Commands.build_hid(opcode, [Framing.PADDING_BYTE, Framing.PADDING_BYTE])),
+                ("destructive", opcode),
+                hex(opcode),
+            )
+        self.assertEqual(command_key(bytes.fromhex("9406")), ("destructive", SECTOR_QUERY_OPCODE))
 
     def test_read_only_queries_are_not_destructive(self):
         for report in (Commands.read_time(), Commands.query_sessions(), Commands.reset_session_index(),
@@ -144,30 +165,31 @@ class TestFakeOximeter(unittest.TestCase):
     def test_replays_recorded_device_bytes(self):
         fake = fresh_fake()
         fake.handle_output(Commands.unlock_handshake())
-        self.assertEqual(fake.poll()[:2], bytes([0xF0, 0x70]))
+        self.assertEqual(fake.poll()[:2], COMMAND_ACK_FRAME)
         fake.handle_output(Commands.query_sessions())
         header = fake.poll()
-        self.assertEqual(header[:2], bytes([0xEC, 0x40]))
+        self.assertEqual(header[:2], bytes([ResponseHeader.SESSION_INDEX, SESSION_HEADER_LAST_FLAG]))
         self.assertEqual(header[4:10], bytes([26, 9, 6, 10, 0, 46]))  # 2026-09-06 10:00:46
 
     def test_unknown_commands_are_logged_and_never_answered(self):
         fake = fresh_fake()
-        fake.handle_output(Commands.build_hid(0xAD))
+        fake.handle_output(Commands.build_hid(Opcode.HARDWARE_INFO))
         self.assertIsNone(fake.poll())
         self.assertEqual(len(fake.unmatched), 1)
 
     def test_destructive_commands_are_recorded_and_refused(self):
         trace = Trace()
-        trace.add(Commands.build_hid(0xAA, [0x80, 0x80]), [bytes([0xF0, 0x70]) + bytes(62)])  # even if "recorded"
+        clear_cmd = Commands.build_hid(Opcode.FLASH_CLEAR, [Framing.PADDING_BYTE, Framing.PADDING_BYTE])
+        trace.add(clear_cmd, [COMMAND_ACK_FRAME + bytes(Framing.REPORT_LENGTH - 2)])  # even if "recorded"
         fake = FakeOximeter(trace)
-        fake.handle_output(Commands.build_hid(0xAA, [0x80, 0x80]))
+        fake.handle_output(clear_cmd)
         self.assertIsNone(fake.poll())
         self.assertEqual(len(fake.destructive), 1)
 
     def test_strict_fake_does_not_repeat_the_last_recording(self):
         trace = Trace()
         query = Commands.query_sessions()
-        trace.add(query, [b"\xec" + bytes([1]) + bytes(62)])
+        trace.add(query, [bytes([ResponseHeader.SESSION_INDEX, 1]) + bytes(Framing.REPORT_LENGTH - 2)])
         fake = FakeOximeter(trace, strict=True)
         fake.handle_output(query)
         self.assertEqual(fake.poll()[1], 1)
@@ -178,8 +200,8 @@ class TestFakeOximeter(unittest.TestCase):
     def test_nth_repeat_gets_nth_recording_and_the_last_repeats(self):
         trace = Trace()
         query = Commands.query_sessions()
-        trace.add(query, [b"\xec" + bytes([1]) + bytes(62)])
-        trace.add(query, [b"\xec" + bytes([2]) + bytes(62)])
+        trace.add(query, [bytes([ResponseHeader.SESSION_INDEX, 1]) + bytes(Framing.REPORT_LENGTH - 2)])
+        trace.add(query, [bytes([ResponseHeader.SESSION_INDEX, 2]) + bytes(Framing.REPORT_LENGTH - 2)])
         fake = FakeOximeter(trace)
         got = []
         for _ in range(3):
@@ -189,12 +211,12 @@ class TestFakeOximeter(unittest.TestCase):
 
     def test_fault_hook_can_drop_and_replace_reports(self):
         fake = fresh_fake(fault=lambda key, i, report: None if i == 0 else report)
-        fake.handle_output(Commands.build_hid(0x82))   # read time: one report, dropped
+        fake.handle_output(Commands.build_hid(Opcode.READ_RTC))   # read time: one report, dropped
         self.assertIsNone(fake.poll())
 
     def test_sent_log_keeps_every_report_unmodified(self):
         fake = fresh_fake()
-        commands = [Commands.unlock_handshake(), Commands.read_time(), Commands.build_hid(0xAD)]
+        commands = [Commands.unlock_handshake(), Commands.read_time(), Commands.build_hid(Opcode.HARDWARE_INFO)]
         for command in commands:
             fake.handle_output(command)
         self.assertEqual(fake.sent, commands)
@@ -204,19 +226,24 @@ class TestPcapTrace(unittest.TestCase):
     def test_capture_covers_what_the_docs_say_it_covers(self):
         keys = trace().keys()
         self.assertIn(("unlock",), keys)
-        self.assertIn((0x9C, 0x01), keys)
-        self.assertIn((0x9D, 0x04, 1, 1, 1, 0, 0), keys)   # SpO2 page 0
-        self.assertIn((0x9D, 0x04, 2, 1, 1, 0, 0), keys)   # pulse page 0
-        self.assertNotIn((0x9D, 0x04, 1, 1, 1, 1, 0), keys)  # page 1 was never requested
+        self.assertIn((Opcode.SESSION_INDEX_QUERY, SESSION_INDEX_NEXT_SUBCOMMAND), keys)
+        self.assertIn((Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, SERIES_SPO2, 1, 1, 0, 0), keys)   # SpO2 page 0
+        self.assertIn((Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, SERIES_PULSE, 1, 1, 0, 0), keys)   # pulse page 0
+        self.assertNotIn((Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, SERIES_SPO2, 1, 1, 1, 0), keys)  # page 1 was never requested
 
     def test_every_recorded_storage_frame_has_a_valid_checksum(self):
         """Real firmware always sends a correct 7-bit checksum; the corruption tests rely on it."""
-        for key in ((0x9D, 0x04, 1, 1, 1, 0, 0), (0x9D, 0x04, 2, 1, 1, 0, 0)):
+        for series in (SERIES_SPO2, SERIES_PULSE):
+            key = (Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, series, 1, 1, 0, 0)
             stream = b"".join(trace().responses(key)[0])
-            frames = [stream[i:i + 30] for i in range(0, len(stream) - 29, 30) if stream[i] == 0xED]
+            frames = [
+                stream[i:i + ED_SUBFRAME_LENGTH]
+                for i in range(0, len(stream) - ED_SUBFRAME_PAYLOAD_END, ED_SUBFRAME_LENGTH)
+                if stream[i] == ResponseHeader.STORED_DATA
+            ]
             self.assertEqual(len(frames), 6)
             for frame in frames:
-                self.assertEqual(sum(frame[:29]) & 0x7F, frame[29])
+                self.assertEqual(calculate_checksum_7bit(frame[:ED_SUBFRAME_PAYLOAD_END]), frame[ED_SUBFRAME_PAYLOAD_END])
 
     def test_json_round_trip(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -292,26 +319,27 @@ class TestHidrawBackendIO(unittest.TestCase):
         self.addCleanup(self.backend.close)
 
     def test_empty_read_returns_none_instead_of_blocking(self):
-        self.assertIsNone(self.backend.read_report(64))
+        self.assertIsNone(self.backend.read_report(Framing.REPORT_LENGTH))
 
     def test_reports_arrive_whole_and_in_order(self):
         self.backend.write_report(Commands.unlock_handshake())
         self.backend.write_report(Commands.read_time())
-        first, second = self.backend.read_report(64), self.backend.read_report(64)
-        self.assertEqual((len(first), len(second)), (64, 64))
-        self.assertEqual(first[:2], bytes([0xF0, 0x70]))
-        self.assertEqual(second[0], 0xF2)
-        self.assertIsNone(self.backend.read_report(64))
+        first = self.backend.read_report(Framing.REPORT_LENGTH)
+        second = self.backend.read_report(Framing.REPORT_LENGTH)
+        self.assertEqual((len(first), len(second)), (Framing.REPORT_LENGTH, Framing.REPORT_LENGTH))
+        self.assertEqual(first[:2], COMMAND_ACK_FRAME)
+        self.assertEqual(second[0], ResponseHeader.RTC_RESPONSE)
+        self.assertIsNone(self.backend.read_report(Framing.REPORT_LENGTH))
 
     def test_write_reports_exactly_the_bytes_the_host_sent(self):
         command = Commands.session_page(1, 1, 0)
-        self.assertEqual(self.backend.write_report(command), 64)
+        self.assertEqual(self.backend.write_report(command), Framing.REPORT_LENGTH)
         self.assertEqual(self.fake.sent, [command])
 
     def test_unplug_surfaces_as_enodev_not_as_an_empty_read(self):
         self.simulator.unplug()
         with self.assertRaises(OSError) as caught:
-            self.backend.read_report(64)
+            self.backend.read_report(Framing.REPORT_LENGTH)
         self.assertEqual(caught.exception.errno, errno.ENODEV)
         with self.assertRaises(OSError) as caught:
             self.backend.write_report(Commands.read_time())
@@ -321,7 +349,7 @@ class TestHidrawBackendIO(unittest.TestCase):
         self.backend.close()
         self.assertFalse(self.backend.is_connected())
         with self.assertRaises(RuntimeError):
-            self.backend.read_report(64)
+            self.backend.read_report(Framing.REPORT_LENGTH)
 
 
 # --------------------------------------------------------------------------
@@ -369,7 +397,7 @@ class TestSessionsFlow(FlowCase):
 
     def test_only_the_reset_is_unanswered(self):
         self.engine.list_sessions()
-        self.assertEqual(self.unmatched_keys(), {(0x9C, 0x80)})
+        self.assertEqual(self.unmatched_keys(), {(Opcode.SESSION_INDEX_QUERY, SESSION_INDEX_RESET_SUBCOMMAND)})
 
     def test_header_count_is_seconds_so_duration_is_four_minutes(self):
         """T-075 (reverses T3): the header says 243 samples, one per second = 4m 03s. The next
@@ -410,7 +438,7 @@ class TestDownloadFlow(FlowCase):
         self.engine.read_device_info()
         self.download()
         self.assertEqual(self.fake.destructive, [])
-        self.assertFalse({0xAA, 0xAB, 0xAC, 0x91, 0x92, 0x93, 0x95, 0x96} & set(self.fake.opcodes_sent()))
+        self.assertFalse({Opcode.FLASH_CLEAR, 0xAB, 0xAC, 0x91, 0x92, 0x93, 0x95, 0x96} & set(self.fake.opcodes_sent()))
 
     def test_ends_with_the_non_destructive_segment_ack(self):
         self.download()
@@ -419,13 +447,13 @@ class TestDownloadFlow(FlowCase):
     def test_decoded_values_match_an_independent_decompression_of_the_same_frames(self):
         records = self.download()
         series = {}
-        for data_type in (1, 2):
-            stream = b"".join(trace().responses((0x9D, 0x04, data_type, 1, 1, 0, 0))[0])
-            frames = [stream[i:i + 30] for i in range(0, len(stream) - 29, 30)]
-            series[data_type] = decode_ed_subframes(frames, is_spo2=(data_type == 1))
-        self.assertEqual(len(series[1]), 243)   # one value per second, as the header says
-        self.assertEqual([record["spo2"] for record in records], series[1])
-        self.assertEqual([record["heart_rate"] for record in records], series[2])
+        for data_type in (SERIES_SPO2, SERIES_PULSE):
+            stream = b"".join(trace().responses((Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, data_type, 1, 1, 0, 0))[0])
+            frames = [stream[i:i + ED_SUBFRAME_LENGTH] for i in range(0, len(stream) - ED_SUBFRAME_PAYLOAD_END, ED_SUBFRAME_LENGTH)]
+            series[data_type] = decode_ed_subframes(frames, is_spo2=(data_type == SERIES_SPO2))
+        self.assertEqual(len(series[SERIES_SPO2]), 243)   # one value per second, as the header says
+        self.assertEqual([record["spo2"] for record in records], series[SERIES_SPO2])
+        self.assertEqual([record["heart_rate"] for record in records], series[SERIES_PULSE])
 
     def test_timestamps_follow_the_session_start_at_one_per_second(self):
         records = self.download()
@@ -459,7 +487,7 @@ class TestInfoFlow(FlowCase):
 
     def test_unrecorded_queries_are_the_only_unanswered_ones(self):
         self.engine.read_device_info()
-        self.assertEqual(self.unmatched_keys(), {(0xAD,), (0x9E, 0x40, 0x04)})
+        self.assertEqual(self.unmatched_keys(), {(Opcode.HARDWARE_INFO,), (Opcode.GEOMETRY_QUERY, 0x40, 0x04)})
 
 
 @unittest.skipUnless(LINUX, "LinuxHidrawBackend is Linux-only")
@@ -513,8 +541,10 @@ class TestFaults(unittest.TestCase):
         self.assertIn("No Pulsox PO-400 device found", output + error_output)
 
     def test_dropped_page_frame_gives_fewer_records_without_crashing(self):
+        read_prefix = (Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK)
+
         def drop_last_report_of_pages(key, i, report):
-            return None if (key[:2] == (0x9D, 0x04) and i == 2) else report
+            return None if (key[:2] == read_prefix and i == 2) else report
         exit_code, output, error_output, written, rows, fake = self.run_download(fault=drop_last_report_of_pages)
         self.assertEqual(exit_code, 0)
         self.assertLess(rows, 243)
@@ -541,10 +571,11 @@ class TestFaults(unittest.TestCase):
 
     def test_frame_with_a_bad_checksum_is_rejected(self):
         """T5 (fixed): the detector never verified the 7-bit checksum that every real frame carries."""
-        stream = b"".join(trace().responses((0x9D, 0x04, 1, 1, 1, 0, 0))[0])
-        frame = bytearray(stream[30:60])
+        key = (Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, SERIES_SPO2, 1, 1, 0, 0)
+        stream = b"".join(trace().responses(key)[0])
+        frame = bytearray(stream[ED_SUBFRAME_LENGTH:ED_SUBFRAME_LENGTH * 2])
         frame[10] ^= 0x01                       # flip a data bit, leave the checksum stale
-        self.assertNotEqual(sum(frame[:29]) & 0x7F, frame[29])
+        self.assertNotEqual(calculate_checksum_7bit(frame[:ED_SUBFRAME_PAYLOAD_END]), frame[ED_SUBFRAME_PAYLOAD_END])
         buffer = SerialByteStreamBuffer()
         buffer.write(bytes(frame))
         events = SerialPacketDetector.detect_and_decode_stream(buffer)
@@ -552,8 +583,10 @@ class TestFaults(unittest.TestCase):
         self.assertEqual([event.packet_type for event in events], ["CORRUPT_FRAME"])
 
     def test_download_with_a_corrupted_frame_warns_and_still_finishes(self):
+        read_prefix = (Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK)
+
         def corrupt(key, i, report):
-            if key[:2] == (0x9D, 0x04) and key[2] == 1 and i == 0:
+            if key[:2] == read_prefix and key[2] == SERIES_SPO2 and i == 0:
                 data = bytearray(report)
                 data[40] ^= 0x01                   # inside the second frame's data
                 return bytes(data)
@@ -604,7 +637,7 @@ class TestRecorder(unittest.TestCase):
             device.connect()
             record = record_exchange.RecordingDevice(device)
             with self.assertRaises(record_exchange.RefusedCommand):
-                record.write_report(Commands.build_hid(0xAA, [0x80, 0x80]))
+                record.write_report(Commands.build_hid(Opcode.FLASH_CLEAR, [Framing.PADDING_BYTE, Framing.PADDING_BYTE]))
             device.close()
         self.assertEqual(fake.sent, [], "a refused command must never reach the device")
 

@@ -19,17 +19,26 @@ from datetime import datetime
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from hwsim import VirtualClock, scrub_environment  # noqa: E402
+from hwsim import (  # noqa: E402
+    HID_HEADER_PREFIX,
+    PROTOCOL_B_COMMAND_LENGTH,
+    PROTOCOL_B_ERASE_OPCODE,
+    VirtualClock,
+    scrub_environment,
+)
 
 from fiedle400 import cli, serial_engine, serial_port  # noqa: E402
 from fiedle400.engine import Cms50F37Engine  # noqa: E402
 from fiedle400.hid_driver import PulsoxHidDevice  # noqa: E402
+from fiedle400.protocol import MSB_BIT, Framing, Opcode  # noqa: E402
 from fiedle400.protocol import cms50f37 as protocol_b  # noqa: E402
 
 FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "cms50f37-download.trace.json")
 ANNOUNCED, RECEIVED = 20904, 8202
 START = datetime(2014, 8, 3, 3, 18, 48)
-NEVER_SENT = {0xAA, 0xAE}  # the PO-400's FLASH_CLEAR, protocol B's erase
+NEVER_SENT = {Opcode.FLASH_CLEAR, PROTOCOL_B_ERASE_OPCODE}  # the PO-400's FLASH_CLEAR, protocol B's erase
+PROTOCOL_B_ZERO_BYTE = MSB_BIT  # 0x80: 0 with bit 7 set in protocol B framing
+PROTOCOL_B_MODEL_CONTINUATION = MSB_BIT | 0x01  # 0x81: second 0x02 model frame index
 
 
 def capture_replies() -> dict:
@@ -46,8 +55,12 @@ def capture_replies() -> dict:
 def model_reply(model: str) -> bytes:
     """Two `0x02` frames, as the capture's CMS50F sends them, every byte with bit 7 set."""
     name = model.encode("ascii").ljust(12, b" ")
-    return (bytes([0x02, 0x80, 0x80]) + bytes(byte | 0x80 for byte in name[:6])
-            + bytes([0x02, 0x80, 0x81]) + bytes(byte | 0x80 for byte in name[6:12]))
+    return (
+        bytes([protocol_b.REPLY_MODEL, PROTOCOL_B_ZERO_BYTE, PROTOCOL_B_ZERO_BYTE])
+        + bytes(byte | MSB_BIT for byte in name[:6])
+        + bytes([protocol_b.REPLY_MODEL, PROTOCOL_B_ZERO_BYTE, PROTOCOL_B_MODEL_CONTINUATION])
+        + bytes(byte | MSB_BIT for byte in name[6:12])
+    )
 
 
 class Po250Port:
@@ -68,26 +81,31 @@ class Po250Port:
         self._partial = b""
 
     def opcodes(self):
-        return [data[2] for data in self.written if len(data) == 9 and data[:2] == b"\x7d\x81"]
+        return [
+            data[2]
+            for data in self.written
+            if len(data) == PROTOCOL_B_COMMAND_LENGTH and data[:2] == HID_HEADER_PREFIX
+        ]
 
     def write(self, data: bytes) -> int:
         self.written.append(bytes(data))
         self._partial += bytes(data)
         while True:
-            start = self._partial.find(b"\x7d\x81")
-            if start < 0 or len(self._partial) - start < 9:
+            start = self._partial.find(HID_HEADER_PREFIX)
+            if start < 0 or len(self._partial) - start < PROTOCOL_B_COMMAND_LENGTH:
                 break
-            command, self._partial = self._partial[start:start + 9], self._partial[start + 9:]
+            command = self._partial[start:start + PROTOCOL_B_COMMAND_LENGTH]
+            self._partial = self._partial[start + PROTOCOL_B_COMMAND_LENGTH:]
             opcode = command[2]
             if opcode == protocol_b.MODEL:
                 if self.model is not None:
                     self._output += model_reply(self.model)
-            elif opcode == protocol_b.SESSION_DATA and command[4] != 0x80:
+            elif opcode == protocol_b.SESSION_DATA and command[4] != PROTOCOL_B_ZERO_BYTE:
                 pass  # only recording #1 exists
             else:
                 self._output += self.REPLIES.get(opcode, b"")
-        if len(self._partial) > 64:
-            self._partial = self._partial[-8:]
+        if len(self._partial) > Framing.REPORT_LENGTH:
+            self._partial = self._partial[-(PROTOCOL_B_COMMAND_LENGTH - 1):]
         return len(data)
 
     def read(self, size: int) -> bytes:
@@ -152,11 +170,14 @@ class TestDecoders(unittest.TestCase):
             self.assertFalse(protocol_b.is_refused_model(po250), po250)
 
     def test_strict_framing_drops_bytes_without_bit_7(self):
-        self.assertEqual(protocol_b.split_frames(b"\x0c\x00", strict=True)[0], [])
-        self.assertEqual([frame.code for frame in protocol_b.split_frames(b"\x0c\x80", strict=True)[0]], [0x0C])
+        self.assertEqual(protocol_b.split_frames(bytes([protocol_b.REPLY_HELLO, 0x00]), strict=True)[0], [])
+        self.assertEqual(
+            [frame.code for frame in protocol_b.split_frames(bytes([protocol_b.REPLY_HELLO, MSB_BIT]), strict=True)[0]],
+            [protocol_b.REPLY_HELLO],
+        )
 
     def test_invalid_samples_have_no_reading(self):
-        frame = protocol_b.Frame(protocol_b.REPLY_DATA, bytes([97, 60, 0, 0, 127, 255]))
+        frame = protocol_b.Frame(protocol_b.REPLY_DATA, bytes([97, 60, 0, 0, 127, protocol_b.INVALID_PULSE]))
         self.assertEqual(protocol_b.samples(frame), [(97, 60), (None, None), (None, None)])
 
 
@@ -169,8 +190,14 @@ class TestProbeGate(Po250Case):
         # The PO-x00 probe went first, then the protocol-B discovery: hello, user count, model.
         self.assertEqual(self.port.opcodes(), [protocol_b.HELLO1, protocol_b.HELLO2,
                                                protocol_b.USER_COUNT, protocol_b.MODEL])
-        self.assertEqual(self.port.written[0][:3], b"\x7d\x81\xa7")  # the PO-x00 unlock came first
-        self.assertEqual(self.port.written[1], b"\x7d\x81\x81\x01")  # and its model query
+        self.assertEqual(
+            self.port.written[0][:3],
+            bytes([Framing.HEADER_BYTE_0, Framing.HEADER_BYTE_1, Opcode.UNLOCK_HANDSHAKE]),
+        )  # the PO-x00 unlock came first
+        self.assertEqual(
+            self.port.written[1],
+            bytes([Framing.HEADER_BYTE_0, Framing.HEADER_BYTE_1, Opcode.MODEL_QUERY, 0x01]),
+        )  # and its model query
 
     def test_a_device_that_names_itself_cms50_is_refused(self):
         self.port.model = "CMS50F"
@@ -323,13 +350,13 @@ class TestProbeAnswersHelloButNotUserCount(unittest.TestCase):
         def write_raw(self, data):
             opcode = data[2] if len(data) >= 3 else None
             if opcode in (protocol_b.HELLO1, protocol_b.HELLO2):
-                self._out += bytes([protocol_b.REPLY_HELLO, 0x80])
+                self._out += bytes([protocol_b.REPLY_HELLO, PROTOCOL_B_ZERO_BYTE])
             elif opcode == protocol_b.MODEL and self.model is not None:
                 self._out += model_reply(self.model)
             # USER_COUNT (AD) is deliberately never answered.
             return len(data)
 
-        def read_report(self, max_bytes=64):
+        def read_report(self, max_bytes=Framing.REPORT_LENGTH):
             out, self._out = self._out[:max_bytes], self._out[max_bytes:]
             return out or None
 
@@ -374,8 +401,9 @@ class TestEngineDetails(unittest.TestCase):
 
     def test_drop_stale_frames_reads_until_quiet_and_clears_the_incomplete_tail(self):
         engine, device = self._engine()
-        device.read_report.side_effect = [b"\x0c\x80", b"\x0c\x80", None]
-        engine._rest = b"\x0c"  # an incomplete byte left over from an earlier read
+        hello_reply = bytes([protocol_b.REPLY_HELLO, PROTOCOL_B_ZERO_BYTE])
+        device.read_report.side_effect = [hello_reply, hello_reply, None]
+        engine._rest = bytes([protocol_b.REPLY_HELLO])  # an incomplete byte left over from an earlier read
         engine._drop_stale_frames()
         self.assertEqual(engine._rest, b"")
         self.assertEqual(device.read_report.call_count, 3)
@@ -430,10 +458,27 @@ class TestClocklessPo250(Po250Case):
 
     def setUp(self):
         super().setUp()
-        zero_start = bytes([0x07, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
-                            0x12, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80])
-        zero_length = bytes([0x08, 0x80, 0x80, 0x80, 0x86, 0x80, 0x80, 0x80])  # 6 bytes = 3 samples
-        three_samples = bytes([0x0F, 0x80, 97 | 0x80, 60 | 0x80, 96 | 0x80, 61 | 0x80, 95 | 0x80, 62 | 0x80])
+        zero_start = bytes(
+            [protocol_b.REPLY_DATE] + [PROTOCOL_B_ZERO_BYTE] * 7
+            + [protocol_b.REPLY_TIME] + [PROTOCOL_B_ZERO_BYTE] * 7
+        )
+        zero_length = bytes([
+            protocol_b.REPLY_LENGTH,
+            PROTOCOL_B_ZERO_BYTE,
+            PROTOCOL_B_ZERO_BYTE,
+            PROTOCOL_B_ZERO_BYTE,
+            MSB_BIT | (3 * protocol_b.BYTES_PER_SAMPLE),
+            PROTOCOL_B_ZERO_BYTE,
+            PROTOCOL_B_ZERO_BYTE,
+            PROTOCOL_B_ZERO_BYTE,
+        ])  # 6 bytes = 3 samples
+        three_samples = bytes([
+            protocol_b.REPLY_DATA,
+            PROTOCOL_B_ZERO_BYTE,
+            97 | MSB_BIT, 60 | MSB_BIT,
+            96 | MSB_BIT, 61 | MSB_BIT,
+            95 | MSB_BIT, 62 | MSB_BIT,
+        ])
         original_replies = dict(self.port.REPLIES)
         original_replies[protocol_b.SESSION_TIME] = zero_start
         original_replies[protocol_b.SESSION_LENGTH] = zero_length

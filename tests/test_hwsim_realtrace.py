@@ -19,7 +19,18 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_hwsim_linux as base  # noqa: E402  (module import only: its test classes are not collected here)
-from hwsim import FakeOximeter, HidrawSim, Trace, VirtualClock, command_key  # noqa: E402
+from hwsim import (  # noqa: E402
+    COMMAND_ACK_FRAME,
+    ED_PAYLOAD_BYTES,
+    MANUAL_SYNC_OPCODE,
+    SESSION_INDEX_NEXT_SUBCOMMAND,
+    SESSION_INDEX_RESET_SUBCOMMAND,
+    FakeOximeter,
+    HidrawSim,
+    Trace,
+    VirtualClock,
+    command_key,
+)
 
 from fiedle400.engine import (  # noqa: E402
     SerialByteStreamBuffer,
@@ -27,11 +38,31 @@ from fiedle400.engine import (  # noqa: E402
     SerialPacketDetector,
 )
 from fiedle400.hid_driver import PulsoxHidDevice  # noqa: E402
-from fiedle400.protocol.decompression import decode_ed_subframes, unmask_subframe_msb  # noqa: E402
+from fiedle400.protocol import (  # noqa: E402
+    MSB_BIT,
+    SEVEN_BIT_MASK,
+    SEVEN_BIT_SHIFT,
+    Framing,
+    Opcode,
+    ResponseHeader,
+    StorageSubcommand,
+    calculate_checksum_7bit,
+)
+from fiedle400.protocol.commands import SERIES_PULSE, SERIES_SPO2  # noqa: E402
+from fiedle400.protocol.decompression import (  # noqa: E402
+    ED_STORED_SUBTYPE,
+    ED_SUBFRAME_LENGTH,
+    ED_SUBFRAME_MASK_BITS,
+    ED_SUBFRAME_PAYLOAD_END,
+    EOF_TERMINATOR_BYTE,
+    decode_ed_subframes,
+    unmask_subframe_msb,
+)
+from fiedle400.protocol.parsers import PROFILE_INFO_DEVICE_ID_SUBINDEX  # noqa: E402
 
 FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "cli-exchange.trace.json")
 PROBE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "probe.trace.json")
-SPO2, PULSE = 1, 2
+SPO2, PULSE = SERIES_SPO2, SERIES_PULSE
 
 _TRACE = None
 
@@ -50,8 +81,8 @@ def probe_trace() -> Trace:
 
 def window(series: int, offset: int):
     """The samples of one stored-data reply (one per second), decoded independently of the engine."""
-    stream = b"".join(real_trace().responses((0x9D, 0x04, series, 1, 1, offset, 0))[0])
-    frames = [stream[i:i + 30] for i in range(0, len(stream) - 29, 30)]
+    stream = b"".join(real_trace().responses((Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, series, 1, 1, offset, 0))[0])
+    frames = [stream[i:i + ED_SUBFRAME_LENGTH] for i in range(0, len(stream) - ED_SUBFRAME_PAYLOAD_END, ED_SUBFRAME_LENGTH)]
     return decode_ed_subframes(frames, is_spo2=(series == SPO2))
 
 
@@ -61,39 +92,50 @@ def window(series: int, offset: int):
 class TestRecordedSession(unittest.TestCase):
     def test_covers_everything_the_cli_asks_for(self):
         keys = set(real_trace().keys())
-        for needed in [("unlock",), (0x82,), (0xAD,), (0x81,), (0x8E, 3), (0x9E, 0x40, 0x04), (0x9C, 0x80), (0x9C, 1),
-                       (0x9D, 2), (0x9D, 4, 1, 1, 1, 0, 0), (0x9D, 4, 2, 1, 1, 2, 0)]:
+        for needed in [
+            ("unlock",),
+            (Opcode.READ_RTC,),
+            (Opcode.HARDWARE_INFO,),
+            (Opcode.MODEL_QUERY,),
+            (Opcode.DEVICE_INFO, PROFILE_INFO_DEVICE_ID_SUBINDEX),
+            (Opcode.GEOMETRY_QUERY, 0x40, 0x04),
+            (Opcode.SESSION_INDEX_QUERY, SESSION_INDEX_RESET_SUBCOMMAND),
+            (Opcode.SESSION_INDEX_QUERY, SESSION_INDEX_NEXT_SUBCOMMAND),
+            (Opcode.STORAGE_READ, StorageSubcommand.INIT),
+            (Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, SPO2, 1, 1, 0, 0),
+            (Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, PULSE, 1, 1, 2, 0),
+        ]:
             self.assertIn(needed, keys)
         self.assertEqual(len(real_trace().groups), 18)
 
     def test_bare_acks_are_all_the_device_says_to_the_firmware_serial_and_geometry_queries(self):
         """T4/T7: 0xAD and 0x9E are answered with `f0 70` and nothing else."""
-        for key in ((0xAD,), (0x9E, 0x40, 0x04)):
+        for key in ((Opcode.HARDWARE_INFO,), (Opcode.GEOMETRY_QUERY, 0x40, 0x04)):
             (group,) = real_trace().responses(key)
             self.assertEqual(len(group), 1)
-            self.assertEqual(group[0][:2], bytes([0xF0, 0x70]))
-            self.assertEqual(group[0][2:], bytes(62), key)
+            self.assertEqual(group[0][:2], COMMAND_ACK_FRAME)
+            self.assertEqual(group[0][2:], bytes(Framing.REPORT_LENGTH - 2), key)
 
     def test_the_0x81_query_is_answered_with_the_model_descriptor_in_an_0xf1_report(self):
-        (group,) = real_trace().responses((0x81,))
-        self.assertEqual(group[0][0], 0xF1)
+        (group,) = real_trace().responses((Opcode.MODEL_QUERY,))
+        self.assertEqual(group[0][0], ResponseHeader.MODEL_DESCRIPTOR)
         self.assertEqual(group[0][1:4], b"50F")
 
     def test_header_reports_214_raw_samples_for_session_1_started_2026_09_30(self):
-        (group,) = real_trace().responses((0x9C, 1))
+        (group,) = real_trace().responses((Opcode.SESSION_INDEX_QUERY, SESSION_INDEX_NEXT_SUBCOMMAND))
         header = group[0]
-        self.assertEqual(header[0], 0xEC)
+        self.assertEqual(header[0], ResponseHeader.SESSION_INDEX)
         self.assertEqual(tuple(header[4:10]), (26, 9, 30, 19, 54, 53))
 
     def test_every_stored_frame_has_a_valid_checksum(self):
         checked = 0
         for series in (SPO2, PULSE):
             for offset in (0, 1, 2):
-                stream = b"".join(real_trace().responses((0x9D, 4, series, 1, 1, offset, 0))[0])
-                self.assertEqual(len(stream), 192)
-                for i in range(0, 180, 30):   # six frames, then padding to three 64-byte reports
-                    frame = stream[i:i + 30]
-                    self.assertEqual(sum(frame[:29]) & 0x7F, frame[29], (series, offset, i))
+                stream = b"".join(real_trace().responses((Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, series, 1, 1, offset, 0))[0])
+                self.assertEqual(len(stream), Framing.REPORT_LENGTH * 3)
+                for i in range(0, ED_SUBFRAME_LENGTH * 6, ED_SUBFRAME_LENGTH):   # six frames, then padding to three 64-byte reports
+                    frame = stream[i:i + ED_SUBFRAME_LENGTH]
+                    self.assertEqual(calculate_checksum_7bit(frame[:ED_SUBFRAME_PAYLOAD_END]), frame[ED_SUBFRAME_PAYLOAD_END], (series, offset, i))
                     checked += 1
         self.assertEqual(checked, 36)
 
@@ -109,15 +151,18 @@ class TestRecordedSession(unittest.TestCase):
         """Each reply is the session from that raw sample to the end (both for 50, 107, 150 and 213)."""
         full = window(SPO2, 0)
         for offset, count in ((1, 213), (50, 164), (107, 107), (150, 64), (213, 1)):
-            stream = b"".join(probe_trace().responses((0x9D, 4, SPO2, 1, 1, offset & 0x7F, offset >> 7))[0])
-            frames = [stream[i:i + 30] for i in range(0, len(stream) - 29, 30)]
+            stream = b"".join(probe_trace().responses((
+                Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, SPO2, 1, 1,
+                offset & SEVEN_BIT_MASK, offset >> SEVEN_BIT_SHIFT,
+            ))[0])
+            frames = [stream[i:i + ED_SUBFRAME_LENGTH] for i in range(0, len(stream) - ED_SUBFRAME_PAYLOAD_END, ED_SUBFRAME_LENGTH)]
             got = decode_ed_subframes(frames, is_spo2=True)
             self.assertEqual((len(got), got == full[offset:]), (count, True), offset)
 
     def test_the_last_frame_of_a_reply_is_a_short_filler_frame_whose_mask_bytes_are_0x7f(self):
-        stream = b"".join(real_trace().responses((0x9D, 4, SPO2, 1, 1, 0, 0))[0])
-        last = stream[150:180]
-        self.assertEqual((last[3], last[7]), (5, 0x7F))
+        stream = b"".join(real_trace().responses((Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, SPO2, 1, 1, 0, 0))[0])
+        last = stream[ED_SUBFRAME_LENGTH * 5:ED_SUBFRAME_LENGTH * 6]
+        self.assertEqual((last[3], last[7]), (5, SEVEN_BIT_MASK))
         self.assertEqual(len(decode_ed_subframes([last], is_spo2=True)), 8)
 
 
@@ -142,7 +187,14 @@ class TestSessions(RealFlow):
 
     def test_sends_unlock_reset_then_query(self):
         self.engine.list_sessions()
-        self.assertEqual([command_key(report) for report in self.fake.sent], [("unlock",), (0x9C, 0x80), (0x9C, 1)])
+        self.assertEqual(
+            [command_key(report) for report in self.fake.sent],
+            [
+                ("unlock",),
+                (Opcode.SESSION_INDEX_QUERY, SESSION_INDEX_RESET_SUBCOMMAND),
+                (Opcode.SESSION_INDEX_QUERY, SESSION_INDEX_NEXT_SUBCOMMAND),
+            ],
+        )
 
     def test_header_count_is_seconds_so_duration_is_214_seconds(self):
         """T-075 (reverses T3) on real data: the header counts one sample per second, and the
@@ -164,18 +216,21 @@ class TestDownload(RealFlow):
 
     def test_command_sequence_reads_the_session_in_one_window(self):
         self.download()
-        page = lambda sample, k: (0x9D, 4, sample, 1, 1, k, 0)  # noqa: E731
+        page = lambda sample, k: (Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, sample, 1, 1, k, 0)  # noqa: E731
         self.assertEqual(self.keys_sent(), [
-            ("unlock",), (0x9C, 0x80), (0x9C, 1),
-            ("unlock",), (0x9D, 2),
+            ("unlock",),
+            (Opcode.SESSION_INDEX_QUERY, SESSION_INDEX_RESET_SUBCOMMAND),
+            (Opcode.SESSION_INDEX_QUERY, SESSION_INDEX_NEXT_SUBCOMMAND),
+            ("unlock",),
+            (Opcode.STORAGE_READ, StorageSubcommand.INIT),
             page(SPO2, 0), page(PULSE, 0),
-            (0x9D, 2),
+            (Opcode.STORAGE_READ, StorageSubcommand.INIT),
         ])
         self.assert_fully_answered()
 
     def test_ends_with_the_non_destructive_segment_ack(self):
         self.download()
-        self.assertEqual(command_key(self.fake.sent[-1]), (0x9D, 2))
+        self.assertEqual(command_key(self.fake.sent[-1]), (Opcode.STORAGE_READ, StorageSubcommand.INIT))
 
     def test_no_retries_when_every_request_is_answered(self):
         self.download()
@@ -194,7 +249,7 @@ class TestDownload(RealFlow):
     def test_no_samples_are_lost_at_the_end_of_a_window(self):
         """T1 (fixed): the short filler frame at the end of a reply (mask bytes 0x7f) holds the last 8
         samples. Its byte 7 is the third MSB mask, not a status field."""
-        stream = b"".join(real_trace().responses((0x9D, 4, SPO2, 1, 1, 0, 0))[0])
+        stream = b"".join(real_trace().responses((Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, SPO2, 1, 1, 0, 0))[0])
         SerialPacketDetector.reset_decoder_state()
         buffer = SerialByteStreamBuffer()
         buffer.write(stream)
@@ -214,18 +269,32 @@ class TestDownloadPastTheEnd(RealFlow):
         silence. A header announcing 400 samples must not make the engine loop or invent records."""
         records = self.download()
         self.assertEqual(len(records), 214)
-        keys = [command_key(report) for report in self.fake.sent if command_key(report)[:3] == (0x9D, 4, SPO2)]
-        offsets = [k[5] | k[6] << 7 for k in keys]
+        spo2_prefix = (Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, SPO2)
+        keys = [command_key(report) for report in self.fake.sent if command_key(report)[:3] == spo2_prefix]
+        offsets = [k[5] | (k[6] << SEVEN_BIT_SHIFT) for k in keys]
         self.assertEqual(sorted(set(offsets)), [0, 214])
         self.assertEqual(offsets.count(214), 3, "an answer without samples reads as silence: one request plus two retries")
         self.assertEqual(self.fake.destructive, [])
 
     def test_the_end_marker_is_a_frame_of_0xff_filler_and_offsets_beyond_it_are_not_answered(self):
-        end_marker = probe_trace().responses((0x9D, 4, SPO2, 1, 1, 214 & 0x7F, 214 >> 7))[0]
+        end_marker = probe_trace().responses((
+            Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, SPO2, 1, 1,
+            214 & SEVEN_BIT_MASK, 214 >> SEVEN_BIT_SHIFT,
+        ))[0]
         self.assertEqual(end_marker[0][:8].hex(), "ed0401000" + "07b7f7f"[0:7])
-        self.assertEqual(unmask_subframe_msb(end_marker[0][:30])[:2], bytearray(b"\xff\xff"))   # decodes to the terminator
+        self.assertEqual(
+            unmask_subframe_msb(end_marker[0][:ED_SUBFRAME_LENGTH])[:2],
+            bytearray([EOF_TERMINATOR_BYTE, EOF_TERMINATOR_BYTE]),
+        )   # decodes to the terminator
         for offset in (215, 300):
-            self.assertEqual(probe_trace().responses((0x9D, 4, SPO2, 1, 1, offset & 0x7F, offset >> 7)), [[]], offset)
+            self.assertEqual(
+                probe_trace().responses((
+                    Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK, SPO2, 1, 1,
+                    offset & SEVEN_BIT_MASK, offset >> SEVEN_BIT_SHIFT,
+                )),
+                [[]],
+                offset,
+            )
 
 
 class TestInfo(RealFlow):
@@ -261,9 +330,9 @@ class TestInfo(RealFlow):
         self.assertEqual(lines["Device Clock"], "not reported by the device")
 
     def test_the_probe_recording_shows_80_00_is_also_only_acknowledged(self):
-        (group,) = probe_trace().responses((0x80,))
-        self.assertEqual(group[0][:2], bytes([0xF0, 0x70]))
-        self.assertEqual(group[0][2:], bytes(62))
+        (group,) = probe_trace().responses((MANUAL_SYNC_OPCODE,))
+        self.assertEqual(group[0][:2], COMMAND_ACK_FRAME)
+        self.assertEqual(group[0][2:], bytes(Framing.REPORT_LENGTH - 2))
 
 
 # --------------------------------------------------------------------------
@@ -271,20 +340,28 @@ class TestInfo(RealFlow):
 # --------------------------------------------------------------------------
 def stored_frame(series: int, sequence: int, data: bytes) -> bytes:
     """A 30-byte 0xED frame: header, three MSB masks, 21 data bytes (0xFF padded), 7-bit checksum."""
-    data = bytes(data) + b"\xff" * (21 - len(data))
+    data = bytes(data) + bytes([EOF_TERMINATOR_BYTE]) * (ED_PAYLOAD_BYTES - len(data))
     masks = [0, 0, 0]
     low = bytearray()
     for i, value in enumerate(data):
-        if value & 0x80:
-            masks[i // 7] |= 1 << (i % 7)
-        low.append(value & 0x7F)
-    body = bytes([0xED, 0x04, series, sequence & 0x7F, sequence >> 7, *masks]) + bytes(low)
-    return body + bytes([sum(body) & 0x7F])
+        if value & MSB_BIT:
+            masks[i // ED_SUBFRAME_MASK_BITS] |= 1 << (i % ED_SUBFRAME_MASK_BITS)
+        low.append(value & SEVEN_BIT_MASK)
+    body = bytes([
+        ResponseHeader.STORED_DATA,
+        ED_STORED_SUBTYPE,
+        series,
+        sequence & SEVEN_BIT_MASK,
+        sequence >> SEVEN_BIT_SHIFT,
+        *masks,
+    ]) + bytes(low)
+    return body + bytes([calculate_checksum_7bit(body)])
 
 
 def reply_reports(frame: bytes):
-    raw = frame + bytes(-len(frame) % 64)
-    return [raw[i:i + 64] for i in range(0, len(raw), 64)]
+    report_len = Framing.REPORT_LENGTH
+    raw = frame + bytes(-len(frame) % report_len)
+    return [raw[i:i + report_len] for i in range(0, len(raw), report_len)]
 
 
 class TestFingerOut(unittest.TestCase):
@@ -303,7 +380,7 @@ class TestFingerOut(unittest.TestCase):
     def test_status_byte_values_in_the_mask_position_do_not_change_the_result(self):
         frame = bytearray(stored_frame(SPO2, 0, bytes([0xF6, 0xF2, 0x00, 0x11])))
         frame[7] |= 0x70            # m2 with bits for data bytes that are 0xFF padding anyway
-        frame[29] = sum(frame[:29]) & 0x7F
+        frame[ED_SUBFRAME_PAYLOAD_END] = calculate_checksum_7bit(frame[:ED_SUBFRAME_PAYLOAD_END])
         SerialPacketDetector.reset_decoder_state()
         buffer = SerialByteStreamBuffer()
         buffer.write(bytes(frame))
@@ -313,8 +390,9 @@ class TestFingerOut(unittest.TestCase):
     @unittest.skipUnless(base.LINUX, "LinuxHidrawBackend is Linux-only")
     def test_download_gives_empty_records_for_the_finger_out_seconds(self):
         trace = Trace()
+        read_prefix = (Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK)
         for output, key, replies in real_trace().with_header_samples(4).groups:
-            if key[:2] != (0x9D, 4):
+            if key[:2] != read_prefix:
                 trace.add(output, replies)
         from fiedle400.protocol import Commands
         trace.add(Commands.session_page(1, 1, 0, 1), reply_reports(stored_frame(SPO2, 0, bytes([0xF7, 0xFF, 0x00, 0xF6, 0xF2, 0x00]))))
@@ -353,8 +431,9 @@ class TestRecorderRoundTrip(unittest.TestCase):
         original = {(k, tuple(recorded_replies)) for _, k, recorded_replies in real_trace().groups}
         for _, k, replies in again.groups:
             self.assertIn((k, tuple(replies)), original, k)
+        read_prefix = (Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK)
         self.assertEqual([k for _, k, _ in again.groups],
-                         [k for _, k, _ in real_trace().groups if not (k[:2] == (0x9D, 4) and k[5] in (1, 2))])
+                         [k for _, k, _ in real_trace().groups if not (k[:2] == read_prefix and k[5] in (1, 2))])
 
 if __name__ == "__main__":
     unittest.main()

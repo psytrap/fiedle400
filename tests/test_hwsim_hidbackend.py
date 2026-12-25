@@ -32,6 +32,8 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_hwsim_realtrace as rt  # noqa: E402  (module import only: its test classes are not collected here)
 from hwsim import (  # noqa: E402
+    SESSION_INDEX_NEXT_SUBCOMMAND,
+    SESSION_INDEX_RESET_SUBCOMMAND,
     FakeOximeter,
     Trace,
     VirtualClock,
@@ -43,6 +45,7 @@ from hwsim import (  # noqa: E402
 from fiedle400 import cli  # noqa: E402
 from fiedle400.engine import SerialDeviceEngine  # noqa: E402
 from fiedle400.hid_driver import PulsoxHidDevice  # noqa: E402
+from fiedle400.protocol import Opcode, StorageSubcommand  # noqa: E402
 
 
 def run_cli(argv, fake_module):
@@ -114,7 +117,14 @@ class TestSessions(FlowCase):
 
     def test_sends_unlock_reset_then_query(self):
         self.engine.list_sessions()
-        self.assertEqual([command_key(report) for report in self.fake.sent], [("unlock",), (0x9C, 0x80), (0x9C, 1)])
+        self.assertEqual(
+            [command_key(report) for report in self.fake.sent],
+            [
+                ("unlock",),
+                (Opcode.SESSION_INDEX_QUERY, SESSION_INDEX_RESET_SUBCOMMAND),
+                (Opcode.SESSION_INDEX_QUERY, SESSION_INDEX_NEXT_SUBCOMMAND),
+            ],
+        )
 
     def test_header_count_is_seconds_so_duration_is_214_seconds(self):
         """T-075, same as on Linux: 214 samples, one per second, are 214 s."""
@@ -125,7 +135,7 @@ class TestSessions(FlowCase):
 class TestDownload(FlowCase):
     def test_ends_with_the_non_destructive_segment_ack(self):
         self.download()
-        self.assertEqual(command_key(self.fake.sent[-1]), (0x9D, 2))
+        self.assertEqual(command_key(self.fake.sent[-1]), (Opcode.STORAGE_READ, StorageSubcommand.INIT))
 
     def test_no_retries_when_every_request_is_answered(self):
         self.download()

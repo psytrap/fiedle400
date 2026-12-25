@@ -51,6 +51,32 @@ import tempfile
 from collections.abc import Callable
 from unittest import mock
 
+from fiedle400.protocol import (
+    MSB_BIT,
+    SEVEN_BIT_MASK,
+    SEVEN_BIT_SHIFT,
+    Framing,
+    Opcode,
+    ResponseHeader,
+    StorageSubcommand,
+    calculate_checksum_7bit,
+    cms50f37,
+    manual,
+)
+from fiedle400.protocol.commands import (
+    SERIES_PULSE,
+    SERIES_SPO2,
+    STORAGE_DELETE_SUBCOMMAND,
+)
+from fiedle400.protocol.decompression import (
+    DYNAMIC_BASE_ESCAPE,
+    ED_STORED_SUBTYPE,
+    ED_SUBFRAME_MASK_BITS,
+    EOF_TERMINATOR_BYTE,
+    NIBBLE_MASK,
+    NIBBLE_SHIFT,
+)
+
 
 def scrub_environment():
     """Remove the developer's FIEDLE400_*/PO400_* settings for one test.
@@ -62,7 +88,29 @@ def scrub_environment():
     for key in [k for k in os.environ if k.startswith(("FIEDLE400_", "PO400_"))]:
         del os.environ[key]
 
-REPORT_LENGTH = 64
+
+REPORT_LENGTH = Framing.REPORT_LENGTH
+HID_HEADER_PREFIX = bytes([Framing.HEADER_BYTE_0, Framing.HEADER_BYTE_1])
+HID_REPORT_ID_ZERO = 0x00
+HID_REPORT_WITH_ID_LENGTH = Framing.REPORT_LENGTH + 1
+USB_ENDPOINT_OUT = 0x01
+USB_ENDPOINT_IN = 0x81
+
+COMMAND_ACK_STATUS = 0x70
+COMMAND_ACK_FRAME = bytes([ResponseHeader.COMMAND_ACK, COMMAND_ACK_STATUS])
+SESSION_INDEX_RESET_SUBCOMMAND = 0x80
+SESSION_INDEX_NEXT_SUBCOMMAND = 0x01
+SESSION_HEADER_LAST_FLAG = 0x40
+ED_PAYLOAD_BYTES = ED_SUBFRAME_MASK_BITS * 3  # 21 unmasked payload bytes per 30-byte 0xED subframe
+
+MANUAL_SYNC_OPCODE = 0x80
+SECTOR_QUERY_OPCODE = 0x94
+SECTOR_QUERY_SAFE_ARG = 0x14
+
+PROTOCOL_B_COMMAND_LENGTH = 9
+PROTOCOL_B_ERASE_OPCODE = 0xAE
+PROTOCOL_B_REPLY_USER_COUNT = 0x10
+PROTOCOL_B_NO_SPO2 = SEVEN_BIT_MASK
 
 # Opcodes that might change stored data. The vendor's real deletes are 0x9D with mode 0x7F
 # (handled in command_key; PROTOCOL.md 3.13, T-037) for Auto-mode recordings, and 0xA1 for the
@@ -70,41 +118,60 @@ REPORT_LENGTH = 64
 # clear's 0xAB/0xAC stay here as untested candidates. The simulator models none of them: an
 # attempt is recorded in FakeOximeter.destructive and gets no reply. 0x94 is also the
 # read-only sector query (`94 14`), so it only counts as destructive in any other form.
-DESTRUCTIVE_OPCODES = frozenset([0x91, 0x92, 0x93, 0x95, 0x96, 0xAA, 0xAB, 0xAC, 0xA1])
+DESTRUCTIVE_OPCODES = frozenset([
+    0x91, 0x92, 0x93, 0x95, 0x96,
+    Opcode.FLASH_CLEAR, 0xAB, 0xAC,
+    manual.DELETE_REQUEST,
+])
 
 # How many bytes after the opcode identify a command (checksum bytes excluded).
 # Anything else is "unknown" and is never answered.
 _KEY_ARGS = {
-    0x80: 0, 0x81: 0, 0x82: 0, 0x83: 0, 0x94: 0,   # the next byte is only a checksum / clock value
-    0x8E: 1, 0x90: 1, 0x9B: 1, 0x9C: 1,            # sub-index / control byte
-    0xAD: 0, 0xA5: 1, 0xA6: 0,                     # device info, session select / download
-    0x8F: 2, 0x9E: 2, 0x9F: 2,
-    0xA0: 1, 0xA2: 3, 0xA3: 3,                     # Manual mode: header, pulse / SpO2 series (mode, offset)
+    MANUAL_SYNC_OPCODE: 0,
+    Opcode.MODEL_QUERY: 0,
+    Opcode.READ_RTC: 0,
+    Opcode.SET_RTC: 0,
+    SECTOR_QUERY_OPCODE: 0,                        # the next byte is only a checksum / clock value
+    Opcode.DEVICE_INFO: 1,
+    0x90: 1,
+    Opcode.DATA_STREAM_QUERY: 1,
+    Opcode.SESSION_INDEX_QUERY: 1,                 # sub-index / control byte
+    Opcode.HARDWARE_INFO: 0,
+    cms50f37.SESSION_TIME: 1,
+    cms50f37.SESSION_DATA: 0,                      # device info, session select / download
+    Opcode.SET_DEVICE_INFO: 2,
+    Opcode.GEOMETRY_QUERY: 2,
+    ResponseHeader.GEOMETRY_ALT: 2,
+    manual.HEADER_QUERY: 1,
+    manual.PULSE_REQUEST: 3,
+    manual.SPO2_REQUEST: 3,                        # Manual mode: header, pulse / SpO2 series (mode, offset)
 }
 
 
 def command_key(report: bytes) -> tuple | None:
     """Reduce an outbound report to what the command *means*; None when unknown."""
     data = bytes(report)
-    if len(data) > 2 and data[0] == 0x7D and data[1] == 0x81:
+    if len(data) > 2 and data[0] == Framing.HEADER_BYTE_0 and data[1] == Framing.HEADER_BYTE_1:
         data = data[2:]
     if not data:
         return None
     opcode = data[0]
-    if opcode == 0xA7:
+    if opcode == Opcode.UNLOCK_HANDSHAKE:
         # 7D 81 A7 80 ... is the CLI's unlock; A7 00 / A7 01 is the Manual-mode block ack.
-        return ("unlock",) if len(data) < 2 or data[1] == 0x80 else (opcode, data[1])
-    if opcode in DESTRUCTIVE_OPCODES or (opcode == 0x94 and len(data) > 1 and data[1] != 0x14):
+        return ("unlock",) if len(data) < 2 or data[1] == Framing.PADDING_BYTE else (opcode, data[1])
+    if opcode in DESTRUCTIVE_OPCODES or (
+        opcode == SECTOR_QUERY_OPCODE and len(data) > 1 and data[1] != SECTOR_QUERY_SAFE_ARG
+    ):
         return ("destructive", opcode)
-    if opcode == 0x9D:
+    if opcode == Opcode.STORAGE_READ:
         # Storage: init / ack carry only a mode (the vendor tool sends 8 bytes, the CLI 9);
         # a block read (mode 0x04) is identified by type, user, entry and the two offset bytes.
         # Mode 0x7F deletes recordings (PROTOCOL.md 3.13, T-037).
         if len(data) < 2:
             return None
-        if data[1] == 0x7F:
+        if data[1] == STORAGE_DELETE_SUBCOMMAND:
             return ("destructive", opcode)
-        return (opcode, data[1]) + (tuple(data[2:7]) if data[1] == 0x04 else ())
+        return (opcode, data[1]) + (tuple(data[2:7]) if data[1] == StorageSubcommand.READ_BLOCK else ())
     if opcode not in _KEY_ARGS:
         return None
     size = _KEY_ARGS[opcode]
@@ -132,11 +199,11 @@ class Trace:
         for endpoint, payload in parse_pcap_file(path):
             if len(payload) != REPORT_LENGTH:
                 continue  # USB setup / descriptor traffic, not HID reports
-            if endpoint == 0x01:
+            if endpoint == USB_ENDPOINT_OUT:
                 if current:
                     trace.add(*current)
                 current = (payload, [])
-            elif endpoint == 0x81 and current is not None:
+            elif endpoint == USB_ENDPOINT_IN and current is not None:
                 current[1].append(payload)
         if current:
             trace.add(*current)
@@ -167,11 +234,16 @@ class Trace:
     def with_header_samples(self, raw_samples: int) -> "Trace":
         """A copy whose 0xEC session headers announce ``raw_samples`` samples (to model a
         longer session than the recording holds; the data replies are unchanged)."""
-        packed = bytes([raw_samples & 0x7F, (raw_samples >> 7) & 0x7F, (raw_samples >> 14) & 0x7F,
-                        (raw_samples >> 21) & 0x7F])
+        packed = bytes([
+            raw_samples & SEVEN_BIT_MASK,
+            (raw_samples >> SEVEN_BIT_SHIFT) & SEVEN_BIT_MASK,
+            (raw_samples >> (SEVEN_BIT_SHIFT * 2)) & SEVEN_BIT_MASK,
+            (raw_samples >> (SEVEN_BIT_SHIFT * 3)) & SEVEN_BIT_MASK,
+        ])
+        session_header_prefix = bytes([ResponseHeader.SESSION_INDEX])
         trace = Trace(source=self.source + f" (header: {raw_samples} raw samples)")
         for output, _, replies in self.groups:
-            trace.add(output, [i[:10] + packed + i[14:] if i[:1] == b"\xec" else i for i in replies])
+            trace.add(output, [i[:10] + packed + i[14:] if i[:1] == session_header_prefix else i for i in replies])
         return trace
 
     # -- lookup -----------------------------------------------------------
@@ -233,7 +305,7 @@ class FakeOximeter:
     def opcodes_sent(self) -> list[int]:
         output = []
         for report in self.sent:
-            payload = report[2:] if report[:2] == b"\x7d\x81" else report
+            payload = report[2:] if report[:2] == HID_HEADER_PREFIX else report
             output.append(payload[0] if payload else -1)
         return output
 
@@ -453,12 +525,12 @@ class FakeHidDevice:
         # tolerated: a mis-framed report fails command_key() and surfaces as
         # an entry in FakeOximeter.unmatched, exactly as an unanswered command
         # would.
-        if len(payload) == 65 and payload[0] == 0x00:
+        if len(payload) == HID_REPORT_WITH_ID_LENGTH and payload[0] == HID_REPORT_ID_ZERO:
             payload = payload[1:]
         self._fake.handle_output(payload)
         return len(payload)
 
-    def read(self, max_bytes: int = 64):
+    def read(self, max_bytes: int = Framing.REPORT_LENGTH):
         report = self._fake.poll()
         return bytes(report) if report else b""
 
@@ -590,11 +662,14 @@ def encode_series(values: list[int]) -> bytes:
             raise ValueError(f"values {pair} cannot share one base (deltas are 0..14)")
         if base is None or max(pair) > base or base - min(pair) > 14:
             base = max(pair)
-            payload += bytes([0xF0 | (base >> 4), 0xF0 | (base & 0x0F)])
-        low = (base - pair[1]) if len(pair) == 2 else 0x0F
-        payload.append(((base - pair[0]) << 4) | low)
-    payload += b"\xff\xff"
-    payload += b"\xff" * (-len(payload) % 21)
+            payload += bytes([
+                DYNAMIC_BASE_ESCAPE | (base >> NIBBLE_SHIFT),
+                DYNAMIC_BASE_ESCAPE | (base & NIBBLE_MASK),
+            ])
+        low = (base - pair[1]) if len(pair) == 2 else NIBBLE_MASK
+        payload.append(((base - pair[0]) << NIBBLE_SHIFT) | low)
+    payload += bytes([EOF_TERMINATOR_BYTE, EOF_TERMINATOR_BYTE])
+    payload += bytes([EOF_TERMINATOR_BYTE]) * (-len(payload) % ED_PAYLOAD_BYTES)
     return bytes(payload)
 
 
@@ -602,14 +677,20 @@ def ed_frames(series: int, payload: bytes) -> list[bytes]:
     """Cuts a reassembled payload into 30-byte `ED 04` frames: 7-bit data, MSB masks m0..m2,
     sequence from 0, 7-bit checksum."""
     out = []
-    for sequence, start in enumerate(range(0, len(payload), 21)):
-        chunk = payload[start:start + 21]
+    for sequence, start in enumerate(range(0, len(payload), ED_PAYLOAD_BYTES)):
+        chunk = payload[start:start + ED_PAYLOAD_BYTES]
         masks = [0, 0, 0]
         for position, byte in enumerate(chunk):
-            if byte & 0x80:
-                masks[position // 7] |= 1 << (position % 7)
-        frame = [0xED, 0x04, series, sequence & 0x7F, (sequence >> 7) & 0x7F] + masks + [b & 0x7F for b in chunk]
-        frame.append(sum(frame) & 0x7F)
+            if byte & MSB_BIT:
+                masks[position // ED_SUBFRAME_MASK_BITS] |= 1 << (position % ED_SUBFRAME_MASK_BITS)
+        frame = [
+            ResponseHeader.STORED_DATA,
+            ED_STORED_SUBTYPE,
+            series,
+            sequence & SEVEN_BIT_MASK,
+            (sequence >> SEVEN_BIT_SHIFT) & SEVEN_BIT_MASK,
+        ] + masks + [b & SEVEN_BIT_MASK for b in chunk]
+        frame.append(calculate_checksum_7bit(frame))
         out.append(bytes(frame))
     return out
 
@@ -617,9 +698,19 @@ def ed_frames(series: int, payload: bytes) -> list[bytes]:
 def session_header(user: int, entry: int, start, samples: int, last: bool) -> bytes:
     """A 0xEC index entry as the reference capture shows it (PROTOCOL.md 3.2); byte 1 bit 6
     marks the last entry."""
-    packed = [samples & 0x7F, (samples >> 7) & 0x7F, (samples >> 14) & 0x7F, (samples >> 21) & 0x7F]
-    frame = [0xEC, 0x40 if last else 0x00, user, entry] + list(start) + packed + list(b"user") + [0, 0]
-    frame.append(sum(frame) & 0x7F)
+    packed = [
+        samples & SEVEN_BIT_MASK,
+        (samples >> SEVEN_BIT_SHIFT) & SEVEN_BIT_MASK,
+        (samples >> (SEVEN_BIT_SHIFT * 2)) & SEVEN_BIT_MASK,
+        (samples >> (SEVEN_BIT_SHIFT * 3)) & SEVEN_BIT_MASK,
+    ]
+    frame = [
+        ResponseHeader.SESSION_INDEX,
+        SESSION_HEADER_LAST_FLAG if last else 0x00,
+        user,
+        entry,
+    ] + list(start) + packed + list(b"user") + [0, 0]
+    frame.append(calculate_checksum_7bit(frame))
     return bytes(frame)
 
 
@@ -640,7 +731,7 @@ class HidFramer:
     ``test_preflight_long.py``. Packets are never split by fill. Seeded, so a failure
     repeats."""
 
-    FILL = 0xFF
+    FILL = EOF_TERMINATOR_BYTE
 
     def __init__(self, seed: int = 117, gap_chance: float = 0.25, max_gap: int = 80):
         self.random = random.Random(seed)
@@ -717,32 +808,32 @@ class SyntheticOximeter(_SyntheticDevice):
     def write_report(self, report: bytes) -> int:
         report = bytes(report)
         self.sent.append(report)
-        data = report[2:] if report[:2] == b"\x7d\x81" else report
-        if data[:2] == b"\x9c\x80":
+        data = report[2:] if report[:2] == HID_HEADER_PREFIX else report
+        if data[:2] == bytes([Opcode.SESSION_INDEX_QUERY, SESSION_INDEX_RESET_SUBCOMMAND]):
             self._slot = 0
-            self._emit([bytes([0xF0, 0x70])])
-        elif data[:2] == b"\x9c\x01":
+            self._emit([COMMAND_ACK_FRAME])
+        elif data[:2] == bytes([Opcode.SESSION_INDEX_QUERY, SESSION_INDEX_NEXT_SUBCOMMAND]):
             if self._slot < len(self.sessions):
                 user, entry, start, samples = self.sessions[self._slot]
                 self._slot += 1
                 header = session_header(user, entry, start, samples, last=self._slot == len(self.sessions))
                 self._emit([header])
-        elif data[:2] == b"\x9d\x04":
+        elif data[:2] == bytes([Opcode.STORAGE_READ, StorageSubcommand.READ_BLOCK]):
             self._answer_series_read(data)
         return len(report)
 
     def _answer_series_read(self, data: bytes) -> None:
         series, user, entry = data[2], data[3], data[4]
-        offset = data[5] | (data[6] << 7) | (data[7] << 14)
+        offset = data[5] | (data[6] << SEVEN_BIT_SHIFT) | (data[7] << (SEVEN_BIT_SHIFT * 2))
         recording = next((index for index, session in enumerate(self.sessions)
                           if session[0] == user and session[1] == entry), None)
-        if recording is None or series not in (1, 2):
+        if recording is None or series not in (SERIES_SPO2, SERIES_PULSE):
             return
         self.offsets_read.append((entry, series, offset))
         samples = self.sessions[recording][3]
         if offset > samples:
             return  # past the end marker the device sends nothing
-        value = long_spo2 if series == 1 else long_pulse
+        value = long_spo2 if series == SERIES_SPO2 else long_pulse
         end = min(samples, offset + self.reply_samples)
         values = [value(recording, second) for second in range(offset, end)]
         self._emit(ed_frames(series, encode_series(values)))
@@ -757,9 +848,9 @@ class SyntheticOximeter(_SyntheticDevice):
 # middle of one. The Arduino emulator has the same data (emulator.h, `manual_spo2`).
 
 MANUAL_START = (26, 11, 8, 21, 0, 0)
-MANUAL_SAMPLES = 43200                      # 1600 subframes of 27
-MANUAL_FINGER_BACK = 1541 * 27              # 41607: 26 min 33 s before the end
-MANUAL_FINGER_OUT = MANUAL_FINGER_BACK - 3600   # 38007, inside subframe 1407
+MANUAL_SAMPLES = 43200                                      # 1600 subframes of 27
+MANUAL_FINGER_BACK = 1541 * manual.SAMPLES_PER_SUBFRAME     # 41607: 26 min 33 s before the end
+MANUAL_FINGER_OUT = MANUAL_FINGER_BACK - 3600               # 38007, inside subframe 1407
 
 
 def manual_finger_out(second: int) -> bool:
@@ -783,8 +874,17 @@ def manual_records() -> list[tuple[int | None, int | None]]:
 
 def manual_header_frame(start=MANUAL_START, samples: int = MANUAL_SAMPLES) -> bytes:
     """`D0 kind YY MM DD hh mm ss 00 00 n0 n1 n2 chk` (PROTOCOL.md 3.14 A)."""
-    frame = [0xD0, 0x00] + list(start) + [0, 0, samples & 0x7F, (samples >> 7) & 0x7F, (samples >> 14) & 0x7F]
-    return bytes(frame + [sum(frame) & 0x7F])
+    frame = [
+        manual.HEADER,
+        0x00,
+        *start,
+        0,
+        0,
+        samples & SEVEN_BIT_MASK,
+        (samples >> SEVEN_BIT_SHIFT) & SEVEN_BIT_MASK,
+        (samples >> (SEVEN_BIT_SHIFT * 2)) & SEVEN_BIT_MASK,
+    ]
+    return bytes(frame + [calculate_checksum_7bit(frame)])
 
 
 def manual_data_subframe(opcode: int, sequence: int, values: list[int | None]) -> bytes:
@@ -792,28 +892,39 @@ def manual_data_subframe(opcode: int, sequence: int, values: list[int | None]) -
     sign/magnitude delta nibbles; an invalid value is the nibble F, and every nibble after it is
     F too (the inverse of manual.decode_subframe). Payload bytes 5..18 are 7-bit-safe on the wire
     with their bit 7 MSBs packed into bytes 3..4 (PROTOCOL.md §3.14 F)."""
+    invalid_nibble = manual.DELTA_SIGN_BIT | manual.DELTA_INVALID_MAGNITUDE
     nibbles, previous = [], values[0]
     for value in values[1:]:
         if previous is None or value is None:
-            nibbles.append(0xF)
+            nibbles.append(invalid_nibble)
             previous = None
             continue
         delta = value - previous
         if not -6 <= delta <= 7:
             raise ValueError(f"delta {delta} does not fit a nibble")
-        nibbles.append(delta if delta >= 0 else 0x8 | -delta)
+        nibbles.append(delta if delta >= 0 else manual.DELTA_SIGN_BIT | -delta)
         previous = value
-    payload = [0xFF if values[0] is None else values[0]]
-    payload += [(nibbles[i] << 4) | nibbles[i + 1] for i in range(0, 26, 2)]
+    payload = [manual.NO_PULSE if values[0] is None else values[0]]
+    delta_nibble_count = manual.SAMPLES_PER_SUBFRAME - 1
+    payload += [
+        (nibbles[i] << manual.DELTA_NIBBLE_SHIFT) | nibbles[i + 1]
+        for i in range(0, delta_nibble_count, 2)
+    ]
     msb_lo = 0
     msb_hi = 0
-    for i in range(7):
-        if payload[i] & 0x80:
+    for i in range(manual.SUBFRAME_MSB_GROUP_SIZE):
+        if payload[i] & MSB_BIT:
             msb_lo |= 1 << i
-        if payload[i + 7] & 0x80:
+        if payload[i + manual.SUBFRAME_MSB_GROUP_SIZE] & MSB_BIT:
             msb_hi |= 1 << i
-    body = [opcode, sequence & 0x7F, (sequence >> 7) & 0x7F, msb_lo, msb_hi] + [b & 0x7F for b in payload]
-    return bytes(body + [sum(body) & 0x7F])
+    body = [
+        opcode,
+        sequence & SEVEN_BIT_MASK,
+        (sequence >> SEVEN_BIT_SHIFT) & SEVEN_BIT_MASK,
+        msb_lo,
+        msb_hi,
+    ] + [b & SEVEN_BIT_MASK for b in payload]
+    return bytes(body + [calculate_checksum_7bit(body)])
 
 
 def _three_per_report(subframes: list[bytes]) -> list[bytes]:
@@ -840,29 +951,39 @@ class SyntheticManualOximeter(_SyntheticDevice):
     def write_report(self, report: bytes) -> int:
         report = bytes(report)
         self.sent.append(report)
-        data = report[2:] if report[:2] == b"\x7d\x81" else report
-        if data[:2] == b"\x9c\x80":
-            self._emit([bytes([0xF0, 0x70])])
-        elif data[:2] == b"\xa0\x00":
+        data = report[2:] if report[:2] == HID_HEADER_PREFIX else report
+        if data[:2] == bytes([Opcode.SESSION_INDEX_QUERY, SESSION_INDEX_RESET_SUBCOMMAND]):
+            self._emit([COMMAND_ACK_FRAME])
+        elif data[:2] == bytes([manual.HEADER_QUERY, 0x00]):
             self._emit([manual_header_frame()])
-        elif data[0] in (0xA2, 0xA3) and len(data) > 3 and data[1] == 0x7F:
+        elif (
+            data[0] in (manual.PULSE_REQUEST, manual.SPO2_REQUEST)
+            and len(data) > 3
+            and data[1] == manual.SERIES_STOP_FLAG
+        ):
             self._inbox.clear()
-        elif data[0] in (0xA2, 0xA3) and len(data) > 3 and data[1] == 0x00:
-            start = data[2] | (data[3] << 7)
+        elif data[0] in (manual.PULSE_REQUEST, manual.SPO2_REQUEST) and len(data) > 3 and data[1] == 0x00:
+            start = data[2] | (data[3] << SEVEN_BIT_SHIFT)
             self.requests.append((data[0], start))
             self._send_series(data[0], start)
-        elif data[0] == 0xA7 and len(data) > 1 and data[1] in (0x00, 0x01):
-            ack = [0xD8, data[1], 0x00]
-            self._emit([bytes(ack + [sum(ack) & 0x7F])])
+        elif data[0] == manual.BLOCK_ACK_REQUEST and len(data) > 1 and data[1] in (0x00, 0x01):
+            ack = [manual.BLOCK_ACK, data[1], 0x00]
+            self._emit([bytes(ack + [calculate_checksum_7bit(ack)])])
         return len(report)
 
     def _send_series(self, opcode: int, start: int) -> None:
-        reply = 0xD3 if opcode == 0xA3 else 0xD2
-        value = manual_spo2 if opcode == 0xA3 else manual_pulse
-        count = -(-MANUAL_SAMPLES // 27)
-        subframes = [manual_data_subframe(reply, sequence,
-                                          [value(second) for second in range(sequence * 27, sequence * 27 + 27)])
-                     for sequence in range(start, count)]
+        reply = manual.SPO2_DATA if opcode == manual.SPO2_REQUEST else manual.PULSE_DATA
+        value = manual_spo2 if opcode == manual.SPO2_REQUEST else manual_pulse
+        per_subframe = manual.SAMPLES_PER_SUBFRAME
+        count = -(-MANUAL_SAMPLES // per_subframe)
+        subframes = [
+            manual_data_subframe(
+                reply,
+                sequence,
+                [value(second) for second in range(sequence * per_subframe, (sequence + 1) * per_subframe)],
+            )
+            for sequence in range(start, count)
+        ]
         self._emit(subframes, pad=_three_per_report)
 
 
@@ -889,11 +1010,11 @@ def po250_sample(recording: int, second: int) -> tuple[int | None, int | None]:
 
 def protocol_b_frame(code: int, data: list[int]) -> bytes:
     """A protocol-B reply frame: code, the high bits of the data, then the data with bit 7 set."""
-    high = 0x80
+    high = MSB_BIT
     for index, byte in enumerate(data):
-        if byte & 0x80:
+        if byte & MSB_BIT:
             high |= 1 << index
-    return bytes([code, high] + [0x80 | (byte & 0x7F) for byte in data])
+    return bytes([code, high] + [MSB_BIT | (byte & SEVEN_BIT_MASK) for byte in data])
 
 
 class SyntheticPo250Port:
@@ -926,41 +1047,50 @@ class SyntheticPo250Port:
         self.written.append(bytes(data))
         self._partial += bytes(data)
         while True:
-            start = self._partial.find(b"\x7d\x81")
-            if start < 0 or len(self._partial) - start < 9:
+            start = self._partial.find(HID_HEADER_PREFIX)
+            if start < 0 or len(self._partial) - start < PROTOCOL_B_COMMAND_LENGTH:
                 break
-            command, self._partial = self._partial[start:start + 9], self._partial[start + 9:]
-            self._answer(command[2], command[4] & 0x7F, command)
-        self._partial = self._partial[-8:]
+            command = self._partial[start:start + PROTOCOL_B_COMMAND_LENGTH]
+            self._partial = self._partial[start + PROTOCOL_B_COMMAND_LENGTH:]
+            self._answer(command[2], command[4] & SEVEN_BIT_MASK, command)
+        self._partial = self._partial[-(PROTOCOL_B_COMMAND_LENGTH - 1):]
         return len(data)
 
     def _answer(self, opcode: int, session: int, command: bytes) -> None:
         self.asked.append((opcode, session))
-        if opcode in (0xAA, 0xAE):
+        if opcode in (Opcode.FLASH_CLEAR, PROTOCOL_B_ERASE_OPCODE):
             self.destructive.append(command)
             return
-        if opcode == 0xA7 and self._stream_start is not None:
+        if opcode == cms50f37.HELLO1 and self._stream_start is not None:
             del self._output[self._stream_start:]   # stop the stored-data stream
             self._stream_start = None
         out = b""
-        if opcode in (0xA7, 0xA2):
-            out = protocol_b_frame(0x0C, [])
-        elif opcode == 0xAD:
-            out = protocol_b_frame(0x10, [1])
-        elif opcode == 0xA8 and self.model is not None:
+        if opcode in (cms50f37.HELLO1, cms50f37.HELLO2):
+            out = protocol_b_frame(cms50f37.REPLY_HELLO, [])
+        elif opcode == cms50f37.USER_COUNT:
+            out = protocol_b_frame(PROTOCOL_B_REPLY_USER_COUNT, [1])
+        elif opcode == cms50f37.MODEL and self.model is not None:
             name = self.model.encode("ascii").ljust(12, b" ")
-            out = protocol_b_frame(0x02, [0] + list(name[:6])) + protocol_b_frame(0x02, [1] + list(name[6:12]))
-        elif opcode == 0xA3:
-            out = protocol_b_frame(0x0A, [0, len(self.sessions)])
-        elif opcode in (0xA4, 0xA5, 0xA6) and session < len(self.sessions):
+            out = (
+                protocol_b_frame(cms50f37.REPLY_MODEL, [0] + list(name[:6]))
+                + protocol_b_frame(cms50f37.REPLY_MODEL, [1] + list(name[6:12]))
+            )
+        elif opcode == cms50f37.SESSION_COUNT:
+            out = protocol_b_frame(cms50f37.REPLY_COUNT, [0, len(self.sessions)])
+        elif opcode in (cms50f37.SESSION_LENGTH, cms50f37.SESSION_TIME, cms50f37.SESSION_DATA) and session < len(self.sessions):
             _, _, start, samples = self.sessions[session]
-            if opcode == 0xA4:
-                length = samples * 2
-                out = protocol_b_frame(0x08, [0, 0] + [(length >> shift) & 0xFF for shift in (0, 8, 16, 24)])
-            elif opcode == 0xA5:
+            if opcode == cms50f37.SESSION_LENGTH:
+                length = samples * cms50f37.BYTES_PER_SAMPLE
+                out = protocol_b_frame(
+                    cms50f37.REPLY_LENGTH,
+                    [0, 0] + [(length >> shift) & 0xFF for shift in (0, 8, 16, 24)],
+                )
+            elif opcode == cms50f37.SESSION_TIME:
                 year, month, day, hour, minute, second = start
-                out = (protocol_b_frame(0x07, [0, 0, 20, year, month, day])
-                       + protocol_b_frame(0x12, [0, 0, hour, minute, second, 0]))
+                out = (
+                    protocol_b_frame(cms50f37.REPLY_DATE, [0, 0, 20, year, month, day])
+                    + protocol_b_frame(cms50f37.REPLY_TIME, [0, 0, hour, minute, second, 0])
+                )
             else:
                 self._stream_start = len(self._output)
                 out = self._stream(session, samples)
@@ -973,8 +1103,8 @@ class SyntheticPo250Port:
             data = []
             for second in range(first, first + 3):
                 spo2, pulse = po250_sample(recording, second) if second < samples else (None, None)
-                data += [0x7F, 0xFF] if spo2 is None else [spo2, pulse]
-            stream += protocol_b_frame(0x0F, data)
+                data += [PROTOCOL_B_NO_SPO2, cms50f37.INVALID_PULSE] if spo2 is None else [spo2, pulse]
+            stream += protocol_b_frame(cms50f37.REPLY_DATA, data)
         return bytes(stream)
 
     def read(self, size: int) -> bytes:

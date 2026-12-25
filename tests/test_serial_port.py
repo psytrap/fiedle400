@@ -29,10 +29,16 @@ except ImportError:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_hwsim_realtrace as rt  # noqa: E402
 from hwsim import (  # noqa: E402
+    COMMAND_ACK_FRAME,
+    HID_HEADER_PREFIX,
+    MANUAL_SYNC_OPCODE,
+    PROTOCOL_B_COMMAND_LENGTH,
+    PROTOCOL_B_REPLY_USER_COUNT,
     FakeOximeter,
     Trace,
     VirtualClock,
     make_fake_hid_module,
+    protocol_b_frame,
     scrub_environment,
 )
 
@@ -40,9 +46,18 @@ from fiedle400 import cli, device_helpers, protocol, serial_port  # noqa: E402
 from fiedle400.engine import SerialDeviceEngine  # noqa: E402
 from fiedle400.engine import cms50f37 as engine_b  # noqa: E402
 from fiedle400.hid_driver import PulsoxHidDevice, _uevent_matches  # noqa: E402
+from fiedle400.protocol import (  # noqa: E402
+    MSB_BIT,
+    Framing,
+    Opcode,
+    ResponseHeader,
+    manual,
+)
 from fiedle400.protocol import cms50f37 as protocol_b  # noqa: E402
-from fiedle400.protocol import manual  # noqa: E402
-from fiedle400.protocol.commands import build_session_page_command  # noqa: E402
+from fiedle400.protocol.commands import (  # noqa: E402
+    UNLOCK_SUBFRAME_PADDING,
+    build_session_page_command,
+)
 
 
 class FakeSerialPort:
@@ -90,7 +105,7 @@ def probed_trace(model_reply: bytes = MODEL_REPLY) -> Trace:
     before the commands the trace recorded."""
     trace = Trace.from_json(rt.FIXTURE)
     trace.add(protocol.Commands.unlock_handshake(), [])
-    trace.add(protocol.Commands.build_hid(0x81, [0x01]), [model_reply])
+    trace.add(protocol.Commands.build_hid(Opcode.MODEL_QUERY, [0x01]), [model_reply])
     return trace
 
 
@@ -125,22 +140,31 @@ class SerialCase(unittest.TestCase):
 
 class TestUnpadReport(unittest.TestCase):
     def test_framed_command_loses_its_0x80_padding(self):
-        report = protocol.Commands.build_hid(0x81, [0x01])
-        self.assertEqual(len(report), 64)
-        self.assertEqual(serial_port.unpad_report(report), bytes([0x7D, 0x81, 0x81, 0x01]))
+        report = protocol.Commands.build_hid(Opcode.MODEL_QUERY, [0x01])
+        self.assertEqual(len(report), Framing.REPORT_LENGTH)
+        self.assertEqual(
+            serial_port.unpad_report(report),
+            bytes([Framing.HEADER_BYTE_0, Framing.HEADER_BYTE_1, Opcode.MODEL_QUERY, 0x01]),
+        )
 
     def test_unlock_keeps_its_inner_0x80_bytes(self):
         output = serial_port.unpad_report(protocol.Commands.unlock_handshake())
-        self.assertEqual(output[-3:], bytes([0x7D, 0x81, 0xA2]))
-        self.assertIn(bytes([0x80] * 6), output)
+        self.assertEqual(
+            output[-3:],
+            bytes([Framing.HEADER_BYTE_0, Framing.HEADER_BYTE_1, Opcode.STORAGE_NEGOTIATION]),
+        )
+        self.assertIn(bytes([Framing.PADDING_BYTE] * UNLOCK_SUBFRAME_PADDING), output)
 
     def test_bare_command_keeps_its_checksum(self):
         command = bytes.fromhex("9d7f7f7f7f000019")
-        self.assertEqual(serial_port.unpad_report(command + bytes(56)), command)
+        self.assertEqual(serial_port.unpad_report(command + bytes(Framing.REPORT_LENGTH - len(command))), command)
 
     def test_a_zero_checksum_is_kept(self):
         # 0x80 alone sums to 0 mod 128, so its checksum byte is 0x00 and must not be cut.
-        self.assertEqual(serial_port.unpad_report(bytes([0x80]) + bytes(63)), bytes([0x80, 0x00]))
+        self.assertEqual(
+            serial_port.unpad_report(bytes([MANUAL_SYNC_OPCODE]) + bytes(Framing.REPORT_LENGTH - 1)),
+            bytes([MANUAL_SYNC_OPCODE, 0x00]),
+        )
 
     def test_serial_paths_are_recognised(self):
         for path in ("/dev/ttyUSB0", "/dev/ttyACM1", "COM3", "/dev/cu.SLAB_USBtoUART"):
@@ -239,17 +263,17 @@ class TestPosixPort(unittest.TestCase):
         self.assertEqual(attributes[4], termios.B115200)
         self.assertEqual(attributes[3] & termios.ICANON, 0)
         self.assertEqual(attributes[3] & termios.ECHO, 0)
-        self.assertEqual(port.read(64), b"")  # non-blocking: nothing there yet
-        frame = bytes([0x7D, 0x81, 0xA7, 0x80, 0x0D, 0x0A, 0x11])
+        self.assertEqual(port.read(Framing.REPORT_LENGTH), b"")  # non-blocking: nothing there yet
+        frame = bytes([Framing.HEADER_BYTE_0, Framing.HEADER_BYTE_1, Opcode.UNLOCK_HANDSHAKE, Framing.PADDING_BYTE, 0x0D, 0x0A, 0x11])
         port.write(frame)
-        self.assertEqual(os.read(master, 64), frame)
-        os.write(master, bytes([0xF0, 0x70, 0x0D, 0x00]))
+        self.assertEqual(os.read(master, Framing.REPORT_LENGTH), frame)
+        os.write(master, COMMAND_ACK_FRAME + bytes([0x0D, 0x00]))
         got = b""
         for _ in range(100):
-            got += port.read(64)
+            got += port.read(Framing.REPORT_LENGTH)
             if len(got) >= 4:
                 break
-        self.assertEqual(got, bytes([0xF0, 0x70, 0x0D, 0x00]))
+        self.assertEqual(got, COMMAND_ACK_FRAME + bytes([0x0D, 0x00]))
 
 
 class TestReviewFixes(unittest.TestCase):
@@ -275,7 +299,7 @@ class TestReviewFixes(unittest.TestCase):
 
     def test_probe_does_not_hang_on_a_device_that_keeps_streaming(self):
         backend = mock.MagicMock()
-        backend.read_report.side_effect = [MODEL_REPLY] + [bytes([0xEB, 0x01, 0x02])] * 1000
+        backend.read_report.side_effect = [MODEL_REPLY] + [bytes([ResponseHeader.LIVE_STREAM, 0x01, 0x02])] * 1000
         with mock.patch.object(serial_port, "time", VirtualClock()):
             self.assertEqual(serial_port.probe_model(backend), "50F")
         self.assertLess(backend.read_report.call_count, 20)
@@ -319,9 +343,9 @@ class TestSerialFlows(SerialCase):
         engine.list_sessions()
         self.assertTrue(self.port.written)
         for data in self.port.written:
-            self.assertLess(len(data), 64)
-            if data[:2] == b"\x7d\x81":
-                self.assertNotEqual(data[-1], 0x80)
+            self.assertLess(len(data), Framing.REPORT_LENGTH)
+            if data[:2] == HID_HEADER_PREFIX:
+                self.assertNotEqual(data[-1], Framing.PADDING_BYTE)
 
     def test_model_string_comes_from_the_device(self):
         engine = self.connect()
@@ -385,7 +409,7 @@ class TestCliOverSerial(SerialCase):
         self.assertIn("only enabled for the PO-400", output)
         self.assertEqual(self.fake.destructive, [])
         # Only the connect probe went out (unlock, model query); no erase command.
-        self.assertEqual(self.fake.opcodes_sent(), [0xA7, 0x81])
+        self.assertEqual(self.fake.opcodes_sent(), [Opcode.UNLOCK_HANDSHAKE, Opcode.MODEL_QUERY])
 
     def test_selftest_with_serial_path_uses_only_serial_backend(self):
         args = types.SimpleNamespace(device="/dev/ttyACM1", backend=None, verbose=0)
@@ -437,15 +461,17 @@ class Cms50f37Port:
 
     def write(self, data: bytes) -> int:
         self.written.append(bytes(data))
-        if len(data) == 9 and tuple(data[:2]) == (0x7D, 0x81):
-            if data[2] in (0xA7, 0xA2):
-                self._output += b"\x0c\x80"
-            elif data[2] == 0xAD:
-                self._output += b"\x10\x80\x81"
-            elif data[2] == 0xA8:
+        if len(data) == PROTOCOL_B_COMMAND_LENGTH and data[:2] == HID_HEADER_PREFIX:
+            if data[2] in (protocol_b.HELLO1, protocol_b.HELLO2):
+                self._output += bytes([protocol_b.REPLY_HELLO, MSB_BIT])
+            elif data[2] == protocol_b.USER_COUNT:
+                self._output += bytes([PROTOCOL_B_REPLY_USER_COUNT, MSB_BIT, MSB_BIT | 0x01])
+            elif data[2] == protocol_b.MODEL:
                 name = self.model.encode("ascii").ljust(12, b" ")
-                self._output += (bytes([0x02, 0x80, 0x80]) + bytes(byte | 0x80 for byte in name[:6])
-                                 + bytes([0x02, 0x80, 0x81]) + bytes(byte | 0x80 for byte in name[6:]))
+                self._output += (
+                    bytes([protocol_b.REPLY_MODEL, MSB_BIT, MSB_BIT]) + bytes(byte | MSB_BIT for byte in name[:6])
+                    + bytes([protocol_b.REPLY_MODEL, MSB_BIT, MSB_BIT | 0x01]) + bytes(byte | MSB_BIT for byte in name[6:])
+                )
         return len(data)
 
     def read(self, size: int) -> bytes:
@@ -499,8 +525,18 @@ class TestProbe(unittest.TestCase):
         self.assertFalse(ports["/dev/ttyUSB3"].closed)
         # What a foreign device received: the PO-x00 unlock and model query, then the
         # protocol-B discovery (flush, hello x2, user count, model query). Never AA or AE.
-        self.assertEqual([write[2] for write in ports["/dev/ttyUSB0"].written],
-                          [0xA7, 0x81, 0x80, 0xA7, 0xA2, 0xAD, 0xA8])
+        self.assertEqual(
+            [write[2] for write in ports["/dev/ttyUSB0"].written],
+            [
+                Opcode.UNLOCK_HANDSHAKE,
+                Opcode.MODEL_QUERY,
+                MANUAL_SYNC_OPCODE,
+                protocol_b.HELLO1,
+                protocol_b.HELLO2,
+                protocol_b.USER_COUNT,
+                protocol_b.MODEL,
+            ],
+        )
 
     def test_several_answering_ports_use_the_first_and_say_so(self):
         ports = {"/dev/ttyUSB0": ScriptedPort(MODEL_REPLY), "/dev/ttyACM0": ScriptedPort(MODEL_REPLY)}
@@ -721,13 +757,7 @@ class TestCp210xDiagnosticProbe(unittest.TestCase):
         self.assertIn("did not answer", message_none)
 
 
-def frame_b(code, data):
-    """A protocol-B reply frame: code, the high bits of the data, then the data with bit 7 set."""
-    high = 0x80
-    for index, byte in enumerate(data):
-        if byte & 0x80:
-            high |= 1 << index
-    return bytes([code, high] + [0x80 | (byte & 0x7F) for byte in data])
+frame_b = protocol_b_frame
 
 
 class ProtocolBDevice:
@@ -746,7 +776,7 @@ class ProtocolBDevice:
             self._queue.append(reply)
         return len(data)
 
-    def read_report(self, size=64):
+    def read_report(self, size=Framing.REPORT_LENGTH):
         if self._queue:
             return self._queue.popleft()
         return self.stream

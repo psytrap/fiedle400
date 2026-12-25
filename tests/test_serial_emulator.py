@@ -96,6 +96,7 @@ class TestHostSim(unittest.TestCase):
         """psytrap, 2026-11-05: a test quirk (not real PO-300 behavior, never captured) -- an
         unanswered erase (`9D 7F...`) makes the emulator report no sessions until a model-string
         query (`81 01`) is sent, which resets it. Verified against a real Arduino Uno first."""
+        from fiedle400.protocol import Framing, Opcode
         from fiedle400.protocol.commands import (
             build_delete_all_command,
             build_hid_command,
@@ -104,28 +105,31 @@ class TestHostSim(unittest.TestCase):
         self.assertEqual(len(self.quietly(engine.list_sessions)), 1)
         device._backend.write_report(build_delete_all_command())  # 0x00-padded: write_report is fine
         self.assertEqual(len(self.quietly(engine.list_sessions)), 0)
-        device._backend.write_raw(build_hid_command(0x81, [0x01]))  # 0x80-padded: write_raw, not
-        device._backend.read_report(64)                             # write_report, or it's truncated
+        device._backend.write_raw(build_hid_command(Opcode.MODEL_QUERY, [0x01]))  # 0x80-padded: write_raw, not
+        device._backend.read_report(Framing.REPORT_LENGTH)                        # write_report, or it's truncated
         self.assertEqual(len(self.quietly(engine.list_sessions)), 1)
 
     def test_po250_erase_hides_sessions_until_the_model_is_asked_again(self):
         """psytrap, 2026-11-05: same quirk as above, protocol B (`AE` erase, `A8` model query)."""
-        from fiedle400.protocol.cms50f37 import build_command
+        import hwsim
+
+        from fiedle400.protocol import Framing, cms50f37
         device, engine = self.connect("po250")
         self.assertEqual(len(self.quietly(engine.list_sessions)), 1)
         # write_raw, not write_report: protocol B's 9-byte frames end in 0x80 padding that
         # write_report's unpad_report would strip, same pitfall as the model query above.
-        device._backend.write_raw(build_command(0xAE, session=0, user=1))
+        device._backend.write_raw(cms50f37.build_command(hwsim.PROTOCOL_B_ERASE_OPCODE, session=0, user=1))
         self.assertEqual(len(self.quietly(engine.list_sessions)), 0)
-        device._backend.write_raw(build_command(0xA8, session=0, user=0))
-        device._backend.read_report(64)
+        device._backend.write_raw(cms50f37.build_command(cms50f37.MODEL, session=0, user=0))
+        device._backend.read_report(Framing.REPORT_LENGTH)
         self.assertEqual(len(self.quietly(engine.list_sessions)), 1)
 
     def ask_model(self, device):
         """Reads the model string again (`81 01`), as every new fiedle400 command does."""
+        from fiedle400.protocol import Framing, Opcode
         from fiedle400.protocol.commands import build_hid_command
-        device._backend.write_raw(build_hid_command(0x81, [0x01]))
-        device._backend.read_report(64)
+        device._backend.write_raw(build_hid_command(Opcode.MODEL_QUERY, [0x01]))
+        device._backend.read_report(Framing.REPORT_LENGTH)
 
     def test_clear_all_succeeds_until_the_model_is_read_again(self):
         """T-116: fiedle400's own erase-all (the engine `clear` runs) succeeds against the

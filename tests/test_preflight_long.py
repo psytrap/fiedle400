@@ -202,20 +202,29 @@ class FramerSmoke(HidBackendCase):
     """Default suite: the framer and a short download through it (seconds, not minutes)."""
 
     def test_reports_are_64_bytes_with_0xff_fill_and_offset_packets(self):
+        from fiedle400.protocol import ResponseHeader
+        from fiedle400.protocol.decompression import (
+            ED_STORED_SUBTYPE,
+            ED_SUBFRAME_LENGTH,
+            EOF_TERMINATOR_BYTE,
+        )
         framer = hwsim.HidFramer(seed=3)
-        packets = [bytes([0xED, 0x04]) + bytes(28) for _ in range(6)]
+        ed_prefix = bytes([ResponseHeader.STORED_DATA, ED_STORED_SUBTYPE])
+        fill_byte = bytes([EOF_TERMINATOR_BYTE])
+        packets = [ed_prefix + bytes(ED_SUBFRAME_LENGTH - 2) for _ in range(6)]
         reports = framer.reports(packets)
         self.assertTrue(all(len(report) == hwsim.REPORT_LENGTH for report in reports))
         stream = b"".join(reports)
         lead = framer.lead_offsets[0]
-        self.assertEqual(stream[:lead], b"\xff" * lead)
-        self.assertEqual(stream[lead:lead + 2], b"\xed\x04")
-        self.assertEqual(stream.replace(b"\xff", b""), b"".join(packets).replace(b"\xff", b""))
-        self.assertTrue(stream.endswith(b"\xff"))
+        self.assertEqual(stream[:lead], fill_byte * lead)
+        self.assertEqual(stream[lead:lead + 2], ed_prefix)
+        self.assertEqual(stream.replace(fill_byte, b""), b"".join(packets).replace(fill_byte, b""))
+        self.assertTrue(stream.endswith(fill_byte))
 
     def test_two_packets_can_share_a_report(self):
+        from fiedle400.protocol import ResponseHeader
         framer = hwsim.HidFramer(seed=5, gap_chance=0)
-        framer.reports([bytes([0xF0, 0x70]), bytes([0xEC]) + bytes(20)])
+        framer.reports([hwsim.COMMAND_ACK_FRAME, bytes([ResponseHeader.SESSION_INDEX]) + bytes(20)])
         self.assertEqual(framer.shared_reports, 1)
 
     def test_small_recordings_download_through_rough_framing(self):

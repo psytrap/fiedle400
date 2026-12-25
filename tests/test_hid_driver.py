@@ -13,6 +13,7 @@ from fiedle400.hid_driver import (
     PulsoxHidDevice,
     resolve_default_backend,
 )
+from fiedle400.protocol import Framing, ResponseHeader
 
 
 class TestHidDriverBackends(unittest.TestCase):
@@ -71,18 +72,18 @@ class TestHidDriverBackends(unittest.TestCase):
             mock_device_instance.set_nonblocking.assert_called_once_with(1)
 
             # Test write_report prepends 0x00 Report ID for 64-byte payload
-            payload_64 = bytes([0x7D] + [0x00] * 63)
+            payload_64 = bytes([Framing.HEADER_BYTE_0] + [0x00] * (Framing.REPORT_LENGTH - 1))
             backend.write_report(payload_64)
             mock_device_instance.write.assert_called_with(bytes([0x00]) + payload_64)
 
             # Test read_report
-            mock_device_instance.read.return_value = [0xF0, 0x70]
-            data = backend.read_report(64)
-            self.assertEqual(data, bytes([0xF0, 0x70]))
+            mock_device_instance.read.return_value = [ResponseHeader.COMMAND_ACK, 0x70]
+            data = backend.read_report(Framing.REPORT_LENGTH)
+            self.assertEqual(data, bytes([ResponseHeader.COMMAND_ACK, 0x70]))
 
             # Test read_report empty
             mock_device_instance.read.return_value = []
-            self.assertIsNone(backend.read_report(64))
+            self.assertIsNone(backend.read_report(Framing.REPORT_LENGTH))
 
             # Test close
             backend.close()
@@ -101,7 +102,7 @@ class TestHidDriverBackends(unittest.TestCase):
             self.assertEqual(connected_path, "/dev/hidraw10")
             self.assertTrue(mock_device_instance.nonblocking)
 
-            payload_64 = bytes([0x7D] + [0x00] * 63)
+            payload_64 = bytes([Framing.HEADER_BYTE_0] + [0x00] * (Framing.REPORT_LENGTH - 1))
             backend.write_report(payload_64)
             mock_device_instance.write.assert_called_with(bytes([0x00]) + payload_64)
 
