@@ -7,6 +7,7 @@
 ## Roadmap
 - **Release:**
   - `P159` — Re-enable macOS CI tests and release asset
+  - `P160` — Clean up GitHub Release notes body in `build-release.yml`
 - **Docs & agent hygiene:**
   - `P155` — Clean up `.agents/rules/` (remove obsolete rules, deduplicate review rubric)
 - **Desktop packaging & polish:**
@@ -36,7 +37,8 @@
 | [P157](P157-drop-pre-v1-po400-compatibility-shims.md) | Drop pre-v1 `po400` backward-compatibility shims (supersede `D-08`) |
 | [P158](P158-viewer-save-dialog-windows-and-browsers.md) | Verify HTML viewer Save As dialog on Windows and older browsers |
 | [P159](P159-reenable-macos-ci-and-release-asset.md) | Re-enable macOS CI tests and release asset |
-| `P160` | *(next ID)* |
+| [P160](P160-clean-up-release-notes-body.md) | Clean up GitHub Release notes body in `build-release.yml` |
+| `P161` | *(next ID)* |
 
 ## Plan Template
 

@@ -19,6 +19,8 @@
 3. **Verify on GitHub Actions:**
    - Push to `master` and confirm `tests.yml` passes on `macos-latest`.
    - Trigger `build-release.yml` via `workflow_dispatch` (`windows_only: false`) and confirm `Build macos (arm64)` and `macOS Quarantine Check` succeed.
+4. **Ship macOS in GitHub Release:**
+   - Tag and publish the next release (`v0.6.12`, or attach the verified `fiedle400-macos-arm64` asset to the active release if no code changed) so all three OS assets (`linux-x64`, `windows-x64` + `setup.exe`, `macos-arm64`) are published together, verify SHA-256 in Ring 3, and run the Phase 2 minor bump (`0.7.0`).
 
 ## Verification
 - `python3 -m unittest discover -s tests -t .`
