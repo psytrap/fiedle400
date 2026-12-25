@@ -31,6 +31,9 @@ CHECKED = "☑"
 UNCHECKED = "☐"
 DEFAULT_HOTPLUG_POLL_MS = 1500
 QUEUE_POLL_INTERVAL_MS = 40
+LINUX_FILE_DIALOG_WIDTH = 860
+LINUX_FILE_DIALOG_HEIGHT = 560
+LINUX_FILE_DIALOG_SCREEN_MARGIN = 80
 
 SAVE_FILETYPES = [
     ("HTML report", "*.html"),
@@ -94,6 +97,48 @@ def _configure_styles(root, ttk_module, theme: str | None = None) -> None:
     style.configure("Muted.TLabel", foreground="#5b6470")
     style.configure("Accent.TButton", font=(base_font, 10, "bold"))
     style.configure("Treeview", rowheight=24)
+
+
+def _configure_linux_file_dialog(root, tkinter_module) -> None:
+    """Enlarge Tk's narrow built-in Linux file chooser (TkFDialog) on first map."""
+    if not sys.platform.startswith("linux"):
+        return
+
+    sized_dialogs: set[str] = set()
+
+    def enlarge_on_map(widget_path: str) -> None:
+        if widget_path in sized_dialogs:
+            return
+        try:
+            if root.tk.call("winfo", "toplevel", widget_path) != widget_path:
+                return
+            screen_width = int(root.tk.call("winfo", "screenwidth", widget_path))
+            screen_height = int(root.tk.call("winfo", "screenheight", widget_path))
+            target_width = min(LINUX_FILE_DIALOG_WIDTH, max(1, screen_width - LINUX_FILE_DIALOG_SCREEN_MARGIN))
+            target_height = min(LINUX_FILE_DIALOG_HEIGHT, max(1, screen_height - LINUX_FILE_DIALOG_SCREEN_MARGIN))
+            current_width = int(root.tk.call("winfo", "reqwidth", widget_path))
+            current_height = int(root.tk.call("winfo", "reqheight", widget_path))
+            if current_width < target_width or current_height < target_height:
+                root.tk.call(
+                    "wm",
+                    "geometry",
+                    widget_path,
+                    f"{max(current_width, target_width)}x{max(current_height, target_height)}",
+                )
+            sized_dialogs.add(widget_path)
+        except tkinter_module.TclError:
+            pass
+
+    def forget_on_destroy(widget_path: str) -> None:
+        sized_dialogs.discard(widget_path)
+
+    map_callback = root.register(enlarge_on_map)
+    destroy_callback = root.register(forget_on_destroy)
+    try:
+        root.tk.call("bind", "TkFDialog", "<Map>", f"+{map_callback} %W")
+        root.tk.call("bind", "TkFDialog", "<Destroy>", f"+{destroy_callback} %W")
+    except tkinter_module.TclError:
+        pass
 
 
 class WizardApp:
@@ -1225,6 +1270,7 @@ def run_wizard_gui(args) -> int:
 
     console.detach_owned_console_for_gui()
     _configure_styles(root, ttk_module)
+    _configure_linux_file_dialog(root, tkinter_module)
     controller = WizardController(
         device_path=getattr(args, "device", None),
         backend=getattr(args, "backend", None),

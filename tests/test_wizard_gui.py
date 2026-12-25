@@ -444,5 +444,76 @@ class TestWizardGui(unittest.TestCase):
         self.assertEqual(config.get_event_parameters(), config.DEFAULT_EVENT_PARAMETERS)
 
 
+class TestLinuxFileDialogConfig(unittest.TestCase):
+    def test_configure_linux_file_dialog_registers_bindings_on_linux(self):
+        callbacks = {}
+        calls = []
+
+        class FakeTk:
+            def call(self, *args):
+                calls.append(args)
+                if args[:2] == ("winfo", "toplevel"):
+                    return args[2]
+                if args[:2] == ("winfo", "screenwidth"):
+                    return "1920"
+                if args[:2] == ("winfo", "screenheight"):
+                    return "1080"
+                if args[:2] == ("winfo", "reqwidth"):
+                    return "400"
+                if args[:2] == ("winfo", "reqheight"):
+                    return "300"
+                return ""
+
+        class FakeRoot:
+            def __init__(self):
+                self.tk = FakeTk()
+
+            def register(self, func):
+                name = f"cb_{len(callbacks)}"
+                callbacks[name] = func
+                return name
+
+        class FakeTkinter:
+            class TclError(Exception):
+                pass
+
+        root = FakeRoot()
+        with mock.patch.object(wizard_gui.sys, "platform", "linux"):
+            wizard_gui._configure_linux_file_dialog(root, FakeTkinter)
+
+        self.assertEqual(
+            calls,
+            [
+                ("bind", "TkFDialog", "<Map>", "+cb_0 %W"),
+                ("bind", "TkFDialog", "<Destroy>", "+cb_1 %W"),
+            ],
+        )
+
+        callbacks["cb_0"](".__tk_filedialog")
+        self.assertIn(("wm", "geometry", ".__tk_filedialog", "860x560"), calls)
+
+        geom_count = sum(1 for c in calls if c[:2] == ("wm", "geometry"))
+        callbacks["cb_0"](".__tk_filedialog")
+        self.assertEqual(sum(1 for c in calls if c[:2] == ("wm", "geometry")), geom_count)
+
+        callbacks["cb_1"](".__tk_filedialog")
+        callbacks["cb_0"](".__tk_filedialog")
+        self.assertEqual(sum(1 for c in calls if c[:2] == ("wm", "geometry")), geom_count + 1)
+
+    def test_configure_linux_file_dialog_noop_on_non_linux(self):
+        root = mock.Mock()
+
+        class FakeTkinter:
+            class TclError(Exception):
+                pass
+
+        for platform in ("win32", "darwin"):
+            with mock.patch.object(wizard_gui.sys, "platform", platform):
+                wizard_gui._configure_linux_file_dialog(root, FakeTkinter)
+
+        root.register.assert_not_called()
+        root.tk.call.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
