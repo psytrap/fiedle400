@@ -2,7 +2,7 @@
 
 Notable user-facing changes for `fiedle400` (beta `0.x`). Protocol details live in [docs/PROTOCOL.md](docs/PROTOCOL.md) and release gates in [docs/RELEASE_PLAN.md](docs/RELEASE_PLAN.md).
 
-## 0.6.10 (2026-12-25)
+## 0.6.11 (2026-12-25)
 
 ### Added
 - Configurable default desaturation and pulse-rate event-detection parameters via `fiedle400 config` and the desktop wizard **Event defaults** modal with a 4-row footer (`P151`).
