@@ -252,7 +252,7 @@ predicted numbers; `SPO2_ASSISTANT_CHECKS.md` is the procedure for that check.
 
 | Report label | Definition | Source |
 | :--- | :--- | :--- |
-| Basal SpO2 (%) | Mean of the valid SpO2 samples (any value but the `0x7F` sentinel) **outside every event's descent** (start to nadir, both included): (sum of valid samples - sum of the event samples) / (valid count - event sample count). Not computed when that count is 0; printed `%3.1f`. Decoded in T-031: the report object's field `+0x50` (getter `0x468a30`, XML `<basal>` written at `0x4fdbcd`) is set at `0x54ced1`-`0x54d059`, which sums a value/count list of the SpO2 channel skipping `0x7F` (`0x468920`), then walks the SpO2 event list (`start`, `duration`) and subtracts every sample from `start` to `start + duration`. This is the rule `fiedle400/desaturation.py` uses; T-019's real run (96.2 vs. 96.23 predicted, plain mean 95.39) fits it. A probe on which the candidate rules diverge is ready for a real-program check (T-035). Small difference: the program counts a raw 0 as valid, `desaturation.py` only 1..100 (fiedle400's own files never contain a 0). | [M] §5.4.7.3, [X] |
+| Basal SpO2 (%) | Mean of the valid SpO2 samples (any value but the `0x7F` sentinel) **outside every event's descent** (start to nadir, both included): (sum of valid samples - sum of the event samples) / (valid count - event sample count). Not computed when that count is 0 (`0x54d04a`-`0x54d04e`); printed `%3.1f`. Decoded in T-031 and static-analysis-verified in `P152`: the report object's field `+0x50` (getter `0x468a30`, XML `<basal>` written at `0x4fdbcd`) is set at `0x54ced1`-`0x54d059`, which sums a value/count list of the SpO2 channel skipping `0x7F` (`0x468920`), then walks the SpO2 event list (`start`, `duration`) and subtracts every sample from `start` to `start + duration` inclusive (`0x54cfd7`-`0x54d031`: `cnt_ev += duration + 1`, `for k = 0..duration`). `criteria` (`0x6263cc` / `0x56027a`) is never referenced. This is the rule `fiedle400/desaturation.py` uses; T-019's real run (96.2 vs. 96.23 predicted, plain mean 95.39) also fits it. Small difference: the program counts a raw 0 as valid, `desaturation.py` only 1..100 (fiedle400's own files never contain a 0). | [M] §5.4.7.3, [X] |
 | Total Event | Number of SpO2 desaturation events (7.2). | [M] §5.4.7.3 |
 | Index (1/hr) | "the event number per hour" (events / recording hours). | [M] §5.4.7.3 |
 | Adjusted Index (1/hr) | Total Event divided by the "effective" time length instead of the total. | [M] §5.4.7.3 |
@@ -375,8 +375,10 @@ least 6 bpm (start value minus nadir), lasting 8-180 s to the nadir, with an ave
 2 bpm per second (integer division), merged across rebounds of at most 1 bpm; a pulse value
 above 254 (the `0xFF` sentinel) breaks it. A rise in pulse rate is never an event, because
 step 2 of the detection ends a candidate on any rise. The pulse event list feeds the pulse
-columns of the report XML (`0x4fd8e1`-`0x4fdb63`): event count, total and average event
-duration, index and adjusted index, artifact %. `fiedle400/desaturation.py`'s `detect_pulse_events`
-implements it, `summarize_pulse` computes the pulse report values, and the viewer shows the
-events as bands on the heart-rate series with adjustable parameters (T-030). Not yet checked
-against the real program: `scripts/make_pulse_basal_probe.py` writes a probe with predicted counts (T-035).
+columns of the report XML (`0x4fd8e1`-`0x4fdb63`): `<totle>`, `<time>` (seconds / 60.0), `<avg>`,
+`<index>`, `<artifact>`, and `<artifact_index>` (pulse valid count checked via `0x4c2200` `!= 0xFF`
+at `0x54ce83`; `fiedle400` uses `1..250`, unreachable on `fiedle400`-exported files).
+`fiedle400/desaturation.py`'s `detect_pulse_events` implements it, `summarize_pulse` computes the
+pulse report values, and the viewer shows the events as bands on the heart-rate series with
+adjustable parameters (T-030). Static-analysis-verified against `SpO2.exe` in `P152` (shared
+detector class already runtime-validated in `T-019`; no separate Windows GUI run needed).
