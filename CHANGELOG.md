@@ -2,6 +2,14 @@
 
 Notable user-facing changes for `fiedle400` (beta `0.x`). Protocol details live in [docs/PROTOCOL.md](docs/PROTOCOL.md) and release gates in [docs/RELEASE_PLAN.md](docs/RELEASE_PLAN.md).
 
+## 0.6.8 (2026-12-25)
+
+### Fixed
+- Invoked `showSaveFilePicker()` synchronously before DOM serialization in the HTML viewer so browsers preserve the user-gesture activation window when saving edited HTML or reports.
+- Preserved `_<N>` collision counters when deriving `_edited` and `_report` filenames in the HTML viewer.
+- Printed a `Loading fiedle400...` notice in owned Windows console windows before hiding them on GUI launch.
+- Installed minimal X11 libraries in the Ubuntu 22.04 CI headless `tkinter` smoke test.
+
 ## 0.6.7 (2026-12-25)
 
 ### Fixed
